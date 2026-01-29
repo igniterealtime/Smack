@@ -17,6 +17,7 @@
 package org.jivesoftware.smackx.muc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.jivesoftware.smackx.disco.packet.DiscoverInfo;
@@ -38,6 +39,17 @@ public class RoomInfoTest {
         assertTrue(roomInfo.getDescription().isEmpty());
         assertTrue(roomInfo.getSubject().isEmpty());
         assertEquals(-1, roomInfo.getOccupantsCount());
+        assertFalse(roomInfo.isPublic());
+    }
+
+    @Test
+    public void validatePublicRoom() {
+        DiscoverInfo discoInfo = DiscoverInfo.builder("disco1")
+                .addFeature("muc_public")
+                .build();
+        RoomInfo roomInfo = new RoomInfo(discoInfo);
+
+        assertTrue(roomInfo.isPublic());
     }
 
     @Test
