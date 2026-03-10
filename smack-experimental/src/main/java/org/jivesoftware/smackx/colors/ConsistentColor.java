@@ -127,6 +127,10 @@ public class ConsistentColor {
         converter.hsluv_s = saturation;
         converter.hsluv_l = lightness;
         converter.hsluvToRgb();
+        // avoid negative values
+        conv.rgb_r = Math.max(0, conv.rgb_r);
+        conv.rgb_g = Math.max(0, conv.rgb_g);
+        conv.rgb_b = Math.max(0, conv.rgb_b);
         return new double[] {converter.rgb_r, converter.rgb_g, converter.rgb_b};
     }
 
