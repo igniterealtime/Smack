@@ -107,7 +107,7 @@ public class ConsistentColor {
      *
      * @see <a href="https://xmpp.org/extensions/xep-0392.html#algorithm-rgb">XEP-0392 §5.4: RGB generation</a>
      */
-    private static double[] hsluvToRgb(double hue) {
+    private static float[] hsluvToRgb(double hue) {
         return hsluvToRgb(hue, 100, 50);
     }
 
@@ -121,25 +121,23 @@ public class ConsistentColor {
      *
      * @see <a href="https://www.rapidtables.com/convert/color/hsl-to-rgb.html">HSL to RGB conversion</a>
      */
-    private static double[] hsluvToRgb(double hue, double saturation, double lightness) {
+    private static float[] hsluvToRgb(double hue, double saturation, double lightness) {
         org.hsluv.HsluvColorConverter converter = new org.hsluv.HsluvColorConverter();
         converter.hsluv_h = hue;
         converter.hsluv_s = saturation;
         converter.hsluv_l = lightness;
         converter.hsluvToRgb();
         // avoid negative values
-        conv.rgb_r = Math.max(0, conv.rgb_r);
-        conv.rgb_g = Math.max(0, conv.rgb_g);
-        conv.rgb_b = Math.max(0, conv.rgb_b);
-        return new double[] {converter.rgb_r, converter.rgb_g, converter.rgb_b};
+        converter.rgb_r = Math.max(0, converter.rgb_r);
+        converter.rgb_g = Math.max(0, converter.rgb_g);
+        converter.rgb_b = Math.max(0, converter.rgb_b);
+        return new float[] {(float) converter.rgb_r, (float) converter.rgb_g, (float) converter.rgb_b};
     }
 
-    private static double[] mixWithBackground(double[] rgbi, float[] rgbb) {
-        return new double[] {
-                0.2 * (1 - rgbb[0]) + 0.8 * rgbi[0],
-                0.2 * (1 - rgbb[1]) + 0.8 * rgbi[1],
-                0.2 * (1 - rgbb[2]) + 0.8 * rgbi[2]
-        };
+    private static void mixWithBackground(float[] rgbi, float[] rgbb) {
+        rgbi[0] = 0.2f * (1 - rgbb[0]) + 0.8f * rgbi[0];
+        rgbi[1] = 0.2f * (1 - rgbb[1]) + 0.8f * rgbi[1];
+        rgbi[2] = 0.2f * (1 - rgbb[2]) + 0.8f * rgbi[2];
     }
 
     /**
@@ -176,12 +174,12 @@ public class ConsistentColor {
     public static float[] RGBFrom(CharSequence input, ConsistentColorSettings settings) {
         double angle = createAngle(input);
         double correctedAngle = applyColorDeficiencyCorrection(angle, settings.getDeficiency());
-        double[] rgb = hsluvToRgb(correctedAngle);
+        float[] rgb = hsluvToRgb(correctedAngle);
         if (settings.backgroundRGB != null) {
-            rgb = mixWithBackground(rgb, settings.backgroundRGB);
+            mixWithBackground(rgb, settings.backgroundRGB);
         }
 
-        return new float[] {(float) rgb[0], (float) rgb[1], (float) rgb[2]};
+        return rgb;
     }
 
     public static int[] floatRgbToInts(float[] floats) {
