@@ -1,0 +1,107 @@
+/*
+ *
+ * Copyright 2026 Florian Schmaus
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jivesoftware.smack.c2s.internal;
+
+import org.jivesoftware.smack.packet.TopLevelStreamElement;
+
+/**
+ * A hook into the flow of the outgoing top-level stream elements of a modular connection. Connection modules register
+ * such a hook via {@link ModularXmppClientToServerConnectionInternal#addOutgoingElementHook(OutgoingElementHook)}.
+ * <p>
+ * Elements which are sent via the connection are put into the connection's outgoing queue, from where the transport
+ * retrieves them via {@link ModularXmppClientToServerConnectionInternal#pollNextOutgoingElement()}. The methods of
+ * this hook, with the exception of {@link #acceptsElementsWhileDisconnected()} and
+ * {@link #offerWhileDisconnected(TopLevelStreamElement)}, are invoked when the transport does so. This means they
+ * are invoked by the thread of the transport which writes, which is typically a thread shared by multiple
+ * connections. Hence, the methods of this hook must not block.
+ * </p>
+ */
+public interface OutgoingElementHook {
+
+    /**
+     * Check if this hook has a priority element. If this method returns <code>true</code>, then a subsequent call of
+     * {@link #pollPriorityElement()} must return an element, unless the connection got disconnected in between.
+     *
+     * @return <code>true</code> if this hook has a priority element.
+     */
+    default boolean hasPriorityElement() {
+        return false;
+    }
+
+    /**
+     * Retrieve the next priority element of this hook, if there is one. Priority elements are sent prior the elements
+     * in the outgoing queue of the connection. They are the mean for a module to send an element without blocking,
+     * especially from the thread which reads from the transport, which must not wait for free space in the outgoing
+     * queue.
+     *
+     * @return the next priority element or <code>null</code>.
+     */
+    default TopLevelStreamElement pollPriorityElement() {
+        return null;
+    }
+
+    /**
+     * Check if the outgoing queue of the connection should be put on hold. While the queue is on hold, the transport
+     * does not retrieve any elements from it. Priority elements are not affected by this. A module which no longer
+     * holds the queue has to invoke
+     * {@link ModularXmppClientToServerConnectionInternal#notifyAboutNewOutgoingElements()}.
+     * <p>
+     * The connection ignores the hold once the stream is about to be closed by an orderly shutdown of the connection.
+     * The elements left in the outgoing queue are then sent ahead of the closing stream element.
+     * </p>
+     *
+     * @return <code>true</code> if the outgoing queue should be put on hold.
+     */
+    default boolean isOutgoingQueueOnHold() {
+        return false;
+    }
+
+    /**
+     * Invoked for every outgoing top-level stream element right before it is handed to the transport, including the
+     * priority elements. The order of the invocations is the order in which the elements are sent.
+     *
+     * @param element the element which is about to be sent.
+     */
+    default void onElementHandedToTransport(TopLevelStreamElement element) {
+    }
+
+    /**
+     * Check if this hook is currently willing to accept elements, even though the connection is not connected. See
+     * {@link #offerWhileDisconnected(TopLevelStreamElement)}.
+     *
+     * @return <code>true</code> if elements are accepted while disconnected.
+     */
+    default boolean acceptsElementsWhileDisconnected() {
+        return false;
+    }
+
+    /**
+     * Offer an element which was sent while the connection is not able to send it, because it is not connected or
+     * because it is currently being disconnected. A hook which accepts the element becomes responsible for it. If no
+     * hook accepts the element, then the sender is notified that the connection is not connected.
+     * <p>
+     * This method is invoked by the thread which sends the element.
+     * </p>
+     *
+     * @param element the element which was sent.
+     * @return <code>true</code> if this hook accepted the element.
+     */
+    default boolean offerWhileDisconnected(TopLevelStreamElement element) {
+        return false;
+    }
+
+}

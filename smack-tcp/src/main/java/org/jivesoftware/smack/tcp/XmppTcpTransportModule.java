@@ -369,10 +369,14 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
             boolean destinationAddressChanged = false;
             boolean isLastPartOfElement = false;
+            // Set if there was no further outgoing element, even though we assumed that there is one.
+            boolean noFurtherOutgoingElement = false;
+            // Whether we announced to the filters that more data is available, when we handed them data the last time.
+            boolean moreDataAnnouncedToFilters = false;
 
             writeLoop: while (true) {
                 final boolean moreDataAvailable = outgoingCharSequenceIterator != null
-                                || !connectionInternal.outgoingElementsQueue.isEmpty();
+                                || (!noFurtherOutgoingElement && connectionInternal.hasPendingOutgoingElements());
 
                 if (filteredOutgoingBuffer != null) {
                     networkOutgoingBuffers.add(filteredOutgoingBuffer);
@@ -452,6 +456,8 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     // We can now null the outgoingBuffer since the filter step will take care of it from now on.
                     outgoingBuffer = null;
 
+                    moreDataAnnouncedToFilters = moreDataAvailable;
+
                     for (ListIterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
                         XmppInputOutputFilter inputOutputFilter = it.next();
                         XmppInputOutputFilter.OutputResult outputResult;
@@ -518,8 +524,27 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                             outgoingStreamForDebugger = null;
                         }
                     }
-                } else if (!connectionInternal.outgoingElementsQueue.isEmpty()) {
-                    currentlyOutgoingTopLevelStreamElement = connectionInternal.outgoingElementsQueue.poll();
+                } else {
+                    currentlyOutgoingTopLevelStreamElement = connectionInternal.pollNextOutgoingElement();
+                    if (currentlyOutgoingTopLevelStreamElement == null) {
+                        // There are no further outgoing elements. Usually this means that everything was written. But
+                        // it is possible that we assumed that more data is available, when there was none. This is,
+                        // for example, the case if the connection is shut down concurrently. In this case, the
+                        // gathered outgoing data may not have been written, and the filters may hold back data, as we
+                        // announced that more data is available. Hence perform another round, in which no more data
+                        // is announced.
+                        boolean outgoingDataPending = !networkOutgoingBuffers.isEmpty() || moreDataAnnouncedToFilters;
+                        if (outgoingDataPending && !noFurtherOutgoingElement) {
+                            noFurtherOutgoingElement = true;
+                            pendingOutputFilterData |= moreDataAnnouncedToFilters;
+                            continue;
+                        }
+
+                        // There is nothing more to write.
+                        break;
+                    }
+                    noFurtherOutgoingElement = false;
+
                     if (currentlyOutgoingTopLevelStreamElement instanceof AbstractStreamClose) {
                         outgoingStreamClosed = true;
                     }
@@ -538,10 +563,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                         outgoingCharSequenceIterator = Collections.singletonList(nextCharSequence).iterator();
                     }
                     assert outgoingCharSequenceIterator != null;
-                } else {
-                    // There is nothing more to write.
-                    assert networkOutgoingBuffers.isEmpty();
-                    break;
                 }
             }
 
@@ -655,9 +676,9 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             selectionKeyAttachment.resetReactorThreadRacing();
         }
 
-        // Check the queue again to prevent lost wakeups caused by elements inserted before we
-        // called resetReactorThreadRacing() a few lines above.
-        if (!connectionInternal.outgoingElementsQueue.isEmpty()) {
+        // Check for outgoing elements again to prevent lost wakeups caused by elements which became available before
+        // we called resetReactorThreadRacing() a few lines above.
+        if (connectionInternal.hasPendingOutgoingElements()) {
             setWriteInterestAfterChannelSelectedCallback.increment();
             newInterestedOps |= SelectionKey.OP_WRITE;
         }

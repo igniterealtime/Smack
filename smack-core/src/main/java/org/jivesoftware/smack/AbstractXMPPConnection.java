@@ -1007,7 +1007,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
             // Closes the connection temporary. A if the connection supports stream management, then a reconnection is
             // possible. Note that a connection listener of e.g. XMPPTCPConnection will drop the SM state in
             // case the Exception is a StreamErrorException.
-            instantShutdown();
+            instantShutdown(exception);
 
             for (StanzaCollector collector : collectors) {
                 collector.notifyConnectionError(exception);
@@ -1024,6 +1024,16 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
      * Performs an unclean disconnect and shutdown of the connection. Does not send a closing stream stanza.
      */
     public abstract void instantShutdown();
+
+    /**
+     * Performs an unclean disconnect and shutdown of the connection because of a connection error. Connections which
+     * need to know the reason of the shutdown override this method.
+     *
+     * @param connectionError the exception which caused the shutdown.
+     */
+    protected void instantShutdown(Exception connectionError) {
+        instantShutdown();
+    }
 
     /**
      * Shuts the current connection down.

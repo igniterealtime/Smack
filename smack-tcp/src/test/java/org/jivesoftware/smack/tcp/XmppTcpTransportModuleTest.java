@@ -50,7 +50,7 @@ import org.junit.jupiter.api.Test;
 
 public class XmppTcpTransportModuleTest extends SmackTestSuite {
 
-    private static final String SERVER_STREAM_OPEN_AND_FEATURES = "<stream:stream xmlns='jabber:client'"
+    static final String SERVER_STREAM_OPEN_AND_FEATURES = "<stream:stream xmlns='jabber:client'"
                     + " xmlns:stream='http://etherx.jabber.org/streams' from='example.org' id='test' version='1.0'>"
                     + "<stream:features>"
                     + "<mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><mechanism>PLAIN</mechanism></mechanisms>"
@@ -409,7 +409,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
      * @param serverSocket the server socket.
      * @return a future task returning the first bytes send by the client.
      */
-    private static FutureTask<String> acceptAndReturnStartOfStream(ServerSocket serverSocket) {
+    static FutureTask<String> acceptAndReturnStartOfStream(ServerSocket serverSocket) {
         final String expectedStartOfStream = "<stream";
         FutureTask<String> server = new FutureTask<>(() -> {
             Socket socket = serverSocket.accept();
@@ -448,7 +448,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
         return server;
     }
 
-    private static ModularXmppClientToServerConnection createConnection(ServerSocket serverSocket) throws IOException {
+    static ModularXmppClientToServerConnection createConnection(ServerSocket serverSocket) throws IOException {
         ModularXmppClientToServerConnectionConfiguration configuration = ModularXmppClientToServerConnectionConfiguration.builder()
                         .setXmppAddressAndPassword("alice@example.org", "secret")
                         .setHostAddress(serverSocket.getInetAddress())
@@ -458,7 +458,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
         return new ModularXmppClientToServerConnection(configuration);
     }
 
-    private static FutureTask<Socket> acceptAndOpenStream(ServerSocket serverSocket) {
+    static FutureTask<Socket> acceptAndOpenStream(ServerSocket serverSocket) {
         FutureTask<Socket> server = new FutureTask<>(() -> {
             Socket socket = serverSocket.accept();
 

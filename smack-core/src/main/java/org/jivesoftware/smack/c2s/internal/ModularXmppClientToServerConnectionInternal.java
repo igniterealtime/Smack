@@ -22,12 +22,14 @@ import java.nio.channels.SelectableChannel;
 import java.nio.channels.SelectionKey;
 import java.util.Collection;
 import java.util.ListIterator;
-import java.util.Queue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import javax.net.ssl.SSLSession;
 
+import org.jivesoftware.smack.NonzaCallback.NonzaListener;
+import org.jivesoftware.smack.ScheduledAction;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
@@ -59,14 +61,11 @@ public abstract class ModularXmppClientToServerConnectionInternal {
 
     public final SmackDebugger smackDebugger;
 
-    public final Queue<TopLevelStreamElement> outgoingElementsQueue;
-
     protected ModularXmppClientToServerConnectionInternal(ModularXmppClientToServerConnection connection, SmackReactor reactor,
-                    SmackDebugger smackDebugger, Queue<TopLevelStreamElement> outgoingElementsQueue) {
+                    SmackDebugger smackDebugger) {
         this.connection = connection;
         this.reactor = reactor;
         this.smackDebugger = smackDebugger;
-        this.outgoingElementsQueue = outgoingElementsQueue;
     }
 
     public SelectionKey registerWithSelector(SelectableChannel channel, int ops, ChannelSelectedCallback callback)
@@ -165,5 +164,83 @@ public abstract class ModularXmppClientToServerConnectionInternal {
     public abstract void setTransport(XmppClientToServerTransport xmppTransport);
 
     public abstract void notifyDataReceived();
+
+    /**
+     * Check if there are outgoing top-level stream elements which the transport should send. If this method returns
+     * <code>true</code>, then {@link #pollNextOutgoingElement()} returns an element, unless the connection got shut
+     * down in between.
+     *
+     * @return <code>true</code> if there are outgoing elements.
+     */
+    public abstract boolean hasPendingOutgoingElements();
+
+    /**
+     * Retrieve the next outgoing top-level stream element the transport should send. This is either a priority
+     * element of an {@link OutgoingElementHook} or the next element of the connection's outgoing queue. Transports
+     * must retrieve the elements exclusively via this method, and they must send the elements in the order in which
+     * this method returned them.
+     *
+     * @return the next element to send or <code>null</code> if there is currently none.
+     */
+    public abstract TopLevelStreamElement pollNextOutgoingElement();
+
+    /**
+     * Notify the active transport, if there is one, that there are new outgoing elements. Connection modules have to
+     * invoke this after an {@link OutgoingElementHook} got a new priority element, or after it no longer holds the
+     * outgoing queue.
+     */
+    public abstract void notifyAboutNewOutgoingElements();
+
+    /**
+     * Add a hook which is invoked for every incoming stanza.
+     *
+     * @param incomingStanzaHook the hook to add.
+     */
+    public abstract void addIncomingStanzaHook(IncomingStanzaHook incomingStanzaHook);
+
+    /**
+     * Add a hook into the flow of the outgoing top-level stream elements.
+     *
+     * @param outgoingElementHook the hook to add.
+     */
+    public abstract void addOutgoingElementHook(OutgoingElementHook outgoingElementHook);
+
+    /**
+     * Add a hook which is invoked when the connection is shut down.
+     *
+     * @param connectionShutdownHook the hook to add.
+     */
+    public abstract void addConnectionShutdownHook(ConnectionShutdownHook connectionShutdownHook);
+
+    /**
+     * Add a listener which is invoked for every received nonza of the given class. Unlike the listeners used by
+     * {@link #sendAndWaitForResponse(Nonza, Class, Class)}, this listener stays installed.
+     * <p>
+     * The listener is invoked by the thread which reads from the transport, in the order the elements were received,
+     * and before the next element of the stream is processed. The listener must not block.
+     * </p>
+     *
+     * @param <N> the type of the nonza.
+     * @param nonzaClass the class of the nonza.
+     * @param nonzaListener the listener to add.
+     */
+    public abstract <N extends Nonza> void addNonzaListener(Class<N> nonzaClass, NonzaListener<N> nonzaListener);
+
+    /**
+     * Schedule the given runnable to be run after the given delay. The runnable must not block.
+     *
+     * @param runnable the runnable to schedule.
+     * @param delay the delay.
+     * @param unit the time unit of the delay.
+     * @return the scheduled action, which can be used to cancel it.
+     */
+    public abstract ScheduledAction schedule(Runnable runnable, long delay, TimeUnit unit);
+
+    /**
+     * Check if a resource was bound on the current stream.
+     *
+     * @return <code>true</code> if a resource was bound on the current stream.
+     */
+    public abstract boolean isResourceBound();
 
 }

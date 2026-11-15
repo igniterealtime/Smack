@@ -1,0 +1,465 @@
+/*
+ *
+ * Copyright 2026 Florian Schmaus
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jivesoftware.smack.tcp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
+import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.SmackException.NotConnectedException;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionModule;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionModuleDescriptor;
+import org.jivesoftware.smack.c2s.internal.ConnectionShutdownHook;
+import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
+import org.jivesoftware.smack.c2s.internal.OutgoingElementHook;
+import org.jivesoftware.smack.compress.packet.Compressed;
+import org.jivesoftware.smack.fsm.StateDescriptor;
+import org.jivesoftware.smack.packet.AbstractStreamClose;
+import org.jivesoftware.smack.packet.AbstractStreamOpen;
+import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.Presence;
+import org.jivesoftware.smack.packet.StanzaBuilder;
+import org.jivesoftware.smack.packet.TopLevelStreamElement;
+import org.jivesoftware.smack.test.util.SmackTestSuite;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * Tests the hooks connection modules can register via the internal connection interface.
+ */
+public class ModularConnectionHooksTest extends SmackTestSuite {
+
+    private static final long TIMEOUT_MILLIS = 30_000;
+
+    @Test
+    public void incomingStanzaHookAndNonzaListenerAreInvokedInOrder() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                write(socket, "<message from='example.org'><body>one</body></message>"
+                                + "<compressed xmlns='http://jabber.org/protocol/compress'/>"
+                                + "<presence from='example.org'/>"
+                                // The hook is also invoked for stanzas which can not be parsed, here because of the
+                                // invalid 'from' address.
+                                + "<message from='@'><body>unparsable</body></message>");
+
+                waitFor(() -> module.incomingEvents.size() >= 4, "the incoming elements to be processed");
+                assertEquals(Arrays.asList("stanza", "nonza", "stanza", "stanza"), module.incomingEvents);
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    @Test
+    public void priorityElementsAreSentWhileOutgoingQueueIsOnHold() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                ReceivedFromClient received = new ReceivedFromClient(socket);
+
+                Message queuedMessage = StanzaBuilder.buildMessage("queued").setBody("queued").build();
+                Presence priorityPresence = StanzaBuilder.buildPresence("priority").build();
+
+                module.holdOutgoingQueue = true;
+                connection.sendStanza(queuedMessage);
+
+                module.priorityElements.add(priorityPresence);
+                module.notifyAboutNewOutgoingElements();
+
+                // The priority element is sent, even though the outgoing queue is on hold.
+                received.waitFor("id='priority'");
+                assertFalse(received.contains("id='queued'"));
+
+                module.holdOutgoingQueue = false;
+                module.notifyAboutNewOutgoingElements();
+                received.waitFor("id='queued'");
+
+                // The hook was notified about the elements in the order in which they were sent. The first element
+                // which was handed to the transport was the stream open.
+                List<TopLevelStreamElement> handedToTransport = module.getHandedToTransport();
+                assertEquals(3, handedToTransport.size());
+                assertInstanceOf(AbstractStreamOpen.class, handedToTransport.get(0));
+                assertSame(priorityPresence, handedToTransport.get(1));
+                assertSame(queuedMessage, handedToTransport.get(2));
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    @Test
+    public void shutdownHookIsInvokedOnDisconnect() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                ReceivedFromClient received = new ReceivedFromClient(socket);
+
+                // Close the stream as soon as the client closes its stream.
+                Thread streamCloser = new Thread(() -> {
+                    try {
+                        received.waitFor("</stream:stream>");
+                        write(socket, "</stream:stream>");
+                    } catch (IOException | InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                });
+                streamCloser.start();
+
+                connection.disconnect();
+                streamCloser.join();
+
+                assertEquals(1, module.beforeStreamCloseCount);
+                assertEquals(1, module.afterDisconnects.size());
+                AfterDisconnect afterDisconnect = module.afterDisconnects.get(0);
+                assertFalse(afterDisconnect.instant);
+                assertNull(afterDisconnect.cause);
+                assertTrue(afterDisconnect.unsentElements.isEmpty());
+
+                // The before stream close hook was invoked before the closing stream element was sent.
+                List<TopLevelStreamElement> handedToTransport = module.getHandedToTransport();
+                assertInstanceOf(AbstractStreamClose.class, handedToTransport.get(handedToTransport.size() - 1));
+                assertEquals(1, module.beforeStreamCloseCountWhenStreamCloseWasHandedToTransport);
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    @Test
+    public void shutdownHookGetsUnsentElementsOnInstantShutdown() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket firstSocket = server.get();
+            Message firstMessage = StanzaBuilder.buildMessage("first").setBody("first").build();
+            Message secondMessage = StanzaBuilder.buildMessage("second").setBody("second").build();
+            try {
+                module.holdOutgoingQueue = true;
+                connection.sendStanza(firstMessage);
+                connection.sendStanza(secondMessage);
+            } finally {
+                connection.instantShutdown();
+                firstSocket.close();
+            }
+
+            assertEquals(0, module.beforeStreamCloseCount);
+            assertEquals(1, module.afterDisconnects.size());
+            AfterDisconnect afterDisconnect = module.afterDisconnects.get(0);
+            assertTrue(afterDisconnect.instant);
+            assertNull(afterDisconnect.cause);
+            assertEquals(Arrays.asList(firstMessage, secondMessage), afterDisconnect.unsentElements);
+
+            // A shutdown of a connection which is already disconnected does not invoke the hook again.
+            connection.instantShutdown();
+            assertEquals(1, module.afterDisconnects.size());
+
+            // The unsent elements are no longer in the outgoing queue. So the first element the server receives on
+            // the next connection is the stream open.
+            module.holdOutgoingQueue = false;
+            FutureTask<String> secondServer = XmppTcpTransportModuleTest.acceptAndReturnStartOfStream(serverSocket);
+            try {
+                connection.connect();
+                assertEquals("<stream", secondServer.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+            } finally {
+                connection.instantShutdown();
+            }
+            assertEquals(2, module.afterDisconnects.size());
+            assertTrue(module.afterDisconnects.get(1).unsentElements.isEmpty());
+        }
+    }
+
+    @Test
+    public void shutdownHookGetsCauseOfConnectionError() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                // The server closes the TCP connection without closing the stream.
+                socket.close();
+
+                waitFor(() -> !module.afterDisconnects.isEmpty(), "the connection to be shut down");
+                AfterDisconnect afterDisconnect = module.afterDisconnects.get(0);
+                assertTrue(afterDisconnect.instant);
+                assertInstanceOf(EOFException.class, afterDisconnect.cause);
+                assertEquals(0, module.beforeStreamCloseCount);
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    @Test
+    public void elementsAreOfferedToHookWhileDisconnected() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            Message message = StanzaBuilder.buildMessage("while-disconnected").setBody("Hi").build();
+
+            // The connection was never connected.
+            assertThrows(NotConnectedException.class, () -> connection.sendStanza(message));
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            connection.instantShutdown();
+            socket.close();
+
+            assertThrows(NotConnectedException.class, () -> connection.sendStanza(message));
+            assertTrue(module.offeredWhileDisconnected.isEmpty());
+
+            module.acceptElementsWhileDisconnected = true;
+            connection.sendStanza(message);
+            connection.sendStanzaNonBlocking(message);
+            assertEquals(Arrays.asList(message, message), module.offeredWhileDisconnected);
+        }
+    }
+
+    private static ModularXmppClientToServerConnection createConnection(ServerSocket serverSocket) throws IOException {
+        ModularXmppClientToServerConnectionConfiguration.Builder configurationBuilder = ModularXmppClientToServerConnectionConfiguration.builder()
+                        .setXmppAddressAndPassword("alice@example.org", "secret")
+                        .setHostAddress(serverSocket.getInetAddress())
+                        .setPort(serverSocket.getLocalPort())
+                        .setSecurityMode(SecurityMode.disabled);
+        configurationBuilder.addModule(new HooksModuleDescriptor());
+        return new ModularXmppClientToServerConnection(configurationBuilder.build());
+    }
+
+    private static void write(Socket socket, String string) throws IOException {
+        OutputStream outputStream = socket.getOutputStream();
+        outputStream.write(string.getBytes(StandardCharsets.UTF_8));
+        outputStream.flush();
+    }
+
+    private static void waitFor(Supplier<Boolean> condition, String waitFor) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + TIMEOUT_MILLIS;
+        while (!condition.get()) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("Timeout while waiting for " + waitFor);
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    /**
+     * Collects what the client sent to the server.
+     */
+    private static final class ReceivedFromClient {
+        private final StringBuilder received = new StringBuilder();
+
+        ReceivedFromClient(Socket socket) {
+            Thread thread = new Thread(() -> {
+                byte[] buffer = new byte[8 * 1024];
+                try {
+                    InputStream inputStream = socket.getInputStream();
+                    int read;
+                    while ((read = inputStream.read(buffer)) >= 0) {
+                        // The test elements only consist of ASCII characters.
+                        String string = new String(buffer, 0, read, StandardCharsets.UTF_8);
+                        synchronized (received) {
+                            received.append(string);
+                        }
+                    }
+                } catch (IOException e) {
+                    // The socket was closed at the end of the test.
+                }
+            }, "ModularConnectionHooksTest Received From Client");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        boolean contains(String string) {
+            synchronized (received) {
+                return received.indexOf(string) >= 0;
+            }
+        }
+
+        void waitFor(String string) throws InterruptedException {
+            ModularConnectionHooksTest.waitFor(() -> contains(string), "'" + string + "' to be received");
+        }
+    }
+
+    private static final class AfterDisconnect {
+        private final boolean instant;
+        private final Exception cause;
+        private final List<TopLevelStreamElement> unsentElements;
+
+        private AfterDisconnect(boolean instant, Exception cause, List<TopLevelStreamElement> unsentElements) {
+            this.instant = instant;
+            this.cause = cause;
+            this.unsentElements = new ArrayList<>(unsentElements);
+        }
+    }
+
+    private static final class HooksModuleDescriptor extends ModularXmppClientToServerConnectionModuleDescriptor {
+
+        @Override
+        protected Set<Class<? extends StateDescriptor>> getStateDescriptors() {
+            return Collections.emptySet();
+        }
+
+        @Override
+        protected HooksModule constructXmppConnectionModule(
+                        ModularXmppClientToServerConnectionInternal connectionInternal) {
+            return new HooksModule(this, connectionInternal);
+        }
+    }
+
+    /**
+     * A connection module which registers all kinds of hooks and records their invocations.
+     */
+    private static final class HooksModule extends ModularXmppClientToServerConnectionModule<HooksModuleDescriptor> {
+
+        private final List<String> incomingEvents = Collections.synchronizedList(new ArrayList<>());
+
+        private final Queue<TopLevelStreamElement> priorityElements = new ConcurrentLinkedQueue<>();
+        private final List<TopLevelStreamElement> handedToTransport = Collections.synchronizedList(new ArrayList<>());
+        private volatile boolean holdOutgoingQueue;
+
+        private volatile boolean acceptElementsWhileDisconnected;
+        private final List<TopLevelStreamElement> offeredWhileDisconnected = Collections.synchronizedList(
+                        new ArrayList<>());
+
+        private volatile int beforeStreamCloseCount;
+        private volatile int beforeStreamCloseCountWhenStreamCloseWasHandedToTransport;
+        private final List<AfterDisconnect> afterDisconnects = Collections.synchronizedList(new ArrayList<>());
+
+        private HooksModule(HooksModuleDescriptor moduleDescriptor,
+                        ModularXmppClientToServerConnectionInternal connectionInternal) {
+            super(moduleDescriptor, connectionInternal);
+
+            connectionInternal.addIncomingStanzaHook(() -> incomingEvents.add("stanza"));
+            connectionInternal.addNonzaListener(Compressed.class, compressed -> incomingEvents.add("nonza"));
+
+            connectionInternal.addOutgoingElementHook(new OutgoingElementHook() {
+                @Override
+                public boolean hasPriorityElement() {
+                    return !priorityElements.isEmpty();
+                }
+
+                @Override
+                public TopLevelStreamElement pollPriorityElement() {
+                    return priorityElements.poll();
+                }
+
+                @Override
+                public boolean isOutgoingQueueOnHold() {
+                    return holdOutgoingQueue;
+                }
+
+                @Override
+                public void onElementHandedToTransport(TopLevelStreamElement element) {
+                    if (element instanceof AbstractStreamClose) {
+                        beforeStreamCloseCountWhenStreamCloseWasHandedToTransport = beforeStreamCloseCount;
+                    }
+                    handedToTransport.add(element);
+                }
+
+                @Override
+                public boolean acceptsElementsWhileDisconnected() {
+                    return acceptElementsWhileDisconnected;
+                }
+
+                @Override
+                public boolean offerWhileDisconnected(TopLevelStreamElement element) {
+                    if (!acceptElementsWhileDisconnected) {
+                        return false;
+                    }
+                    offeredWhileDisconnected.add(element);
+                    return true;
+                }
+            });
+
+            connectionInternal.addConnectionShutdownHook(new ConnectionShutdownHook() {
+                @Override
+                @SuppressWarnings("NonAtomicVolatileUpdate")
+                public void beforeStreamClose() {
+                    beforeStreamCloseCount++;
+                }
+
+                @Override
+                public void afterDisconnect(boolean instant, Exception cause,
+                                List<TopLevelStreamElement> unsentElements) {
+                    afterDisconnects.add(new AfterDisconnect(instant, cause, unsentElements));
+                }
+            });
+        }
+
+        private void notifyAboutNewOutgoingElements() {
+            connectionInternal.notifyAboutNewOutgoingElements();
+        }
+
+        private List<TopLevelStreamElement> getHandedToTransport() {
+            synchronized (handedToTransport) {
+                return new ArrayList<>(handedToTransport);
+            }
+        }
+    }
+}

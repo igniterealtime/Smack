@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.ListIterator;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -40,7 +41,9 @@ import javax.net.ssl.SSLSession;
 import javax.security.auth.callback.CallbackHandler;
 import javax.xml.namespace.QName;
 
+import org.jivesoftware.smack.NonzaCallback.NonzaListener;
 import org.jivesoftware.smack.SASLAuthentication;
+import org.jivesoftware.smack.ScheduledAction;
 import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.SmackException.SmackSaslException;
 import org.jivesoftware.smack.XMPPException.FailedNonzaException;
@@ -51,7 +54,10 @@ import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfigurati
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionModule;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionModuleDescriptor;
 import org.jivesoftware.smack.c2s.XmppClientToServerTransport;
+import org.jivesoftware.smack.c2s.internal.ConnectionShutdownHook;
+import org.jivesoftware.smack.c2s.internal.IncomingStanzaHook;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
+import org.jivesoftware.smack.c2s.internal.OutgoingElementHook;
 import org.jivesoftware.smack.c2s.internal.WalkStateGraphContext;
 import org.jivesoftware.smack.fsm.ConnectionStateEvent;
 import org.jivesoftware.smack.fsm.LoginContext;
@@ -89,7 +95,7 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
         private final Queue<Function<Nonza, Nonza>> responseHandlers = new ArrayDeque<>();
 
         private MockConnectionInternal(ModularXmppClientToServerConnection connection) {
-            super(connection, null, null, new ArrayDeque<>());
+            super(connection, null, null);
         }
 
         void queueResponse(Nonza response) {
@@ -215,6 +221,46 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
 
         @Override
         public void notifyDataReceived() {
+        }
+
+        @Override
+        public boolean hasPendingOutgoingElements() {
+            return false;
+        }
+
+        @Override
+        public TopLevelStreamElement pollNextOutgoingElement() {
+            return null;
+        }
+
+        @Override
+        public void notifyAboutNewOutgoingElements() {
+        }
+
+        @Override
+        public void addIncomingStanzaHook(IncomingStanzaHook incomingStanzaHook) {
+        }
+
+        @Override
+        public void addOutgoingElementHook(OutgoingElementHook outgoingElementHook) {
+        }
+
+        @Override
+        public void addConnectionShutdownHook(ConnectionShutdownHook connectionShutdownHook) {
+        }
+
+        @Override
+        public <N extends Nonza> void addNonzaListener(Class<N> nonzaClass, NonzaListener<N> nonzaListener) {
+        }
+
+        @Override
+        public ScheduledAction schedule(Runnable runnable, long delay, TimeUnit unit) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean isResourceBound() {
+            return false;
         }
 
         @Override
