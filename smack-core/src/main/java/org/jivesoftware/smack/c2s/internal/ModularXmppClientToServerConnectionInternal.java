@@ -61,7 +61,7 @@ public abstract class ModularXmppClientToServerConnectionInternal {
 
     public final Queue<TopLevelStreamElement> outgoingElementsQueue;
 
-    public ModularXmppClientToServerConnectionInternal(ModularXmppClientToServerConnection connection, SmackReactor reactor,
+    protected ModularXmppClientToServerConnectionInternal(ModularXmppClientToServerConnection connection, SmackReactor reactor,
                     SmackDebugger smackDebugger, Queue<TopLevelStreamElement> outgoingElementsQueue) {
         this.connection = connection;
         this.reactor = reactor;

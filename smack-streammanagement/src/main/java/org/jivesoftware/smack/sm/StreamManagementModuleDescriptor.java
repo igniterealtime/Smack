@@ -44,9 +44,11 @@ public class StreamManagementModuleDescriptor extends ModularXmppClientToServerC
         return new StreamManagementModule(this, connectionInternal);
     }
 
-    public static class Builder extends ModularXmppClientToServerConnectionModuleDescriptor.Builder {
+    public static final class Builder extends ModularXmppClientToServerConnectionModuleDescriptor.Builder {
 
-        protected Builder(ModularXmppClientToServerConnectionConfiguration.Builder connectionConfigurationBuilder) {
+        // Invoked via reflection.
+        @SuppressWarnings("UnusedMethod")
+        private Builder(ModularXmppClientToServerConnectionConfiguration.Builder connectionConfigurationBuilder) {
             super(connectionConfigurationBuilder);
         }
 

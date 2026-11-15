@@ -17,5 +17,26 @@
 
 /**
  * Smack's internal API for client-to-server (c2s) connections.
+ * <p>
+ * The central type is {@link org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal}, which
+ * the modules, states and transports of a modular connection use to interact with the connection. Its methods are
+ * public, since its users live in various packages. This is not an issue, because a user of the connection is not
+ * able to obtain a reference to it: Smack never hands it out via the connection, its modules, or any event or
+ * exception.
+ * </p>
+ * <p>
+ * The same holds for the other direction. If the connection needs to call into a module, the module registers a hook
+ * object (for example an {@link org.jivesoftware.smack.XmppInputOutputFilter}) via the internal connection interface.
+ * The hook is typically a private inner class of the module. Hence, the public methods of a module, which the user can
+ * obtain via
+ * {@link org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection#getConnectionModuleFor(Class)}, are
+ * exclusively user API.
+ * </p>
+ * <p>
+ * The only way to obtain the internal connection interface is by design: whoever implements a
+ * {@link org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionModuleDescriptor} or a
+ * {@link org.jivesoftware.smack.fsm.StateDescriptor}, that is, whoever extends the connection with a new module, is
+ * handed the internal connection interface.
+ * </p>
  */
 package org.jivesoftware.smack.c2s.internal;

@@ -146,7 +146,7 @@ public final class XmppWebSocketTransportModule
         }
     }
 
-    public EstablishingWebSocketConnectionState constructEstablishingWebSocketConnectionState(
+    private EstablishingWebSocketConnectionState constructEstablishingWebSocketConnectionState(
                     EstablishingWebSocketConnectionStateDescriptor establishingWebSocketConnectionStateDescriptor,
                     ModularXmppClientToServerConnectionInternal connectionInternal) {
         return new EstablishingWebSocketConnectionState(establishingWebSocketConnectionStateDescriptor,

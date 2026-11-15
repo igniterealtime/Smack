@@ -24,8 +24,10 @@ import javax.net.ssl.SSLSession;
 import javax.xml.namespace.QName;
 
 import org.jivesoftware.smack.SmackFuture;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.debugger.SmackDebugger;
+import org.jivesoftware.smack.internal.SmackTlsContext;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.util.PacketParserUtils;
@@ -45,16 +47,20 @@ public abstract class AbstractWebSocket {
 
     protected final SmackFuture.InternalSmackFuture<AbstractWebSocket, Exception> future = new SmackFuture.InternalSmackFuture<>();
 
-    protected final ModularXmppClientToServerConnectionInternal connectionInternal;
+    /**
+     * The internal connection interface. This field is private, as implementations of this class can be provided by
+     * the user, which must not be able to reach the internal connection interface.
+     */
+    private final ModularXmppClientToServerConnectionInternal connectionInternal;
 
     protected final WebSocketRemoteConnectionEndpoint endpoint;
 
     private final SmackWebSocketDebugger debugger;
 
     protected AbstractWebSocket(WebSocketRemoteConnectionEndpoint endpoint,
-                    ModularXmppClientToServerConnectionInternal connectionInternal) {
+                    WebSocketConnectionHandle connectionHandle) {
         this.endpoint = endpoint;
-        this.connectionInternal = connectionInternal;
+        this.connectionInternal = connectionHandle.getConnectionInternal();
 
         final SmackDebugger smackDebugger = connectionInternal.smackDebugger;
         if (smackDebugger != null) {
@@ -66,6 +72,24 @@ public abstract class AbstractWebSocket {
 
     public final WebSocketRemoteConnectionEndpoint getEndpoint() {
         return endpoint;
+    }
+
+    /**
+     * Get the connection this WebSocket belongs to.
+     *
+     * @return the connection of this WebSocket.
+     */
+    protected final ModularXmppClientToServerConnection getConnection() {
+        return connectionInternal.connection;
+    }
+
+    /**
+     * Get the TLS context to use when establishing a secure WebSocket.
+     *
+     * @return the TLS context or <code>null</code>.
+     */
+    protected final SmackTlsContext getSmackTlsContext() {
+        return connectionInternal.getSmackTlsContext();
     }
 
     private String streamOpen;

@@ -122,7 +122,7 @@ public final class WalkStateGraphContext {
     }
 
     public Map<State, StateTransitionResult> getFailedStates() {
-        return new HashMap<>(failedStates);
+        return new LinkedHashMap<>(failedStates);
     }
 
     /**
