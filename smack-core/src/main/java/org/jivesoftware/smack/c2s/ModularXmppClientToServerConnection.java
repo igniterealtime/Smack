@@ -179,6 +179,12 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     private volatile boolean outgoingQueueHoldIgnored;
 
     /**
+     * The closing stream element which is sent once all elements of the outgoing queue have been sent. It is not put
+     * into the outgoing queue, as the queue may be full.
+     */
+    private volatile AbstractStreamClose pendingClosingStreamElement;
+
+    /**
      * Whether a resource has been bound on the current stream. Note that we can not use {@link #getUser()} for this,
      * as the user is not reset when the connection gets disconnected.
      */
@@ -717,7 +723,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                 }
 
                 if (outgoingElementsQueue.isEmpty()) {
-                    return false;
+                    return pendingClosingStreamElement != null;
                 }
 
                 return !isOutgoingQueueOnHold();
@@ -740,11 +746,16 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                 }
 
                 if (element == null) {
-                    if (isOutgoingQueueOnHold()) {
-                        return null;
+                    if (outgoingElementsQueue.isEmpty()) {
+                        // Everything was sent, so the stream can be closed, if this is requested.
+                        element = pendingClosingStreamElement;
+                        pendingClosingStreamElement = null;
+                    } else if (!isOutgoingQueueOnHold()) {
+                        // Note that we only ask the hooks if the queue is on hold if there is actually an element
+                        // which would be withheld.
+                        element = outgoingElementsQueue.poll();
                     }
 
-                    element = outgoingElementsQueue.poll();
                     if (element == null) {
                         return null;
                     }
@@ -847,6 +858,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             outgoingElementsQueue.drainTo(unsentElements);
 
             outgoingQueueHoldIgnored = false;
+            pendingClosingStreamElement = null;
 
             if (wasDisconnected) {
                 return;
@@ -1412,48 +1424,50 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
             StreamOpenAndCloseFactory openAndCloseFactory = activeTransport.getStreamOpenAndCloseFactory();
             AbstractStreamClose closeStreamElement = openAndCloseFactory.createStreamClose();
-            boolean streamCloseIssued = outgoingElementsQueue.offerAndShutdown(closeStreamElement);
 
-            if (streamCloseIssued) {
-                activeTransport.notifyAboutNewOutgoingElements();
+            // No further elements are accepted from now on. The closing stream element is not put into the outgoing
+            // queue, as the queue may be full. Instead it is sent once the elements which are left in the queue have
+            // been sent.
+            outgoingElementsQueue.shutdown();
+            pendingClosingStreamElement = closeStreamElement;
+            activeTransport.notifyAboutNewOutgoingElements();
 
-                // First wait until our closing stream element was sent. Usually this is implied by the reception of
-                // the server's closing stream element. But not if it was the server who initiated the termination of
-                // the stream, in which case we already received its closing stream element and would otherwise close
-                // the connection before our closing stream element was sent.
-                boolean closingStreamSent = waitForClosingStreamElementSent();
+            // First wait until our closing stream element was sent. Usually this is implied by the reception of the
+            // server's closing stream element. But not if it was the server who initiated the termination of the
+            // stream, in which case we already received its closing stream element and would otherwise close the
+            // connection before our closing stream element was sent.
+            boolean closingStreamSent = waitForClosingStreamElementSent();
 
-                boolean successfullyReceivedStreamClose;
-                if (closingStreamSent) {
-                    successfullyReceivedStreamClose = waitForClosingStreamTagFromServer();
-                } else {
-                    // If our closing stream element could not be sent, then there is no point in waiting for the
-                    // one of the server.
-                    successfullyReceivedStreamClose = closingStreamReceived;
+            boolean successfullyReceivedStreamClose;
+            if (closingStreamSent) {
+                successfullyReceivedStreamClose = waitForClosingStreamTagFromServer();
+            } else {
+                // If our closing stream element could not be sent, then there is no point in waiting for the one of
+                // the server.
+                successfullyReceivedStreamClose = closingStreamReceived;
+            }
+
+            if (successfullyReceivedStreamClose) {
+                for (Iterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
+                    XmppInputOutputFilter filter = it.next();
+                    filter.closeInputOutput();
                 }
 
-                if (successfullyReceivedStreamClose) {
-                    for (Iterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
-                        XmppInputOutputFilter filter = it.next();
-                        filter.closeInputOutput();
+                // Closing the filters may produced new outgoing data. Notify the transport about it.
+                activeTransport.afterFiltersClosed();
+
+                for (Iterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
+                    XmppInputOutputFilter filter = it.next();
+                    try {
+                        filter.waitUntilInputOutputClosed();
+                    } catch (IOException | CertificateException | InterruptedException | SmackException | XMPPException  e) {
+                        LOGGER.log(Level.WARNING, "waitUntilInputOutputClosed() threw", e);
                     }
-
-                    // Closing the filters may produced new outgoing data. Notify the transport about it.
-                    activeTransport.afterFiltersClosed();
-
-                    for (Iterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
-                        XmppInputOutputFilter filter = it.next();
-                        try {
-                            filter.waitUntilInputOutputClosed();
-                        } catch (IOException | CertificateException | InterruptedException | SmackException | XMPPException  e) {
-                            LOGGER.log(Level.WARNING, "waitUntilInputOutputClosed() threw", e);
-                        }
-                    }
-
-                    // For correctness we set authenticated to false here, even though we will later again set it to
-                    // false in the disconnected state.
-                    authenticated = false;
                 }
+
+                // For correctness we set authenticated to false here, even though we will later again set it to
+                // false in the disconnected state.
+                authenticated = false;
             }
 
             return StateTransitionResult.Success.EMPTY_INSTANCE;

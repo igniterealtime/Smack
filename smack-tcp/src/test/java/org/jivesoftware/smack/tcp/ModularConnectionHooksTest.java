@@ -45,6 +45,7 @@ import java.util.function.Supplier;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
+import org.jivesoftware.smack.SmackException.OutgoingQueueFullException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionModule;
@@ -177,6 +178,66 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                 List<TopLevelStreamElement> handedToTransport = module.getHandedToTransport();
                 assertInstanceOf(AbstractStreamClose.class, handedToTransport.get(handedToTransport.size() - 1));
                 assertEquals(1, module.beforeStreamCloseCountWhenStreamCloseWasHandedToTransport);
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * The closing stream element must be sent even if the outgoing queue is full when the connection is disconnected,
+     * and after the elements in the queue, which are sent even though the queue is on hold.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void closingStreamElementIsSentIfOutgoingQueueIsFullAndOnHold() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                ReceivedFromClient received = new ReceivedFromClient(socket);
+
+                // Fill the outgoing queue.
+                module.holdOutgoingQueue = true;
+                int queuedMessages = 0;
+                while (true) {
+                    Message message = StanzaBuilder.buildMessage("queued-" + queuedMessages).build();
+                    try {
+                        connection.sendStanzaNonBlocking(message);
+                    } catch (OutgoingQueueFullException e) {
+                        break;
+                    }
+                    queuedMessages++;
+                }
+                assertTrue(queuedMessages > 0);
+                final String lastQueuedMessage = "id='queued-" + (queuedMessages - 1) + "'";
+                assertFalse(received.contains("id='queued-0'"));
+
+                Thread streamCloser = new Thread(() -> {
+                    try {
+                        received.waitFor("</stream:stream>");
+                        write(socket, "</stream:stream>");
+                    } catch (IOException | InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                });
+                streamCloser.start();
+
+                connection.disconnect();
+                streamCloser.join();
+
+                assertTrue(received.contains(lastQueuedMessage));
+                assertTrue(received.indexOf(lastQueuedMessage) < received.indexOf("</stream:stream>"));
+
+                AfterDisconnect afterDisconnect = module.afterDisconnects.get(0);
+                assertFalse(afterDisconnect.instant);
+                assertTrue(afterDisconnect.unsentElements.isEmpty());
             } finally {
                 connection.instantShutdown();
                 socket.close();
@@ -336,8 +397,12 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         }
 
         boolean contains(String string) {
+            return indexOf(string) >= 0;
+        }
+
+        int indexOf(String string) {
             synchronized (received) {
-                return received.indexOf(string) >= 0;
+                return received.indexOf(string);
             }
         }
 
