@@ -341,13 +341,20 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                     throws XMPPException, IOException, SmackException, InterruptedException {
         // Save a copy of the current state
         GraphVertex<State> previousStateVertex = currentStateVertex;
+        // This method is invoked recursively for every state which is entered by a walk. If no state was recorded as
+        // walked yet, then the current state is the state where the walk starts.
+        final boolean isStartStateOfWalk = walkStateGraphContext.getWalkLength() == 0;
         try {
             walkStateGraphInternal(walkStateGraphContext);
         } catch (IOException | SmackException | InterruptedException | XMPPException e) {
             currentStateVertex = previousStateVertex;
-            // Unwind the state.
-            State revertedState = currentStateVertex.getElement();
-            unwindState(revertedState);
+            // Unwind the state. But only if it was entered by this walk, which is not the case for the state where the
+            // walk started. For example, a failed login must not revert the "connected but unauthenticated" state, as
+            // the connection is still connected.
+            if (!isStartStateOfWalk) {
+                State revertedState = currentStateVertex.getElement();
+                unwindState(revertedState);
+            }
             throw e;
         }
     }
@@ -670,6 +677,18 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         }
     }
 
+    private void clearInputOutputFilters() {
+        synchronized (this) {
+            if (inputOutputFilters.isEmpty()) {
+                previousInputOutputFilters = null;
+            } else {
+                previousInputOutputFilters = new ArrayList<>(inputOutputFilters.size());
+                previousInputOutputFilters.addAll(inputOutputFilters);
+                inputOutputFilters.clear();
+            }
+        }
+    }
+
     private final class DisconnectedState extends State {
         // Invoked via reflection.
         @SuppressWarnings("UnusedMethod")
@@ -680,15 +699,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
         @Override
         public StateTransitionResult.AttemptResult transitionInto(WalkStateGraphContext walkStateGraphContext) {
-            synchronized (ModularXmppClientToServerConnection.this) {
-                if (inputOutputFilters.isEmpty()) {
-                    previousInputOutputFilters = null;
-                } else {
-                    previousInputOutputFilters = new ArrayList<>(inputOutputFilters.size());
-                    previousInputOutputFilters.addAll(inputOutputFilters);
-                    inputOutputFilters.clear();
-                }
-            }
+            clearInputOutputFilters();
 
             // Reset all states we have visited when transitioning from disconnected to authenticated. This assumes that
             // every state after authenticated does not need to be reset.
@@ -1149,7 +1160,33 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     protected void connectInternal() throws SmackException, IOException, XMPPException, InterruptedException {
         WalkStateGraphContext walkStateGraphContext = buildNewWalkTo(
                         ConnectedButUnauthenticatedStateDescriptor.class).build();
-        walkStateGraph(walkStateGraphContext);
+        try {
+            walkStateGraph(walkStateGraphContext);
+        } catch (IOException | SmackException | InterruptedException | XMPPException e) {
+            if (currentStateVertex.getElement().getStateDescriptor().getClass() == DisconnectedStateDescriptor.class) {
+                afterFailedWalkFromDisconnected();
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Clean up after a walk which started in the disconnected state failed. The states which were entered by the walk
+     * have been reset at this point, and the connection is again in the disconnected state. However, this state was
+     * not reached by a walk over the states which close the connection. Hence we have to perform what those states
+     * do, so that the connection is in the same condition as after a regular shutdown.
+     */
+    private void afterFailedWalkFromDisconnected() {
+        final XmppClientToServerTransport transport = activeTransport;
+        if (transport != null) {
+            // The transport may already have been disconnected when its states were reset.
+            transport.disconnect();
+            activeTransport = null;
+        }
+
+        authenticated = connected = false;
+
+        clearInputOutputFilters();
     }
 
     @Override
