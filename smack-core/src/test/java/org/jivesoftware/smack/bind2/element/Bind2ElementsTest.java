@@ -28,6 +28,8 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
+import javax.xml.namespace.QName;
+
 import org.jivesoftware.smack.bind2.Bind2ModuleDescriptor;
 import org.jivesoftware.smack.bind2.provider.Bind2Provider;
 import org.jivesoftware.smack.packet.StandardExtensionElement;
@@ -187,5 +189,29 @@ public class Bind2ElementsTest {
         );
 
         assertNull(bound.getMamMetadata());
+        assertTrue(bound.getExtensionElements().isEmpty());
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testBoundWithFurtherChildElementsParsing(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        // The results of the features which were requested inline with the resource binding are child elements of
+        // the bound element.
+        String xml = "<bound xmlns='urn:xmpp:bind:0'>"
+                        + "<enabled xmlns='urn:xmpp:sm:3' id='some-long-sm-id' resume='true'/>"
+                        + "<metadata xmlns='urn:xmpp:mam:2'><start id='alpha' timestamp='2020-01-01T00:00:00Z'/></metadata>"
+                        + "</bound>";
+        XmlPullParser parser = SmackTestUtil.getParserFor(xml, parserKind);
+        Bind2Elements.Bound bound = Bind2Provider.BoundProvider.INSTANCE.parse(
+            parser, parser.getDepth(), XmlEnvironment.EMPTY, null
+        );
+
+        assertNotNull(bound.getMamMetadata());
+        assertEquals(1, bound.getExtensionElements().size());
+        QName enabledQName = new QName("urn:xmpp:sm:3", "enabled");
+        assertNotNull(bound.getExtension(enabledQName));
+        assertNull(bound.getExtension(new QName("urn:xmpp:sm:3", "failed")));
+
+        assertXmlSimilar(xml, new Bind2Elements.Bound(bound.getMamMetadata(), bound.getExtensionElements()).toXML(XmlEnvironment.EMPTY));
     }
 }

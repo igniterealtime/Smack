@@ -124,8 +124,22 @@ public class Bind2Elements {
 
         public final XmlElement mamMetadata;
 
+        private final List<XmlElement> extensionElements;
+
         public Bound(XmlElement mamMetadata) {
+            this(mamMetadata, null);
+        }
+
+        /**
+         * Create a new bound element.
+         *
+         * @param mamMetadata the optional MAM metadata.
+         * @param extensionElements the optional further child elements, for example the results of the features which
+         *        were requested inline with the resource binding.
+         */
+        public Bound(XmlElement mamMetadata, List<? extends XmlElement> extensionElements) {
             this.mamMetadata = mamMetadata;
+            this.extensionElements = extensionElements == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(extensionElements));
         }
 
         @Override
@@ -142,17 +156,43 @@ public class Bind2Elements {
             return mamMetadata;
         }
 
+        /**
+         * Get the child elements besides the MAM metadata. Those are, for example, the results of the features which
+         * were requested inline with the resource binding.
+         *
+         * @return the further child elements.
+         */
+        public List<XmlElement> getExtensionElements() {
+            return extensionElements;
+        }
+
+        /**
+         * Get the child element with the given qualified name, if there is one.
+         *
+         * @param qname the qualified name of the child element.
+         * @return the child element or <code>null</code>.
+         */
+        public XmlElement getExtension(QName qname) {
+            for (XmlElement element : extensionElements) {
+                if (qname.equals(element.getQName())) {
+                    return element;
+                }
+            }
+            return null;
+        }
+
         @Override
         public XmlStringBuilder toXML(XmlEnvironment xmlEnvironment) {
             XmlStringBuilder xml = new XmlStringBuilder(this, xmlEnvironment);
 
-            if (mamMetadata == null) {
+            if (mamMetadata == null && extensionElements.isEmpty()) {
                 xml.closeEmptyElement();
                 return xml;
             }
 
             xml.rightAngleBracket();
-            xml.append(mamMetadata);
+            xml.optAppend(mamMetadata);
+            xml.append(extensionElements);
             xml.closeElement(this);
             return xml;
         }

@@ -648,7 +648,6 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
 
         assertNotNull(result);
         assertEquals("HT-SHA-256-NONE", result.getUsedSaslMechanism().getName());
-        assertTrue(result.isStreamResumed());
         assertNotNull(result.getSuccessExtension("resumed", "urn:xmpp:sm:3"));
     }
 

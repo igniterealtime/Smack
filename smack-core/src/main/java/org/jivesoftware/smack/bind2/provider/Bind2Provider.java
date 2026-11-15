@@ -109,16 +109,20 @@ public class Bind2Provider {
                         JxmppContext jxmppContext)
                         throws XmlPullParserException, IOException, SmackParsingException, ParseException {
             XmlElement mamMetadata = null;
+            List<XmlElement> extensionElements = new ArrayList<>();
 
             outerloop: while (true) {
                 XmlPullParser.Event eventType = parser.next();
                 if (eventType == XmlPullParser.Event.START_ELEMENT) {
                     String name = parser.getName();
                     String namespace = parser.getNamespace();
+                    XmlElement element = PacketParserUtils.parseExtensionElement(name, namespace, parser, xmlEnvironment, jxmppContext);
                     if ("metadata".equals(name) && "urn:xmpp:mam:2".equals(namespace)) {
-                        mamMetadata = PacketParserUtils.parseExtensionElement(name, namespace, parser, xmlEnvironment, jxmppContext);
-                    } else {
-                        PacketParserUtils.parseExtensionElement(name, namespace, parser, xmlEnvironment, jxmppContext);
+                        mamMetadata = element;
+                    } else if (element != null) {
+                        // Retain the other child elements, for example the results of the features which were
+                        // requested inline with the resource binding.
+                        extensionElements.add(element);
                     }
                 } else if (eventType == XmlPullParser.Event.END_ELEMENT) {
                     if (parser.getDepth() == initialDepth) {
@@ -127,7 +131,7 @@ public class Bind2Provider {
                 }
             }
 
-            return new Bind2Elements.Bound(mamMetadata);
+            return new Bind2Elements.Bound(mamMetadata, extensionElements);
         }
 
     }

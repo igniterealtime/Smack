@@ -306,11 +306,6 @@ public class Sasl2Authentication {
             return boundResource;
         }
 
-        // XXX: This appears to be violate layering, sasl2 should be unaware of sm:3
-        public boolean isStreamResumed() {
-            return getSuccessExtension("resumed", "urn:xmpp:sm:3") != null;
-        }
-
         public boolean isResourceBound() {
             return boundFullJid != null;
         }
