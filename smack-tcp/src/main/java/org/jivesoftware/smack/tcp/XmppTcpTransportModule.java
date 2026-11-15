@@ -158,12 +158,14 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     private boolean pendingWriteInterestAfterRead;
 
     /**
-     * Note that this field is effective final, but due to https://stackoverflow.com/q/30360824/194894 we have to declare it non-final.
+     * The splitter of the incoming stream. A new splitter is created for every connection, see
+     * {@link #resetStreamState()}.
      */
     private Utf8ByteXmppXmlSplitter splitter;
 
     /**
-     * Note that this field is effective final, but due to https://stackoverflow.com/q/30360824/194894 we have to declare it non-final.
+     * The splitter of the outgoing stream, only used if a debugger is installed. A new splitter is created for every
+     * connection, see {@link #resetStreamState()}.
      */
     private XmppXmlSplitter outputDebugSplitter;
 
@@ -174,6 +176,10 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
         tcpNioTransport = new XmppTcpNioTransport(connectionInternal);
 
+        createSplitters();
+    }
+
+    private void createSplitters() {
         XmlPrinter incomingDebugPrettyPrinter = null;
         final SmackDebugger debugger = connectionInternal.smackDebugger;
         if (debugger != null) {
@@ -192,6 +198,39 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         XmppXmlSplitter xmppXmlSplitter = new XmppXmlSplitter(MAX_ELEMENT_SIZE, xmppElementCallback,
                 incomingDebugPrettyPrinter);
         splitter = new Utf8ByteXmppXmlSplitter(xmppXmlSplitter);
+    }
+
+    /**
+     * Reset the state which belongs to the XMPP stream of a particular TCP connection. A connection may get
+     * terminated while an element is only partially written or received. The remains of those elements must not leak
+     * into the stream of the next connection.
+     */
+    private void resetStreamState() {
+        // Taking the lock ensures that we wait for a potentially still running channel selected callback of the
+        // previous connection. A callback of the previous connection which is invoked later on will notice that its
+        // selection key is no longer valid.
+        channelSelectedCallbackLock.lock();
+        try {
+            outgoingCharSequenceIterator = null;
+            currentlyOutgoingTopLevelStreamElement = null;
+            outgoingStreamForDebugger = null;
+            currentlyOutgoingElements.clear();
+            bufferToElementMap.clear();
+
+            outgoingBuffer = null;
+            filteredOutgoingBuffer = null;
+            networkOutgoingBuffers.clear();
+            networkOutgoingBuffersBytes = 0;
+
+            lastDestinationAddress = null;
+
+            pendingInputFilterData = pendingOutputFilterData = false;
+            pendingWriteInterestAfterRead = false;
+
+            createSplitters();
+        } finally {
+            channelSelectedCallbackLock.unlock();
+        }
     }
 
     private final XmppElementCallback xmppElementCallback = new XmppElementCallback() {
@@ -275,7 +314,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
     @SuppressWarnings("ReferenceEquality")
     private void onChannelSelected(SelectableChannel selectedChannel, SelectionKey selectedSelectionKey) {
-        assert selectionKey == null || selectionKey == selectedSelectionKey;
         SocketChannel selectedSocketChannel = (SocketChannel) selectedChannel;
         // We are *always* interested in OP_READ.
         int newInterestedOps = SelectionKey.OP_READ;
@@ -292,6 +330,13 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         long callbackBytesWritten = 0;
 
         try {
+            if (!selectedSelectionKey.isValid()) {
+                // This is a callback for the selection key of a previous connection, which was cancelled when the
+                // connection was closed. The state of this transport may already belong to a new connection, hence we
+                // must not touch it.
+                return;
+            }
+
             boolean destinationAddressChanged = false;
             boolean isLastPartOfElement = false;
 
@@ -792,6 +837,10 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
             socketChannel = connectionAttemptState.socketChannel;
             remoteAddress = (InetSocketAddress) socketChannel.socket().getRemoteSocketAddress();
+
+            // Discard what is left of the stream of a previous connection, before the new connection is able to
+            // read or write.
+            resetStreamState();
 
             selectionKey = connectionInternal.registerWithSelector(socketChannel, SelectionKey.OP_READ,
                             XmppTcpTransportModule.this::onChannelSelected);

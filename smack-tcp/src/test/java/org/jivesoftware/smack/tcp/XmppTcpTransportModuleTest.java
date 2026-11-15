@@ -17,6 +17,7 @@
 package org.jivesoftware.smack.tcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -96,6 +97,128 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 socket.close();
             }
         }
+    }
+
+    /**
+     * If the connection is instantly shut down while an element is only partially written and while an incoming
+     * element is only partially received, then the remains of those elements must not affect the stream of the next
+     * connection.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void staleStreamStateIsDiscardedOnReconnect() throws Exception {
+        // A message which is too large to be written at once, since the server does not read from the socket.
+        char[] body = new char[XmppTcpTransportModule.CALLBACK_MAX_BYTES_WRITEN + 1024 * 1024];
+        Arrays.fill(body, 'a');
+        Message message = StanzaBuilder.buildMessage("large-message")
+                        .setBody(new String(body))
+                        .build();
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            // Use a small receive buffer, which is inherited by the accepted sockets, so that the client's write
+            // stalls reliably.
+            serverSocket.setReceiveBufferSize(8 * 1024);
+
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            XmppTcpTransportModule tcpTransportModule = connection.getConnectionModuleFor(
+                            XmppTcpTransportModuleDescriptor.class);
+
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket firstSocket = server.get();
+            try {
+                // Send the start of an element to the client, which never gets completed.
+                OutputStream outputStream = firstSocket.getOutputStream();
+                outputStream.write("<message from='example.org'><body>partial".getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                connection.sendStanza(message);
+                long bytesWritten = waitUntilWriteStalled(tcpTransportModule);
+                assertTrue(bytesWritten < body.length,
+                                "The message was written completely, hence this test can not test what it should");
+                // The partial element was received.
+                assertTrue(tcpTransportModule.getStats().totalBytesRead > SERVER_STREAM_OPEN_AND_FEATURES.length());
+            } finally {
+                connection.instantShutdown();
+                firstSocket.close();
+            }
+
+            FutureTask<String> secondServer = acceptAndReturnStartOfStream(serverSocket);
+            try {
+                connection.connect();
+                assertEquals("<stream", secondServer.get(30, TimeUnit.SECONDS));
+                assertTrue(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    private static long waitUntilWriteStalled(XmppTcpTransportModule tcpTransportModule) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + 30_000;
+        long bytesWritten = tcpTransportModule.getStats().totalBytesWritten;
+        int unchangedCount = 0;
+        while (unchangedCount < 10) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("The write did not stall");
+            }
+            Thread.sleep(50);
+            long newBytesWritten = tcpTransportModule.getStats().totalBytesWritten;
+            if (newBytesWritten == bytesWritten) {
+                unchangedCount++;
+            } else {
+                unchangedCount = 0;
+                bytesWritten = newBytesWritten;
+            }
+        }
+        return bytesWritten;
+    }
+
+    /**
+     * Accept a connection and return the first bytes send by the client. If those are the begin of a stream open tag,
+     * then the stream is opened, otherwise the socket is closed.
+     *
+     * @param serverSocket the server socket.
+     * @return a future task returning the first bytes send by the client.
+     */
+    private static FutureTask<String> acceptAndReturnStartOfStream(ServerSocket serverSocket) {
+        final String expectedStartOfStream = "<stream";
+        FutureTask<String> server = new FutureTask<>(() -> {
+            Socket socket = serverSocket.accept();
+            InputStream inputStream = socket.getInputStream();
+
+            byte[] startOfStreamBytes = new byte[expectedStartOfStream.length()];
+            int read = 0;
+            while (read < startOfStreamBytes.length) {
+                int res = inputStream.read(startOfStreamBytes, read, startOfStreamBytes.length - read);
+                if (res < 0) {
+                    throw new IOException("Unexpected end of stream");
+                }
+                read += res;
+            }
+            String startOfStream = new String(startOfStreamBytes, StandardCharsets.UTF_8);
+            if (!startOfStream.equals(expectedStartOfStream)) {
+                socket.close();
+                return startOfStream;
+            }
+
+            int b;
+            do {
+                b = inputStream.read();
+                if (b < 0) {
+                    throw new IOException("Unexpected end of stream");
+                }
+            } while (b != '>');
+
+            OutputStream outputStream = socket.getOutputStream();
+            outputStream.write(SERVER_STREAM_OPEN_AND_FEATURES.getBytes(StandardCharsets.UTF_8));
+            outputStream.flush();
+            startDraining(socket);
+            return startOfStream;
+        });
+        new Thread(server, "XmppTcpTransportModuleTest Server").start();
+        return server;
     }
 
     private static ModularXmppClientToServerConnection createConnection(ServerSocket serverSocket) throws IOException {
