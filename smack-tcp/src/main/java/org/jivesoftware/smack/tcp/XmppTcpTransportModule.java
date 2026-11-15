@@ -16,6 +16,7 @@
  */
 package org.jivesoftware.smack.tcp;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.Buffer;
@@ -68,6 +69,7 @@ import org.jivesoftware.smack.fsm.State;
 import org.jivesoftware.smack.fsm.StateDescriptor;
 import org.jivesoftware.smack.fsm.StateTransitionResult;
 import org.jivesoftware.smack.internal.SmackTlsContext;
+import org.jivesoftware.smack.packet.AbstractStreamClose;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StartTls;
 import org.jivesoftware.smack.packet.StreamClose;
@@ -186,6 +188,23 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     private volatile boolean writeInterestRequestedByCallback;
 
     /**
+     * Whether the server closed its XMPP stream of the current connection.
+     */
+    private boolean incomingStreamClosed;
+
+    /**
+     * Whether we started to close our XMPP stream of the current connection.
+     */
+    private boolean outgoingStreamClosed;
+
+    /**
+     * Whether the server closed the TCP connection, or at least its direction of the connection, after the XMPP stream
+     * was closed. There is nothing more to read from the channel if this is set, but there may be still something to
+     * write. Marked volatile as it is also read by threads which notify us about new outgoing elements.
+     */
+    private volatile boolean incomingChannelClosed;
+
+    /**
      * The splitter of the incoming stream. A new splitter is created for every connection, see
      * {@link #resetStreamState()}.
      */
@@ -265,6 +284,9 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             pendingInputFilterData = pendingOutputFilterData = false;
             pendingWriteInterestAfterRead = false;
             writeInterestRequestedByCallback = false;
+
+            incomingStreamClosed = outgoingStreamClosed = false;
+            incomingChannelClosed = false;
 
             createSplitters();
         } finally {
@@ -347,7 +369,10 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 LOGGER.log(STREAM_OPEN_CLOSE_DEBUG_LOG_LEVEL, "Stream of " + this + " closed");
             }
 
-           connectionInternal.onStreamClosed();
+            // Note that this callback is invoked while the channel selected callback lock is held.
+            incomingStreamClosed = true;
+
+            connectionInternal.onStreamClosed();
         }
     };
 
@@ -382,6 +407,12 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             }
 
             initiateTlsHandshakeIfRequired();
+
+            if (incomingChannelClosed) {
+                // There is nothing more to read, and we would be selected over and over again if we would be still
+                // interested in reads.
+                newInterestedOps = 0;
+            }
 
             boolean destinationAddressChanged = false;
             boolean isLastPartOfElement = false;
@@ -561,6 +592,9 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     }
                     noFurtherOutgoingElement = false;
 
+                    if (currentlyOutgoingTopLevelStreamElement instanceof AbstractStreamClose) {
+                        outgoingStreamClosed = true;
+                    }
                     if (currentlyOutgoingTopLevelStreamElement instanceof Stanza) {
                         Stanza currentlyOutgoingStanza = (Stanza) currentlyOutgoingTopLevelStreamElement;
                         Jid currentDestinationAddress = currentlyOutgoingStanza.getTo();
@@ -584,7 +618,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 newInterestedOps |= SelectionKey.OP_WRITE;
             }
 
-            readLoop: while (true) {
+            readLoop: while (!incomingChannelClosed) {
                 // Prevent one callback from dominating the reactor thread. Break out of the read-loop if we have
                 // read a certain amount.
                 if (callbackBytesRead > CALLBACK_MAX_BYTES_READ) {
@@ -602,18 +636,24 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 }
 
                 if (bytesRead < 0) {
-                    LOGGER.finer("NIO read() returned " + bytesRead
-                            + " for " + this + ". This probably means that the TCP connection was terminated.");
                     // According to the socket channel javadoc section about "asynchronous reads" a socket channel's
-                    // read() may return -1 if the input side of a socket is shut down.
-                     // Note that we do not call notifyConnectionError() here because the connection may be
-                    // cleanly shutdown which would also cause read() to return '-1. I assume that this socket
-                    // will be selected again, on which read() would throw an IOException, which will be caught
-                    // and invoke notifyConnectionError() (see a few lines above).
-                    /*
-                    IOException exception = new IOException("NIO read() returned " + bytesRead);
-                    notifyConnectionError(exception);
-                    */
+                    // read() may return -1 if the input side of a socket is shut down, i.e., the server closed the
+                    // TCP connection.
+                    if (incomingStreamClosed || outgoingStreamClosed) {
+                        // This is expected if the XMPP stream is, or is about to be, closed. Note that we must not
+                        // simply return here, as there may be still something to write, for example our closing
+                        // stream element if it was the server who closed the stream.
+                        LOGGER.finer("NIO read() returned " + bytesRead + " for " + this
+                                        + " after the XMPP stream was closed");
+                        incomingChannelClosed = true;
+                        newInterestedOps &= ~SelectionKey.OP_READ;
+                        break;
+                    }
+
+                    // The server closed the TCP connection without closing the XMPP stream.
+                    IOException exception = new EOFException(
+                                    "The TCP connection was closed by the remote host, without closing the XMPP stream first");
+                    connectionInternal.notifyConnectionError(exception);
                     return;
                 }
 
@@ -782,6 +822,13 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     private void handleReadWriteIoException(IOException e) {
         if (e instanceof ClosedChannelException && !tcpNioTransport.isConnected()) {
             // The connection is already closed.
+            return;
+        }
+
+        if (incomingStreamClosed) {
+            // The server closed its XMPP stream, hence it may also have closed the TCP connection. We are about to
+            // disconnect, so this is not a connection error.
+            LOGGER.log(Level.FINE, "Ignoring I/O exception after the server closed the XMPP stream of " + this, e);
             return;
         }
 
@@ -963,7 +1010,11 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         // Note that we need to perform setInterestedOps() *without* holding the channelSelectedCallbackLock, as
         // otherwise the reactor thread racing to the channel selected callback may found the lock still locked, which
         // would result in the outgoingElementsQueue not being handled.
-        connectionInternal.setInterestOps(selectionKey, SelectionKey.OP_WRITE | SelectionKey.OP_READ);
+        int interestOps = SelectionKey.OP_WRITE;
+        if (!incomingChannelClosed) {
+            interestOps |= SelectionKey.OP_READ;
+        }
+        connectionInternal.setInterestOps(selectionKey, interestOps);
     }
 
     @Override

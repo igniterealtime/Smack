@@ -29,6 +29,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -1295,6 +1297,309 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 if (disconnect == null || disconnect.isDone()) {
                     connection.instantShutdown();
                 }
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * If the server closes the TCP connection without closing the XMPP stream first, then the connection must notice
+     * this and report it as connection error.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void closedTcpConnectionIsReportedAsConnectionError() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            CompletableFuture<Boolean> connectionClosed = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosed.complete(true);
+                }
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                socket.close();
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertNotNull(exception);
+                assertFalse(connection.isConnected());
+                assertFalse(connectionClosed.isDone());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * The disconnect which follows a closing stream element of the server is performed asynchronously. If the
+     * connection got disconnected and connected again before it is performed, then it must not disconnect the new
+     * connection.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void staleStreamCloseDoesNotDisconnectNewConnection() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            AtomicInteger connectionClosedCount = new AtomicInteger();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosedCount.incrementAndGet();
+                }
+            });
+            connection.connect();
+            Socket socket = server.get();
+            Socket secondSocket = null;
+            try {
+                final long testThreadId = Thread.currentThread().getId();
+                long disconnectingThreadId = -1;
+                // Holding the monitor of the connection keeps the thread which is going to perform the asynchronous
+                // disconnect from proceeding, until the connection got disconnected and connected again.
+                synchronized (connection) {
+                    OutputStream outputStream = socket.getOutputStream();
+                    outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
+                    outputStream.flush();
+
+                    // Wait until the thread which performs the asynchronous disconnect waits for the monitor.
+                    final long deadline = System.currentTimeMillis() + 30_000;
+                    while (disconnectingThreadId < 0) {
+                        for (ThreadInfo threadInfo : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
+                            if (threadInfo != null && threadInfo.getThreadState() == Thread.State.BLOCKED
+                                            && threadInfo.getLockOwnerId() == testThreadId) {
+                                disconnectingThreadId = threadInfo.getThreadId();
+                                break;
+                            }
+                        }
+                        if (disconnectingThreadId < 0) {
+                            if (System.currentTimeMillis() > deadline) {
+                                throw new AssertionError("No thread is waiting to disconnect the connection");
+                            }
+                            Thread.sleep(10);
+                        }
+                    }
+
+                    connection.disconnect();
+                    assertFalse(connection.isConnected());
+
+                    // connect() releases the monitor of the connection as long as a channel selected callback of the
+                    // first connection is still being performed, which would let the thread proceed while the
+                    // connection is disconnected. Hence wait until the callback finished. A callback of the first
+                    // connection which is invoked later on notices that its selection key is no longer valid before it
+                    // acquires the lock of the callback. Waiting while holding the monitor does not deadlock here: the
+                    // connection is disconnected, hence the callback does not shut it down, and there is no stanza
+                    // listener which could require the monitor.
+                    XmppTcpTransportModule tcpTransportModule = connection.getConnectionModuleFor(
+                                    XmppTcpTransportModuleDescriptor.class);
+                    final long callbackDeadline = System.currentTimeMillis() + 30_000;
+                    while (tcpTransportModule.getTransport().isStillProcessingPreviousConnection()) {
+                        if (System.currentTimeMillis() > callbackDeadline) {
+                            throw new AssertionError("The channel selected callback of the first connection does not finish");
+                        }
+                        Thread.sleep(10);
+                    }
+
+                    FutureTask<Socket> secondServer = acceptAndOpenStream(serverSocket);
+                    connection.connect();
+                    secondSocket = secondServer.get(30, TimeUnit.SECONDS);
+
+                    // The thread did not get the monitor while the connection was disconnected.
+                    ThreadInfo blockedThreadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(disconnectingThreadId);
+                    assertNotNull(blockedThreadInfo);
+                    assertEquals(Thread.State.BLOCKED, blockedThreadInfo.getThreadState());
+                    assertEquals(testThreadId, blockedThreadInfo.getLockOwnerId());
+                }
+
+                // Wait until the thread got the monitor.
+                final long deadline = System.currentTimeMillis() + 30_000;
+                while (true) {
+                    ThreadInfo threadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(disconnectingThreadId);
+                    if (threadInfo == null || threadInfo.getThreadState() != Thread.State.BLOCKED) {
+                        break;
+                    }
+                    if (System.currentTimeMillis() > deadline) {
+                        throw new AssertionError("The thread which wanted to disconnect the connection is still blocked");
+                    }
+                    Thread.sleep(10);
+                }
+
+                // Acquiring the monitor ensures that the thread is done with whatever it did while holding it.
+                synchronized (connection) {
+                    assertTrue(connection.isConnected());
+                }
+                assertEquals(1, connectionClosedCount.get());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+                if (secondSocket != null) {
+                    secondSocket.close();
+                }
+            }
+        }
+    }
+
+    /**
+     * The disconnect which follows a closing stream element of the server is performed asynchronously. If the
+     * connection got disconnected before it is performed, then it must not disconnect the connection once more.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void staleStreamCloseDoesNotDisconnectDisconnectedConnectionAgain() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            AtomicInteger connectionClosedCount = new AtomicInteger();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosedCount.incrementAndGet();
+                }
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                final long testThreadId = Thread.currentThread().getId();
+                long disconnectingThreadId = -1;
+                // Holding the monitor of the connection keeps the thread which is going to perform the asynchronous
+                // disconnect from proceeding, until the connection got disconnected.
+                synchronized (connection) {
+                    OutputStream outputStream = socket.getOutputStream();
+                    outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
+                    outputStream.flush();
+
+                    // Wait until the thread which performs the asynchronous disconnect waits for the monitor.
+                    final long deadline = System.currentTimeMillis() + 30_000;
+                    while (disconnectingThreadId < 0) {
+                        for (ThreadInfo threadInfo : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
+                            if (threadInfo != null && threadInfo.getThreadState() == Thread.State.BLOCKED
+                                            && threadInfo.getLockOwnerId() == testThreadId) {
+                                disconnectingThreadId = threadInfo.getThreadId();
+                                break;
+                            }
+                        }
+                        if (disconnectingThreadId < 0) {
+                            if (System.currentTimeMillis() > deadline) {
+                                throw new AssertionError("No thread is waiting to disconnect the connection");
+                            }
+                            Thread.sleep(10);
+                        }
+                    }
+
+                    connection.disconnect();
+                    assertFalse(connection.isConnected());
+                    assertEquals(1, connectionClosedCount.get());
+                }
+
+                // Wait until the thread got the monitor.
+                final long deadline = System.currentTimeMillis() + 30_000;
+                while (true) {
+                    ThreadInfo threadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(disconnectingThreadId);
+                    if (threadInfo == null || threadInfo.getThreadState() != Thread.State.BLOCKED) {
+                        break;
+                    }
+                    if (System.currentTimeMillis() > deadline) {
+                        throw new AssertionError("The thread which wanted to disconnect the connection is still blocked");
+                    }
+                    Thread.sleep(10);
+                }
+
+                // Acquiring the monitor ensures that the thread is done with whatever it did while holding it.
+                synchronized (connection) {
+                    assertFalse(connection.isConnected());
+                }
+                assertEquals(1, connectionClosedCount.get());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * If the server closes the XMPP stream on its own, then the connection is disconnected, without this being a
+     * connection error.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamClosedByServerDisconnectsConnection() throws Exception {
+        streamClosedByServerDisconnectsConnection(false);
+    }
+
+    /**
+     * Like {@link #streamClosedByServerDisconnectsConnection()}, but the server additionally closes its direction of
+     * the TCP connection right after it closed the XMPP stream. The connection must still close its stream.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamAndOutputClosedByServerDisconnectsConnection() throws Exception {
+        streamClosedByServerDisconnectsConnection(true);
+    }
+
+    private static void streamClosedByServerDisconnectsConnection(boolean shutdownOutput) throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            CompletableFuture<Boolean> connectionClosed = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosed.complete(true);
+                }
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            // Use a reply timeout which is larger than the timeouts used below, so that this test fails if the
+            // connection only proceeds because it ran into a timeout.
+            connection.setReplyTimeout(120_000);
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                if (shutdownOutput) {
+                    socket.shutdownOutput();
+                }
+
+                // The client is expected to close its stream too.
+                String clientStreamClose = "</stream:stream>";
+                byte[] received = new byte[clientStreamClose.length()];
+                InputStream inputStream = socket.getInputStream();
+                socket.setSoTimeout(30_000);
+                int read = 0;
+                while (read < received.length) {
+                    int res = inputStream.read(received, read, received.length - read);
+                    if (res < 0) {
+                        break;
+                    }
+                    read += res;
+                }
+                assertEquals(clientStreamClose, new String(received, 0, read, StandardCharsets.UTF_8));
+                socket.close();
+
+                assertTrue(connectionClosed.get(30, TimeUnit.SECONDS));
+                assertFalse(connection.isConnected());
+                assertFalse(connectionClosedOnError.isDone());
+            } finally {
+                connection.instantShutdown();
                 socket.close();
             }
         }

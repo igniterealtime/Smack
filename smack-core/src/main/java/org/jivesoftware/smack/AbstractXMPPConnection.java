@@ -298,7 +298,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
      * A synchronization point which is successful if this connection has received the closing
      * stream element from the remote end-point, i.e. the server.
      */
-    protected boolean closingStreamReceived;
+    protected volatile boolean closingStreamReceived;
 
     /**
      * The SASLAuthentication manager that is responsible for authenticating with the server.
