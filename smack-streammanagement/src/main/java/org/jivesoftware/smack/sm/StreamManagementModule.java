@@ -16,6 +16,7 @@
  */
 package org.jivesoftware.smack.sm;
 
+import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -31,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smack.ScheduledAction;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.SmackException.NotLoggedInException;
@@ -97,10 +99,19 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     private static final Logger LOGGER = Logger.getLogger(StreamManagementModule.class.getName());
 
     /**
-     * The maximum number of unacknowledged stanzas up to which further stanzas are accepted while the connection is
-     * disconnected but resumable.
+     * The maximum number of unacknowledged stanzas. If it is reached, then the outgoing queue of the connection is put
+     * on hold until the server acknowledged some stanzas. As a result, the threads which send stanzas block once the
+     * outgoing queue is full. Likewise, no further stanzas are accepted while the connection is disconnected but
+     * resumable if this number is reached.
      */
     private static final int MAX_UNACKNOWLEDGED_STANZAS = 1024;
+
+    /**
+     * How long the outgoing queue of the connection is put on hold, while waiting for the server to acknowledge
+     * stanzas, before the connection is considered to be broken. The reply timeout of the connection is added to this
+     * value.
+     */
+    private static final long UNACKNOWLEDGED_STANZAS_WAIT_TIMEOUT_MILLIS = 60 * 1000;
 
     /**
      * If the number of unacknowledged stanzas reaches this mark, then an acknowledgement is requested from the
@@ -221,6 +232,18 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
 
     private boolean closingStreamElementHandedOver;
 
+    /**
+     * The scheduled action which reports a connection error if the server does not acknowledge our stanzas in time
+     * while the outgoing queue of the connection is on hold. It is <code>null</code> if no stanza is withheld.
+     */
+    private ScheduledAction awaitingAcknowledgementsTimeout;
+
+    /**
+     * Incremented whenever {@link #awaitingAcknowledgementsTimeout} is scheduled or cancelled. This allows a
+     * scheduled action to determine if it is outdated, in case it runs concurrently to its cancellation.
+     */
+    private long awaitingAcknowledgementsTimeoutGeneration;
+
     private PendingRequest pendingRequest = PendingRequest.none;
 
     /**
@@ -289,6 +312,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
 
     private void onEnabled(Enabled enabled) {
         Exception exception = null;
+        boolean ackRequested = false;
         synchronized (smLock) {
             if (pendingRequest != PendingRequest.enable) {
                 LOGGER.warning("Ignoring unexpected " + enabled.toXML() + " received by " + connectionInternal.connection);
@@ -315,6 +339,13 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 smWasEnabledAtLeastOnce = true;
                 smEnabledOnCurrentStream = true;
                 requestResponse = enabled;
+
+                // No acknowledgements are requested prior stream management is enabled. Hence request one now, if
+                // many stanzas were sent in the meantime.
+                if (unacknowledgedStanzas.size() >= UNACKNOWLEDGED_STANZAS_HIGH_WATER_MARK) {
+                    ackRequestPending = true;
+                    ackRequested = true;
+                }
             }
         }
 
@@ -323,6 +354,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             return;
         }
 
+        if (ackRequested) {
+            connectionInternal.notifyAboutNewOutgoingElements();
+        }
         connectionInternal.notifyWaitingThreads();
     }
 
@@ -403,6 +437,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     private void onAckAnswer(AckAnswer ackAnswer) {
         StreamManagementCounterError counterError = null;
         List<Stanza> ackedStanzas = null;
+        boolean outgoingQueueNoLongerOnHold;
         synchronized (smLock) {
             if (!smEnabledOnCurrentStream) {
                 LOGGER.warning("Ignoring " + ackAnswer.toXML() + " received by " + connectionInternal.connection
@@ -415,12 +450,18 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             } catch (StreamManagementCounterError e) {
                 counterError = e;
             }
+
+            outgoingQueueNoLongerOnHold = cancelAwaitingAcknowledgementsTimeoutIfNoLongerOnHold();
         }
 
         if (counterError != null) {
             // This drops the stream management state, since the exception is a stream management exception.
             connectionInternal.notifyConnectionError(counterError);
             return;
+        }
+
+        if (outgoingQueueNoLongerOnHold) {
+            connectionInternal.notifyAboutNewOutgoingElements();
         }
 
         invokeStanzaAcknowledgedListeners(ackedStanzas);
@@ -598,7 +639,12 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                         return;
                     }
 
-                    if (unacknowledgedStanzas.size() == UNACKNOWLEDGED_STANZAS_HIGH_WATER_MARK
+                    // Request an acknowledgement if the number of unacknowledged stanzas reaches the high water
+                    // mark, and if the maximum is reached, since no further stanzas are sent until the server
+                    // acknowledged some.
+                    final int unacknowledgedStanzasCount = unacknowledgedStanzas.size();
+                    if (unacknowledgedStanzasCount == UNACKNOWLEDGED_STANZAS_HIGH_WATER_MARK
+                                    || unacknowledgedStanzasCount >= MAX_UNACKNOWLEDGED_STANZAS
                                     || isAckRequestedFor(stanza)) {
                         ackRequestPending = true;
                     }
@@ -609,6 +655,29 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 } else if (element instanceof AbstractStreamClose) {
                     closingStreamElementHandedOver = true;
                 }
+            }
+        }
+
+        @Override
+        public boolean isOutgoingQueueOnHold() {
+            synchronized (smLock) {
+                if (!isHoldOfOutgoingQueueRequired()) {
+                    return false;
+                }
+
+                // The connection only asks us if there is an element in its outgoing queue, which is withheld from now
+                // on. Make sure that this does not last forever if the server does not acknowledge our stanzas. Note
+                // that an acknowledgement was requested when the maximum of unacknowledged stanzas was reached.
+                if (awaitingAcknowledgementsTimeout == null) {
+                    final long timeoutMillis = UNACKNOWLEDGED_STANZAS_WAIT_TIMEOUT_MILLIS
+                                    + connectionInternal.connection.getReplyTimeout();
+                    final long generation = ++awaitingAcknowledgementsTimeoutGeneration;
+                    awaitingAcknowledgementsTimeout = connectionInternal.schedule(
+                                    () -> onAwaitingAcknowledgementsTimeout(generation, timeoutMillis),
+                                    timeoutMillis, TimeUnit.MILLISECONDS);
+                }
+
+                return true;
             }
         }
 
@@ -641,6 +710,60 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 return true;
             }
         }
+    }
+
+    private boolean isHoldOfOutgoingQueueRequired() {
+        assert Thread.holdsLock(smLock);
+
+        // The stanzas are only acknowledged, which ends the hold, if stream management is enabled on the stream of
+        // the connection. It is especially important to not hold the queue otherwise, as the elements which are
+        // required to establish the stream are also sent via the queue.
+        return smEnabledOnCurrentStream && unacknowledgedStanzas.size() >= MAX_UNACKNOWLEDGED_STANZAS;
+    }
+
+    /**
+     * Cancel the awaiting acknowledgements timeout if the outgoing queue is no longer on hold.
+     *
+     * @return <code>true</code> if the outgoing queue was on hold, but no longer is.
+     */
+    private boolean cancelAwaitingAcknowledgementsTimeoutIfNoLongerOnHold() {
+        assert Thread.holdsLock(smLock);
+
+        if (awaitingAcknowledgementsTimeout == null || isHoldOfOutgoingQueueRequired()) {
+            return false;
+        }
+
+        cancelAwaitingAcknowledgementsTimeout();
+        return true;
+    }
+
+    private void cancelAwaitingAcknowledgementsTimeout() {
+        assert Thread.holdsLock(smLock);
+
+        if (awaitingAcknowledgementsTimeout == null) {
+            return;
+        }
+
+        awaitingAcknowledgementsTimeout.cancel();
+        awaitingAcknowledgementsTimeout = null;
+        awaitingAcknowledgementsTimeoutGeneration++;
+    }
+
+    private void onAwaitingAcknowledgementsTimeout(long generation, long timeoutMillis) {
+        synchronized (smLock) {
+            if (generation != awaitingAcknowledgementsTimeoutGeneration) {
+                // The timeout was cancelled in the meantime.
+                return;
+            }
+            awaitingAcknowledgementsTimeout = null;
+            awaitingAcknowledgementsTimeoutGeneration++;
+        }
+
+        // Note that this is deliberately not a stream management exception, as otherwise the stream management state
+        // would be dropped. Instead, we want to try to resume the stream.
+        IOException exception = new IOException("The server did not acknowledge any of the " + MAX_UNACKNOWLEDGED_STANZAS
+                        + " unacknowledged stanzas within " + timeoutMillis + "ms");
+        connectionInternal.notifyConnectionError(exception);
     }
 
     private boolean isAckRequestedFor(Stanza stanza) {
@@ -688,6 +811,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 closingStreamElementHandedOver = false;
                 pendingRequest = PendingRequest.none;
                 streamWasResumed = false;
+                cancelAwaitingAcknowledgementsTimeout();
 
                 if (cause instanceof StreamErrorException || cause instanceof StreamManagementException) {
                     // The stream, and hence the stream management session, was terminated by the server, or the

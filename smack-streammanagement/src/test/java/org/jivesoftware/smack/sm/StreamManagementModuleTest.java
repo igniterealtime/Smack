@@ -23,6 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -42,6 +45,7 @@ import org.jivesoftware.smack.NonzaCallback.NonzaListener;
 import org.jivesoftware.smack.ScheduledAction;
 import org.jivesoftware.smack.XMPPException.StreamErrorException;
 import org.jivesoftware.smack.XmppInputOutputFilter;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.c2s.XmppClientToServerTransport;
 import org.jivesoftware.smack.c2s.internal.ConnectionShutdownHook;
@@ -83,6 +87,8 @@ import org.jxmpp.jid.EntityFullJid;
 public class StreamManagementModuleTest extends SmackTestSuite {
 
     private static final String SM_ID = "some-long-sm-id";
+
+    private static final long REPLY_TIMEOUT_MILLIS = 5000;
 
     private TestConnectionInternal connectionInternal;
 
@@ -499,6 +505,77 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertFalse(connectionInternal.outgoingElementHook.offerWhileDisconnected(message));
     }
 
+    /**
+     * Enable stream management and hand as many stanzas to the transport as it takes to put the outgoing queue on
+     * hold.
+     */
+    private void handOverMaxUnacknowledgedStanzas() throws IOException {
+        final int maxUnacknowledgedStanzas = 1024;
+
+        enableStreamManagement(true);
+        // No predicate requests an acknowledgement.
+        module.removeAllRequestAckPredicates();
+
+        for (int i = 1; i < maxUnacknowledgedStanzas; i++) {
+            connectionInternal.handOver(message("message-" + i));
+        }
+        // An acknowledgement was requested when the high water mark was reached.
+        assertSame(AckRequest.INSTANCE, connectionInternal.pollPriorityElement());
+        assertFalse(connectionInternal.outgoingElementHook.isOutgoingQueueOnHold());
+        assertEquals(0, connectionInternal.scheduledCount);
+
+        connectionInternal.handOver(message("message-" + maxUnacknowledgedStanzas));
+    }
+
+    @Test
+    public void outgoingQueueIsOnHoldUntilStanzasAreAcknowledged() throws Exception {
+        handOverMaxUnacknowledgedStanzas();
+
+        // An acknowledgement is requested, as no further stanzas are sent until the server acknowledged some.
+        assertSame(AckRequest.INSTANCE, connectionInternal.pollPriorityElement());
+
+        assertTrue(connectionInternal.outgoingElementHook.isOutgoingQueueOnHold());
+        // The timeout is scheduled once an element is withheld.
+        assertEquals(1, connectionInternal.scheduledCount);
+        assertEquals(60_000 + REPLY_TIMEOUT_MILLIS, connectionInternal.scheduledDelayMillis);
+        assertTrue(connectionInternal.outgoingElementHook.isOutgoingQueueOnHold());
+        assertEquals(1, connectionInternal.scheduledCount);
+
+        final int notifyCountBefore = connectionInternal.notifyAboutNewOutgoingElementsCount;
+        connectionInternal.receive(new AckAnswer(1));
+        assertFalse(connectionInternal.outgoingElementHook.isOutgoingQueueOnHold());
+        // The transport was notified that it can retrieve elements again, and the timeout got cancelled.
+        assertEquals(notifyCountBefore + 1, connectionInternal.notifyAboutNewOutgoingElementsCount);
+        verify(connectionInternal.scheduledAction).cancel();
+
+        // The timeout does nothing if it runs nevertheless.
+        connectionInternal.scheduledRunnable.run();
+        assertNull(connectionInternal.connectionError);
+    }
+
+    @Test
+    public void connectionErrorIfStanzasAreNotAcknowledgedInTime() throws Exception {
+        handOverMaxUnacknowledgedStanzas();
+        assertTrue(connectionInternal.outgoingElementHook.isOutgoingQueueOnHold());
+
+        connectionInternal.scheduledRunnable.run();
+        assertInstanceOf(IOException.class, connectionInternal.connectionError);
+        // The stream is still resumable.
+        assertTrue(module.isDisconnectedButSmResumptionPossible());
+    }
+
+    @Test
+    public void outgoingQueueIsNotOnHoldIfStreamManagementIsNotEnabledOnStream() throws Exception {
+        handOverMaxUnacknowledgedStanzas();
+        assertTrue(connectionInternal.outgoingElementHook.isOutgoingQueueOnHold());
+
+        // After the connection got disconnected, the queue must not be on hold. Otherwise the elements which are
+        // required to establish the next stream could not be sent.
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+        assertFalse(connectionInternal.outgoingElementHook.isOutgoingQueueOnHold());
+        verify(connectionInternal.scheduledAction).cancel();
+    }
+
     @Test
     public void settings() {
         assertTrue(module.isStreamManagementEnabled());
@@ -529,9 +606,18 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         private int notifyWaitingThreadsCount;
         private int notifyAboutNewOutgoingElementsCount;
         private int scheduledCount;
+        private Runnable scheduledRunnable;
+        private long scheduledDelayMillis;
+        private final ScheduledAction scheduledAction = mock(ScheduledAction.class);
 
         private TestConnectionInternal() {
-            super(null, null, null);
+            super(mockConnection(), null, null);
+        }
+
+        private static ModularXmppClientToServerConnection mockConnection() {
+            ModularXmppClientToServerConnection connection = mock(ModularXmppClientToServerConnection.class);
+            when(connection.getReplyTimeout()).thenReturn(REPLY_TIMEOUT_MILLIS);
+            return connection;
         }
 
         @SuppressWarnings("unchecked")
@@ -614,7 +700,9 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         @Override
         public ScheduledAction schedule(Runnable runnable, long delay, TimeUnit unit) {
             scheduledCount++;
-            return null;
+            scheduledRunnable = runnable;
+            scheduledDelayMillis = unit.toMillis(delay);
+            return scheduledAction;
         }
 
         @Override

@@ -231,6 +231,57 @@ public class ModularStreamManagementTest extends SmackTestSuite {
         }
     }
 
+    /**
+     * If the server does not acknowledge the stanzas of the client, then the client stops sending further stanzas
+     * once the maximum number of unacknowledged stanzas is reached, until the server acknowledged some.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void noFurtherStanzasAreSentWhileTooManyAreUnacknowledged() throws Exception {
+        final int maxUnacknowledgedStanzas = 1024;
+        final int messageCount = maxUnacknowledgedStanzas + 200;
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                loginAndEnableStreamManagement(server, "sm-id-1");
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                // Only request acknowledgements if it is required.
+                smModule.removeAllRequestAckPredicates();
+
+                // Note that this thread blocks once the outgoing queue of the connection is full.
+                FutureTask<Void> sender = run(() -> {
+                    for (int i = 1; i <= messageCount; i++) {
+                        connection.sendStanza(message("message-" + i));
+                    }
+                    return null;
+                });
+
+                // An acknowledgement is requested at the high water mark, which the server does not answer.
+                server.expectString(ACK_REQUEST);
+                // And another one once the maximum is reached.
+                server.expect("<message [^>]*id='message-" + maxUnacknowledgedStanzas + "'.*?</message>");
+                server.expectString(ACK_REQUEST);
+
+                Thread.sleep(250);
+                assertFalse(server.hasReceived("id='message-" + (maxUnacknowledgedStanzas + 1) + "'"));
+                assertFalse(sender.isDone());
+
+                // The server acknowledges all stanzas it received.
+                server.send("<a xmlns='" + SM_NAMESPACE + "' h='" + maxUnacknowledgedStanzas + "'/>");
+
+                server.expect("<message [^>]*id='message-" + messageCount + "'.*?</message>");
+                sender.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
     @Test
     public void loginSucceedsIfServerDoesNotEnableStreamManagement() throws Exception {
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
