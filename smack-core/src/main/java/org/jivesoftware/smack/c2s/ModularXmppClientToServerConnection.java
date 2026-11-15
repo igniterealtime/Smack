@@ -126,7 +126,8 @@ import org.jxmpp.util.XmppStringUtils;
  *   </ul></li>
  * <li>Instant Stream Resumption ([XEP-0397](https://xmpp.org/extensions/xep-0397.html)</li>
  * <li>Bind2</li>
- * <li>Stream Management</li>
+ * <li>Stream Management ([XEP-0198](https://xmpp.org/extensions/xep-0198.html)), provided by the
+ * <code>smack-streammanagement</code> artifact</li>
  * </ul>
  * Note that not all extensions work with every transport. For example compression only works with TCP-based transport
  * bindings.
