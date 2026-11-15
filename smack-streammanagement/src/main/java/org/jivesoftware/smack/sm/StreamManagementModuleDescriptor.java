@@ -23,10 +23,27 @@ import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfigurati
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionModuleDescriptor;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.fsm.StateDescriptor;
+import org.jivesoftware.smack.provider.ProviderManager;
 import org.jivesoftware.smack.sm.StreamManagementModule.EnableStreamManagementStateDescriptor;
 import org.jivesoftware.smack.sm.StreamManagementModule.ResumeStreamStateDescriptor;
+import org.jivesoftware.smack.sm.packet.StreamManagement.StreamManagementFeature;
+import org.jivesoftware.smack.sm.provider.StreamManagementNonzaProvider;
+import org.jivesoftware.smack.sm.provider.StreamManagementStreamFeatureProvider;
 
 public class StreamManagementModuleDescriptor extends ModularXmppClientToServerConnectionModuleDescriptor {
+
+    static {
+        // The modular connection parses the stream management nonzas via their providers. Note that we also register
+        // the provider of the stream feature here, even though this is also done by smack-tcp, since the module can
+        // also be used with other transports.
+        ProviderManager.addStreamFeatureProvider(StreamManagementFeature.QNAME,
+                        new StreamManagementStreamFeatureProvider());
+        ProviderManager.addNonzaProvider(StreamManagementNonzaProvider.EnabledProvider.INSTANCE);
+        ProviderManager.addNonzaProvider(StreamManagementNonzaProvider.FailedProvider.INSTANCE);
+        ProviderManager.addNonzaProvider(StreamManagementNonzaProvider.ResumedProvider.INSTANCE);
+        ProviderManager.addNonzaProvider(StreamManagementNonzaProvider.AckAnswerProvider.INSTANCE);
+        ProviderManager.addNonzaProvider(StreamManagementNonzaProvider.AckRequestProvider.INSTANCE);
+    }
 
     private static final StreamManagementModuleDescriptor INSTANCE = new StreamManagementModuleDescriptor();
 

@@ -100,6 +100,7 @@ public class StreamManagement {
 
     public static class Enable extends AbstractEnable {
         public static final String ELEMENT = "enable";
+        public static final QName QNAME = new QName(NAMESPACE, ELEMENT);
 
         public static final Enable INSTANCE = new Enable();
 
@@ -140,6 +141,7 @@ public class StreamManagement {
      */
     public static class Enabled extends AbstractEnable {
         public static final String ELEMENT = "enabled";
+        public static final QName QNAME = new QName(NAMESPACE, ELEMENT);
 
         /*
          * The stream id ("SM-ID")
@@ -189,23 +191,40 @@ public class StreamManagement {
 
     public static class Failed implements Nonza {
         public static final String ELEMENT = "failed";
+        public static final QName QNAME = new QName(NAMESPACE, ELEMENT);
 
         private final StanzaError.Condition condition;
 
         private final List<StanzaErrorTextElement> textElements;
 
+        private final Long handledCount;
 
         public Failed() {
             this(null, null);
         }
 
         public Failed(StanzaError.Condition condition, List<StanzaErrorTextElement> textElements) {
+            this(condition, textElements, null);
+        }
+
+        public Failed(StanzaError.Condition condition, List<StanzaErrorTextElement> textElements, Long handledCount) {
             this.condition = condition;
             if (textElements == null) {
                 this.textElements = Collections.emptyList();
             } else {
                 this.textElements = Collections.unmodifiableList(textElements);
             }
+            this.handledCount = handledCount;
+        }
+
+        /**
+         * Get the number of stanzas the server handled. The server may provide this if the resumption of a stream
+         * failed, so that the stanzas which were handled by the server do not have to be sent again.
+         *
+         * @return the number of stanzas handled by the server or <code>null</code> if it was not provided.
+         */
+        public Long getHandledCount() {
+            return handledCount;
         }
 
         public StanzaError.Condition getStanzaErrorCondition() {
@@ -219,12 +238,13 @@ public class StreamManagement {
         @Override
         public CharSequence toXML(org.jivesoftware.smack.packet.XmlEnvironment enclosingNamespace) {
             XmlStringBuilder xml = new XmlStringBuilder(this, enclosingNamespace);
+            xml.optAttribute("h", handledCount);
             if (condition == null && textElements.isEmpty()) {
                 xml.closeEmptyElement();
             } else {
+                xml.rightAngleBracket();
                 if (condition != null) {
-                    xml.rightAngleBracket();
-                    xml.append(condition.toString());
+                    xml.halfOpenElement(condition.toString());
                     xml.xmlnsAttribute(StanzaError.ERROR_CONDITION_AND_TEXT_NAMESPACE);
                     xml.closeEmptyElement();
                 }
@@ -281,6 +301,7 @@ public class StreamManagement {
 
     public static class Resume extends AbstractResume {
         public static final String ELEMENT = "resume";
+        public static final QName QNAME = new QName(NAMESPACE, ELEMENT);
 
         public Resume(long handledCount, String previd) {
             super(handledCount, previd);
@@ -294,6 +315,7 @@ public class StreamManagement {
 
     public static class Resumed extends AbstractResume {
         public static final String ELEMENT = "resumed";
+        public static final QName QNAME = new QName(NAMESPACE, ELEMENT);
 
         public Resumed(long handledCount, String previd) {
             super(handledCount, previd);
@@ -307,6 +329,7 @@ public class StreamManagement {
 
     public static class AckAnswer implements Nonza {
         public static final String ELEMENT = "a";
+        public static final QName QNAME = new QName(NAMESPACE, ELEMENT);
 
         private final long handledCount;
 
@@ -339,6 +362,7 @@ public class StreamManagement {
 
     public static final class AckRequest implements Nonza {
         public static final String ELEMENT = "r";
+        public static final QName QNAME = new QName(NAMESPACE, ELEMENT);
         public static final AckRequest INSTANCE = new AckRequest();
 
         private AckRequest() {
