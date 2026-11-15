@@ -47,6 +47,19 @@ public interface Sasl2AuthenticationHook {
     }
 
     /**
+     * Check if this hook provides the token of the given token-based SASL mechanism, by setting it when the mechanism
+     * is prepared, see {@link #prepareSelectedMechanism(SASLMechanism, Sasl2Feature)}. A token-based mechanism which
+     * has no token is only eligible if a hook provides its token.
+     *
+     * @param mechanism the candidate token-based SASL mechanism.
+     * @param sasl2Feature the announced SASL2 stream feature.
+     * @return <code>true</code> if this hook provides the token of the mechanism.
+     */
+    default boolean providesTokenFor(SASLMechanism mechanism, Sasl2Feature sasl2Feature) {
+        return false;
+    }
+
+    /**
      * Prepare or initialize the selected mechanism instance before authentication text is generated.
      * For example, provide credentials or tokens to token-based mechanisms.
      *

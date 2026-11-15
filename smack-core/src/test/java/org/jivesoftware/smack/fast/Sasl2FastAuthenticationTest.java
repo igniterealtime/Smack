@@ -73,6 +73,7 @@ import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
 import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication.Sasl2AuthenticationResult;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2AuthenticationHook;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Module;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2ModuleDescriptor;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
@@ -649,6 +650,44 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         assertNotNull(result);
         assertEquals("HT-SHA-256-NONE", result.getUsedSaslMechanism().getName());
         assertNotNull(result.getSuccessExtension("resumed", "urn:xmpp:sm:3"));
+    }
+
+    /**
+     * A token-based mechanism must not be selected only because there is a SASL2 authentication hook, as not every
+     * hook provides tokens.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testTokenMechanismIsSkippedIfNoHookProvidesToken() throws Exception {
+        var config = ModularXmppClientToServerConnectionConfiguration.builder()
+            .setXmppDomain("example.org")
+            .performSaslAnonymousAuthentication()
+            .addModule(DummyTransportModuleDescriptor.class)
+            .build();
+
+        var connection = new ModularXmppClientToServerConnection(config);
+        var mockInternal = new MockConnectionInternal(connection);
+
+        Sasl2Feature sasl2Feature = new Sasl2Feature(
+            Arrays.asList("HT-SHA-256-NONE", "ANONYMOUS"),
+            Collections.emptyList()
+        );
+
+        mockInternal.queueHandler(req -> {
+            Sasl2Nonza.Authenticate auth = (Sasl2Nonza.Authenticate) req;
+            assertEquals("ANONYMOUS", auth.getMechanism());
+            return new Sasl2Nonza.Success(null, "anonymous@example.org", null);
+        });
+
+        // A hook which, like most hooks, does not provide tokens.
+        Sasl2AuthenticationHook hook = new Sasl2AuthenticationHook() {
+        };
+        Sasl2Authentication sasl2Auth = new Sasl2Authentication(mockInternal, Collections.singletonList(hook));
+        LoginContext loginContext = new LoginContext(null, null, null);
+        Sasl2AuthenticationResult result = sasl2Auth.authenticate(loginContext, sasl2Feature, Collections.emptyList());
+
+        assertEquals("ANONYMOUS", result.getUsedSaslMechanism().getName());
     }
 
     @Test

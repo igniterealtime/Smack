@@ -252,6 +252,12 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
         }
 
         @Override
+        public boolean providesTokenFor(SASLMechanism mechanism, Sasl2Feature sasl2Feature) {
+            // See prepareSelectedMechanism() below.
+            return enabled && mechanism instanceof SaslTokenMechanism && fastToken != null;
+        }
+
+        @Override
         public void prepareSelectedMechanism(SASLMechanism mechanism, Sasl2Feature sasl2Feature) throws SmackException {
             if (!enabled) {
                 return;
