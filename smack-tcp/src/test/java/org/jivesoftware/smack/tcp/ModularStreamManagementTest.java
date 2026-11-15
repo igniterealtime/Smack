@@ -1,0 +1,366 @@
+/*
+ *
+ * Copyright 2026 Florian Schmaus
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jivesoftware.smack.tcp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.ConnectionListener;
+import org.jivesoftware.smack.SmackException.NotConnectedException;
+import org.jivesoftware.smack.XMPPConnection;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
+import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.Stanza;
+import org.jivesoftware.smack.packet.StanzaBuilder;
+import org.jivesoftware.smack.sm.StreamManagementModule;
+import org.jivesoftware.smack.sm.StreamManagementModuleDescriptor;
+import org.jivesoftware.smack.test.util.SmackTestSuite;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * Tests Stream Management (XEP-0198) of the modular connection against a scripted server.
+ */
+public class ModularStreamManagementTest extends SmackTestSuite {
+
+    private static final long TIMEOUT_MILLIS = 30_000;
+
+    private static final String SM_NAMESPACE = "urn:xmpp:sm:3";
+
+    private static final String BIND_FEATURE = "<bind xmlns='" + ScriptedXmppServerStream.BIND_NAMESPACE + "'/>";
+
+    private static final String SM_FEATURE = "<sm xmlns='" + SM_NAMESPACE + "'/>";
+
+    private static final String JID = "alice@example.org/resource";
+
+    private static final String ENABLE = "<enable xmlns='" + SM_NAMESPACE + "' resume='true'/>";
+
+    private static final String ACK_REQUEST = "<r xmlns='" + SM_NAMESPACE + "'/>";
+
+    @Test
+    public void stanzasAreAcknowledged() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+            assertFalse(smModule.isSmEnabled());
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                loginAndEnableStreamManagement(server, "sm-id-1");
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                assertTrue(smModule.isSmAvailable());
+                assertTrue(smModule.isSmEnabled());
+                assertTrue(smModule.isSmResumptionPossible());
+                assertFalse(smModule.streamWasResumed());
+                assertEquals(600, smModule.getMaxSmResumptionTime());
+
+                // The server acknowledges a stanza of the client.
+                CompletableFuture<Stanza> acknowledged = new CompletableFuture<>();
+                smModule.addStanzaAcknowledgedListener(acknowledged::complete);
+                Message message = message("first");
+                connection.sendStanza(message);
+                server.expect("<message [^>]*id='first'.*?</message>");
+                // The default request acknowledgement predicate requests an acknowledgement for every message.
+                server.expectString(ACK_REQUEST);
+                server.send("<a xmlns='" + SM_NAMESPACE + "' h='1'/>");
+                assertEquals(message, acknowledged.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+
+                // The client acknowledges a stanza of the server.
+                server.send("<message from='example.org' id='from-server'><body>Hi</body></message>" + ACK_REQUEST);
+                server.expectString("<a xmlns='" + SM_NAMESPACE + "' h='1'/>");
+
+                // If the connection is disconnected orderly, then a final acknowledgement is sent and the stream
+                // management session ends.
+                FutureTask<Void> disconnect = run(() -> {
+                    connection.disconnect();
+                    return null;
+                });
+                server.expectString("<a xmlns='" + SM_NAMESPACE + "' h='1'/>");
+                server.expectString("</stream:stream>");
+                server.send("</stream:stream>");
+                disconnect.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                assertFalse(smModule.isSmEnabled());
+                assertFalse(smModule.isSmResumptionPossible());
+                assertThrows(NotConnectedException.class, () -> connection.sendStanza(message("after-disconnect")));
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    @Test
+    public void streamIsResumedAfterConnectionLoss() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+            ResumedListener resumedListener = new ResumedListener();
+            connection.addConnectionListener(resumedListener);
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                loginAndEnableStreamManagement(server, "sm-id-1");
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertEquals(false, resumedListener.resumed);
+
+                // The server receives the message, but the connection is lost before it could acknowledge it.
+                connection.sendStanza(message("first"));
+                server.expect("<message [^>]*id='first'.*?</message>");
+                server.send("<message from='example.org' id='from-server'><body>Hi</body></message>");
+                waitFor(() -> connection.getLastStanzaReceived() > 0, "the message of the server to be received");
+            }
+
+            waitFor(() -> smModule.isDisconnectedButSmResumptionPossible(), "the connection loss to be noticed");
+            assertFalse(connection.isConnected());
+            assertFalse(smModule.isSmEnabled());
+
+            // Stanzas can still be sent.
+            connection.sendStanza(message("second"));
+
+            login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.connectAndAuthenticate(BIND_FEATURE + SM_FEATURE);
+                // The client handled the one stanza the server sent.
+                server.expectString("<resume xmlns='" + SM_NAMESPACE + "' h='1' previd='sm-id-1'/>");
+                // The server did not handle the first message.
+                server.send("<resumed xmlns='" + SM_NAMESPACE + "' h='0' previd='sm-id-1'/>");
+
+                // Both messages are sent (again), followed by an acknowledgement request.
+                server.expect("<message [^>]*id='first'.*?</message>");
+                server.expect("<message [^>]*id='second'.*?</message>");
+                server.expectString(ACK_REQUEST);
+
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertTrue(connection.isAuthenticated());
+                assertTrue(smModule.isSmEnabled());
+                assertTrue(smModule.streamWasResumed());
+                assertFalse(smModule.isDisconnectedButSmResumptionPossible());
+                assertEquals(true, resumedListener.resumed);
+                assertEquals(JID, connection.getUser().toString());
+                // No resource was bound, as the resource of the resumed stream is still bound.
+                assertFalse(server.hasReceived(ScriptedXmppServerStream.BIND_NAMESPACE));
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    @Test
+    public void unacknowledgedStanzasAreSentAgainIfResumptionFails() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+            ResumedListener resumedListener = new ResumedListener();
+            connection.addConnectionListener(resumedListener);
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                loginAndEnableStreamManagement(server, "sm-id-1");
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                connection.sendStanza(message("first"));
+                server.expect("<message [^>]*id='first'.*?</message>");
+                connection.sendStanza(message("second"));
+                server.expect("<message [^>]*id='second'.*?</message>");
+            }
+
+            waitFor(() -> smModule.isDisconnectedButSmResumptionPossible(), "the connection loss to be noticed");
+            connection.sendStanza(message("third"));
+
+            login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.connectAndAuthenticate(BIND_FEATURE + SM_FEATURE);
+                server.expectString("<resume xmlns='" + SM_NAMESPACE + "' h='0' previd='sm-id-1'/>");
+                // The server can not resume the stream, but it handled the first message.
+                server.send("<failed xmlns='" + SM_NAMESPACE + "' h='1'>"
+                                + "<item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>"
+                                + "</failed>");
+
+                // The client establishes a new stream instead.
+                server.bindResource(JID);
+                server.expectString(ENABLE);
+                server.send("<enabled xmlns='" + SM_NAMESPACE + "' id='sm-id-2' resume='true'/>");
+
+                // The messages which were not handled by the server are sent again.
+                server.expect("<message [^>]*id='second'.*?</message>");
+                server.expect("<message [^>]*id='third'.*?</message>");
+                server.expectString(ACK_REQUEST);
+                assertFalse(server.hasReceived("id='first'"));
+
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertTrue(smModule.isSmEnabled());
+                assertFalse(smModule.streamWasResumed());
+                assertEquals(false, resumedListener.resumed);
+
+                // The stanzas which were sent again are acknowledged by the new stream management session.
+                CompletableFuture<Stanza> acknowledged = new CompletableFuture<>();
+                smModule.addStanzaAcknowledgedListener(acknowledged::complete);
+                server.send("<a xmlns='" + SM_NAMESPACE + "' h='2'/>");
+                assertEquals("second", acknowledged.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS).getStanzaId());
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    @Test
+    public void loginSucceedsIfServerDoesNotEnableStreamManagement() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.connectAndAuthenticate(BIND_FEATURE + SM_FEATURE);
+                server.bindResource(JID);
+                server.expectString(ENABLE);
+                server.send("<failed xmlns='" + SM_NAMESPACE + "'>"
+                                + "<internal-server-error xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>"
+                                + "</failed>");
+
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertTrue(connection.isAuthenticated());
+                assertFalse(smModule.isSmEnabled());
+
+                // No acknowledgement is requested for the message.
+                connection.sendStanza(message("first"));
+                connection.sendStanza(message("second"));
+                server.expect("<message [^>]*id='second'.*?</message>");
+                assertFalse(server.hasReceived(ACK_REQUEST));
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    @Test
+    public void streamManagementIsNotEnabledIfDisabledOrNotSupported() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            // The server supports stream management, but it is disabled.
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket,
+                            builder -> builder.setEnabled(false));
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+            assertFalse(smModule.isStreamManagementEnabled());
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.connectAndAuthenticate(BIND_FEATURE + SM_FEATURE);
+                server.bindResource(JID);
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                assertTrue(smModule.isSmAvailable());
+                assertFalse(smModule.isSmEnabled());
+                assertFalse(server.hasReceived(SM_NAMESPACE));
+            } finally {
+                connection.instantShutdown();
+            }
+
+            // Stream management is enabled, but the server does not support it.
+            ModularXmppClientToServerConnection secondConnection = createConnection(serverSocket, builder -> { });
+            smModule = secondConnection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+
+            login = connectAndLogin(secondConnection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.connectAndAuthenticate(BIND_FEATURE);
+                server.bindResource(JID);
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                assertFalse(smModule.isSmAvailable());
+                assertFalse(smModule.isSmEnabled());
+                assertFalse(server.hasReceived(SM_NAMESPACE));
+            } finally {
+                secondConnection.instantShutdown();
+            }
+        }
+    }
+
+    private static void loginAndEnableStreamManagement(ScriptedXmppServerStream server, String smId) throws Exception {
+        server.connectAndAuthenticate(BIND_FEATURE + SM_FEATURE);
+        server.bindResource(JID);
+        server.expectString(ENABLE);
+        server.send("<enabled xmlns='" + SM_NAMESPACE + "' id='" + smId + "' resume='true' max='600'/>");
+    }
+
+    private static ModularXmppClientToServerConnection createConnection(ServerSocket serverSocket,
+                    Consumer<StreamManagementModuleDescriptor.Builder> smConfiguration) throws Exception {
+        ModularXmppClientToServerConnectionConfiguration.Builder configurationBuilder = ModularXmppClientToServerConnectionConfiguration.builder()
+                        .setXmppDomain("example.org")
+                        .performSaslAnonymousAuthentication()
+                        .setHostAddress(serverSocket.getInetAddress())
+                        .setPort(serverSocket.getLocalPort())
+                        .setSecurityMode(SecurityMode.disabled)
+                        .setSendPresence(false);
+        StreamManagementModuleDescriptor.Builder smBuilder = configurationBuilder.with(
+                        StreamManagementModuleDescriptor.Builder.class);
+        smConfiguration.accept(smBuilder);
+        smBuilder.buildModule();
+        return new ModularXmppClientToServerConnection(configurationBuilder.build());
+    }
+
+    private static Message message(String id) {
+        return StanzaBuilder.buildMessage(id).setBody(id).build();
+    }
+
+    private static FutureTask<Void> connectAndLogin(ModularXmppClientToServerConnection connection) {
+        return run(() -> {
+            connection.connect();
+            connection.login();
+            return null;
+        });
+    }
+
+    private static <V> FutureTask<V> run(Callable<V> callable) {
+        FutureTask<V> futureTask = new FutureTask<>(callable);
+        Thread thread = new Thread(futureTask, "ModularStreamManagementTest Client");
+        thread.setDaemon(true);
+        thread.start();
+        return futureTask;
+    }
+
+    private static void waitFor(Supplier<Boolean> condition, String waitFor) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + TIMEOUT_MILLIS;
+        while (!condition.get()) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("Timeout while waiting for " + waitFor);
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    private static final class ResumedListener implements ConnectionListener {
+        private volatile Boolean resumed;
+
+        @Override
+        public void authenticated(XMPPConnection connection, boolean resumed) {
+            this.resumed = resumed;
+        }
+    }
+}

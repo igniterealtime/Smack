@@ -1,6 +1,6 @@
 /*
  *
- * Copyright 2019-2020 Florian Schmaus
+ * Copyright 2019-2026 Florian Schmaus
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,34 +16,772 @@
  */
 package org.jivesoftware.smack.sm;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+import org.jivesoftware.smack.SmackException;
+import org.jivesoftware.smack.SmackException.NotConnectedException;
+import org.jivesoftware.smack.SmackException.NotLoggedInException;
+import org.jivesoftware.smack.StanzaListener;
+import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.XMPPException.StreamErrorException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection.AuthenticatedAndResourceBoundStateDescriptor;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection.AuthenticatedButUnboundStateDescriptor;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection.ResourceBindingStateDescriptor;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionModule;
+import org.jivesoftware.smack.c2s.internal.ConnectionShutdownHook;
+import org.jivesoftware.smack.c2s.internal.IncomingStanzaHook;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
+import org.jivesoftware.smack.c2s.internal.OutgoingElementHook;
 import org.jivesoftware.smack.c2s.internal.WalkStateGraphContext;
 import org.jivesoftware.smack.compression.CompressionModule.CompressionStateDescriptor;
+import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.fsm.State;
 import org.jivesoftware.smack.fsm.StateDescriptor;
 import org.jivesoftware.smack.fsm.StateTransitionResult;
+import org.jivesoftware.smack.packet.AbstractStreamClose;
+import org.jivesoftware.smack.packet.Nonza;
+import org.jivesoftware.smack.packet.Stanza;
+import org.jivesoftware.smack.packet.TopLevelStreamElement;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2Module.Sasl2AuthStateDescriptor;
+import org.jivesoftware.smack.sm.StreamManagementException.StreamIdDoesNotMatchException;
+import org.jivesoftware.smack.sm.StreamManagementException.StreamManagementCounterError;
+import org.jivesoftware.smack.sm.StreamManagementException.StreamManagementNotEnabledException;
+import org.jivesoftware.smack.sm.packet.StreamManagement.AckAnswer;
+import org.jivesoftware.smack.sm.packet.StreamManagement.AckRequest;
+import org.jivesoftware.smack.sm.packet.StreamManagement.Enable;
+import org.jivesoftware.smack.sm.packet.StreamManagement.Enabled;
+import org.jivesoftware.smack.sm.packet.StreamManagement.Failed;
+import org.jivesoftware.smack.sm.packet.StreamManagement.Resume;
+import org.jivesoftware.smack.sm.packet.StreamManagement.Resumed;
+import org.jivesoftware.smack.sm.packet.StreamManagement.StreamManagementFeature;
+import org.jivesoftware.smack.sm.predicates.Predicate;
+import org.jivesoftware.smack.util.StringUtils;
 
+import org.jxmpp.jid.EntityFullJid;
+
+/**
+ * Stream Management (XEP-0198) for the modular connection. Stream management allows to acknowledge the reception of
+ * stanzas and to resume the stream after the connection got interrupted, without losing stanzas.
+ * <p>
+ * Obtain the module of a connection via
+ * {@link org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection#getConnectionModuleFor(Class)
+ * getConnectionModuleFor(StreamManagementModuleDescriptor.class)}.
+ * </p>
+ * <p>
+ * If the connection is terminated without closing the stream, for example because of a connection error or due an
+ * {@link org.jivesoftware.smack.AbstractXMPPConnection#instantShutdown() instant shutdown}, then the stream stays
+ * resumable for a while. In this state, stanzas can still be sent. They are delivered once the stream got resumed by
+ * connecting and logging in again. If the stream can not be resumed, then the stanzas which have not been acknowledged
+ * by the server are sent again after a new stream got established, unless a stanza dropped listener was added, see
+ * {@link #addStanzaDroppedListener(StanzaListener)}.
+ * </p>
+ *
+ * @see <a href="https://xmpp.org/extensions/xep-0198.html">XEP-0198: Stream Management</a>
+ * @see StreamManagementModuleDescriptor
+ */
 public final class StreamManagementModule extends ModularXmppClientToServerConnectionModule<StreamManagementModuleDescriptor> {
+
+    private static final Logger LOGGER = Logger.getLogger(StreamManagementModule.class.getName());
+
+    /**
+     * The maximum number of unacknowledged stanzas up to which further stanzas are accepted while the connection is
+     * disconnected but resumable.
+     */
+    private static final int MAX_UNACKNOWLEDGED_STANZAS = 1024;
+
+    /**
+     * If the number of unacknowledged stanzas reaches this mark, then an acknowledgement is requested from the
+     * server, no matter what the request acknowledgement predicates say.
+     */
+    private static final int UNACKNOWLEDGED_STANZAS_HIGH_WATER_MARK = (int) (0.3 * MAX_UNACKNOWLEDGED_STANZAS);
+
+    private static final long MASK_32_BIT = 0xFFFFFFFFL;
+
+    private enum PendingRequest {
+        none,
+        enable,
+        resume,
+    }
+
+    /**
+     * Guards the state of this module. The state is accessed by the thread which reads from the transport, by the
+     * thread of the transport which writes, by the thread which performs the login, and by the threads of the user.
+     * <p>
+     * Note that the connection, with the exception of {@code notifyWaitingThreads()} and
+     * {@code notifyAboutNewOutgoingElements()}, and code of the user must not be invoked while this lock is held.
+     * </p>
+     */
+    private final Object smLock = new Object();
+
+    private volatile boolean useSm;
+
+    private volatile boolean useSmResumption;
+
+    /**
+     * The client's preferred maximum resumption time in seconds.
+     */
+    private volatile int smClientMaxResumptionTime;
+
+    /**
+     * The server's preferred maximum resumption time in seconds.
+     */
+    private volatile int smServerMaxResumptionTime = -1;
+
+    /**
+     * The ID of the stream management session, that is, of the stream that is currently resumable. This is the stream
+     * we hold the state for in {@link #clientHandledStanzasCount}, {@link #serverHandledStanzasCount} and
+     * {@link #unacknowledgedStanzas}. It is <code>null</code> if there is no resumable stream.
+     */
+    private String smSessionId;
+
+    /**
+     * The full JID which is bound to the stream management session.
+     */
+    private EntityFullJid smSessionJid;
+
+    /**
+     * The number of our stanzas the server reported as handled. For example, if the server sends
+     * {@code <a h='42'/>}, then this is set to 42, after the acknowledged stanzas were removed from
+     * {@link #unacknowledgedStanzas}.
+     */
+    private long serverHandledStanzasCount;
+
+    /**
+     * The number of stanzas of the server we handled, that is, the stanzas we received.
+     */
+    private long clientHandledStanzasCount;
+
+    /**
+     * The stanzas which were sent, or are about to be sent, but which have not been acknowledged by the server yet.
+     */
+    private final Deque<Stanza> unacknowledgedStanzas = new ArrayDeque<>();
+
+    /**
+     * The stanzas which have to be sent again. They are provided to the connection as priority elements, which means
+     * that they are sent prior the stanzas in the outgoing queue of the connection.
+     */
+    private final Deque<Stanza> stanzasToResend = new ArrayDeque<>();
+
+    /**
+     * The stanzas which have not been acknowledged in a previous stream management session that could not be
+     * resumed. They are either sent again, or handed to the stanza dropped listeners, once a new stream got
+     * established.
+     */
+    private final Deque<Stanza> previouslyUnacknowledgedStanzas = new ArrayDeque<>();
+
+    /**
+     * Whether the connection is disconnected but the stream is resumable.
+     */
+    private boolean disconnectedButResumable;
+
+    /**
+     * The time the stream management session got disconnected, or a negative value if it is not disconnected.
+     */
+    private long disconnectTimestampMillis = -1;
+
+    private volatile boolean smWasEnabledAtLeastOnce;
+
+    private volatile boolean streamWasResumed;
+
+    /**
+     * Whether stream management is enabled on the current stream, that is, whether the server confirmed our request
+     * to enable stream management, or to resume a stream.
+     */
+    private volatile boolean smEnabledOnCurrentStream;
+
+    /**
+     * Whether the outgoing stanzas of the current stream are recorded in {@link #unacknowledgedStanzas}. This starts
+     * with the request to enable stream management, as this is the point from which on the server counts our stanzas.
+     */
+    private boolean trackingOutgoingStanzas;
+
+    private boolean ackAnswerPending;
+
+    private boolean ackRequestPending;
+
+    /**
+     * Set if the stanza which is currently handed to the transport is one of {@link #stanzasToResend}.
+     */
+    private boolean handingOverStanzaToResend;
+
+    private boolean orderlyShutdownStarted;
+
+    private boolean closingStreamElementHandedOver;
+
+    private PendingRequest pendingRequest = PendingRequest.none;
+
+    /**
+     * The response to the pending request, either {@link Enabled}, {@link Resumed} or {@link Failed}.
+     */
+    private volatile Nonza requestResponse;
+
+    /**
+     * These listeners are invoked for every stanza that got acknowledged.
+     * <p>
+     * We use a {@link ConcurrentLinkedQueue} here in order to allow the listeners to remove themselves after they have
+     * been invoked.
+     * </p>
+     */
+    private final Collection<StanzaListener> stanzaAcknowledgedListeners = new ConcurrentLinkedQueue<>();
+
+    /**
+     * These listeners are invoked for every stanza that got dropped.
+     */
+    private final Collection<StanzaListener> stanzaDroppedListeners = new ConcurrentLinkedQueue<>();
+
+    /**
+     * These listeners are invoked for an acknowledged stanza that has the given stanza ID. They will only be invoked
+     * once and automatically removed after that.
+     */
+    private final Map<String, StanzaListener> stanzaIdAcknowledgedListeners = new ConcurrentHashMap<>();
+
+    /**
+     * Predicates that determine if a stream management acknowledgement should be requested from the server. The set
+     * retains the order in which the predicates were added, which is also the order in which they are invoked.
+     */
+    private final Set<StanzaFilter> requestAckPredicates = new CopyOnWriteArraySet<>();
 
     StreamManagementModule(StreamManagementModuleDescriptor moduleDescriptor,
                     ModularXmppClientToServerConnectionInternal connectionInternal) {
         super(moduleDescriptor, connectionInternal);
+
+        useSm = moduleDescriptor.isEnabled();
+        useSmResumption = moduleDescriptor.isResumptionEnabled();
+        smClientMaxResumptionTime = moduleDescriptor.getPreferredResumptionTime();
+
+        connectionInternal.addIncomingStanzaHook(new SmIncomingStanzaHook());
+        connectionInternal.addOutgoingElementHook(new SmOutgoingElementHook());
+        connectionInternal.addConnectionShutdownHook(new SmConnectionShutdownHook());
+
+        // All changes of the stream management state which are caused by the server are performed by those listeners,
+        // which are invoked by the thread reading from the connection. This ensures that, for example, a resumption
+        // is processed before the next element of the stream.
+        connectionInternal.addNonzaListener(Enabled.class, this::onEnabled);
+        connectionInternal.addNonzaListener(Resumed.class, this::onResumed);
+        connectionInternal.addNonzaListener(Failed.class, this::onFailed);
+        connectionInternal.addNonzaListener(AckAnswer.class, this::onAckAnswer);
+        connectionInternal.addNonzaListener(AckRequest.class, ackRequest -> onAckRequest());
     }
 
-    private boolean useSm = true;
+    // Incoming stream elements.
 
-    private boolean useSmResumption = true;
+    private final class SmIncomingStanzaHook implements IncomingStanzaHook {
+        @Override
+        public void onIncomingStanzaProcessed() {
+            synchronized (smLock) {
+                clientHandledStanzasCount = SMUtils.incrementHeight(clientHandledStanzasCount);
+            }
+        }
+    }
+
+    private void onEnabled(Enabled enabled) {
+        Exception exception = null;
+        synchronized (smLock) {
+            if (pendingRequest != PendingRequest.enable) {
+                LOGGER.warning("Ignoring unexpected " + enabled.toXML() + " received by " + connectionInternal.connection);
+                return;
+            }
+            pendingRequest = PendingRequest.none;
+
+            String sessionId = null;
+            if (enabled.isResumeSet()) {
+                sessionId = enabled.getId();
+                if (StringUtils.isNullOrEmpty(sessionId)) {
+                    exception = new SmackException.SmackMessageException(
+                                    "Stream Management 'enabled' element with resume attribute but without session id received");
+                }
+            }
+
+            if (exception == null) {
+                // If the stream is not resumable, then the session ID is null.
+                smSessionId = sessionId;
+                smServerMaxResumptionTime = enabled.getMaxResumptionTime();
+                // The server starts to count the stanzas it sends after it sent 'enabled'.
+                clientHandledStanzasCount = 0;
+                disconnectTimestampMillis = -1;
+                smWasEnabledAtLeastOnce = true;
+                smEnabledOnCurrentStream = true;
+                requestResponse = enabled;
+            }
+        }
+
+        if (exception != null) {
+            connectionInternal.notifyConnectionError(exception);
+            return;
+        }
+
+        connectionInternal.notifyWaitingThreads();
+    }
+
+    private void onResumed(Resumed resumed) {
+        StreamManagementException exception = null;
+        List<Stanza> ackedStanzas = null;
+        synchronized (smLock) {
+            if (pendingRequest != PendingRequest.resume) {
+                LOGGER.warning("Ignoring unexpected " + resumed.toXML() + " received by " + connectionInternal.connection);
+                return;
+            }
+            pendingRequest = PendingRequest.none;
+
+            if (!smSessionId.equals(resumed.getPrevId())) {
+                exception = new StreamIdDoesNotMatchException(smSessionId, resumed.getPrevId());
+            } else {
+                try {
+                    ackedStanzas = processHandledCount(resumed.getHandledCount());
+                } catch (StreamManagementCounterError e) {
+                    exception = e;
+                }
+            }
+
+            if (exception == null) {
+                // Send the stanzas which were not handled by the server again. This includes the stanzas which were
+                // sent while the connection was disconnected.
+                stanzasToResend.addAll(unacknowledgedStanzas);
+                unacknowledgedStanzas.clear();
+
+                trackingOutgoingStanzas = true;
+                smEnabledOnCurrentStream = true;
+                disconnectedButResumable = false;
+                disconnectTimestampMillis = -1;
+                requestResponse = resumed;
+            }
+        }
+
+        if (exception != null) {
+            // This drops the stream management state, since the exception is a stream management exception.
+            connectionInternal.notifyConnectionError(exception);
+            return;
+        }
+
+        invokeStanzaAcknowledgedListeners(ackedStanzas);
+
+        connectionInternal.notifyAboutNewOutgoingElements();
+        connectionInternal.notifyWaitingThreads();
+    }
+
+    private void onFailed(Failed failed) {
+        List<Stanza> ackedStanzas = Collections.emptyList();
+        synchronized (smLock) {
+            if (pendingRequest == PendingRequest.none) {
+                LOGGER.warning("Ignoring unexpected " + failed.toXML() + " received by " + connectionInternal.connection);
+                return;
+            }
+
+            Long handledCount = failed.getHandledCount();
+            if (pendingRequest == PendingRequest.resume && handledCount != null) {
+                // Even though the stream could not be resumed, the server told us how many of our stanzas it handled.
+                // Those stanzas do not need to be sent again.
+                try {
+                    ackedStanzas = processHandledCount(handledCount);
+                } catch (StreamManagementCounterError e) {
+                    LOGGER.log(Level.WARNING, "Ignoring the invalid number of handled stanzas reported by " + failed.toXML(), e);
+                }
+            }
+
+            pendingRequest = PendingRequest.none;
+            requestResponse = failed;
+        }
+
+        invokeStanzaAcknowledgedListeners(ackedStanzas);
+
+        connectionInternal.notifyWaitingThreads();
+    }
+
+    private void onAckAnswer(AckAnswer ackAnswer) {
+        StreamManagementCounterError counterError = null;
+        List<Stanza> ackedStanzas = null;
+        synchronized (smLock) {
+            if (!smEnabledOnCurrentStream) {
+                LOGGER.warning("Ignoring " + ackAnswer.toXML() + " received by " + connectionInternal.connection
+                                + " while stream management is not enabled");
+                return;
+            }
+
+            try {
+                ackedStanzas = processHandledCount(ackAnswer.getHandledCount());
+            } catch (StreamManagementCounterError e) {
+                counterError = e;
+            }
+        }
+
+        if (counterError != null) {
+            // This drops the stream management state, since the exception is a stream management exception.
+            connectionInternal.notifyConnectionError(counterError);
+            return;
+        }
+
+        invokeStanzaAcknowledgedListeners(ackedStanzas);
+    }
+
+    private void onAckRequest() {
+        synchronized (smLock) {
+            if (!smEnabledOnCurrentStream) {
+                LOGGER.warning("Ignoring stream management acknowledgement request received by "
+                                + connectionInternal.connection + " while stream management is not enabled");
+                return;
+            }
+
+            if (orderlyShutdownStarted) {
+                // The final acknowledgement is, or was, sent together with the closing stream element.
+                return;
+            }
+
+            ackAnswerPending = true;
+        }
+
+        connectionInternal.notifyAboutNewOutgoingElements();
+    }
+
+    /**
+     * Process the number of handled stanzas reported by the server.
+     *
+     * @param handledCount the number of stanzas the server handled.
+     * @return the stanzas which are acknowledged by this.
+     * @throws StreamManagementCounterError if the server acknowledged more stanzas than there are unacknowledged ones.
+     */
+    private List<Stanza> processHandledCount(long handledCount) throws StreamManagementCounterError {
+        assert Thread.holdsLock(smLock);
+
+        // Note that the counter wraps around after 2^32-1.
+        long ackedStanzasCount = (handledCount - serverHandledStanzasCount) & MASK_32_BIT;
+
+        List<Stanza> ackedStanzas = new ArrayList<>((int) Math.min(ackedStanzasCount, unacknowledgedStanzas.size()));
+        for (long i = 0; i < ackedStanzasCount; i++) {
+            Stanza ackedStanza = unacknowledgedStanzas.poll();
+            // If the server acknowledged a stanza, then it must be in the unacknowledged stanzas queue.
+            if (ackedStanza == null) {
+                throw new StreamManagementCounterError(handledCount, serverHandledStanzasCount, ackedStanzasCount,
+                                ackedStanzas);
+            }
+            ackedStanzas.add(ackedStanza);
+        }
+
+        serverHandledStanzasCount = handledCount;
+
+        return ackedStanzas;
+    }
+
+    private void invokeStanzaAcknowledgedListeners(List<Stanza> ackedStanzas) {
+        assert !Thread.holdsLock(smLock);
+
+        if (ackedStanzas.isEmpty()) {
+            return;
+        }
+
+        boolean atLeastOneStanzaAcknowledgedListener = false;
+        if (!stanzaAcknowledgedListeners.isEmpty()) {
+            atLeastOneStanzaAcknowledgedListener = true;
+        } else if (!stanzaIdAcknowledgedListeners.isEmpty()) {
+            // Otherwise we look for a matching id in the stanza *id* acknowledged listeners.
+            for (Stanza ackedStanza : ackedStanzas) {
+                String id = ackedStanza.getStanzaId();
+                if (id != null && stanzaIdAcknowledgedListeners.containsKey(id)) {
+                    atLeastOneStanzaAcknowledgedListener = true;
+                    break;
+                }
+            }
+        }
+
+        // Only go async if there is a chance that some listener is invoked.
+        if (!atLeastOneStanzaAcknowledgedListener) {
+            return;
+        }
+
+        connectionInternal.asyncGo(() -> {
+            for (Stanza ackedStanza : ackedStanzas) {
+                for (StanzaListener listener : stanzaAcknowledgedListeners) {
+                    invokeStanzaListener(listener, ackedStanza);
+                }
+
+                String id = ackedStanza.getStanzaId();
+                if (StringUtils.isNullOrEmpty(id)) {
+                    continue;
+                }
+                StanzaListener listener = stanzaIdAcknowledgedListeners.remove(id);
+                if (listener != null) {
+                    invokeStanzaListener(listener, ackedStanza);
+                }
+            }
+        });
+    }
+
+    private static void invokeStanzaListener(StanzaListener listener, Stanza stanza) {
+        try {
+            listener.processStanza(stanza);
+        } catch (InterruptedException | NotConnectedException | NotLoggedInException e) {
+            LOGGER.log(Level.FINER, "Received exception", e);
+        }
+    }
+
+    // Outgoing stream elements.
+
+    private final class SmOutgoingElementHook implements OutgoingElementHook {
+
+        @Override
+        public boolean hasPriorityElement() {
+            synchronized (smLock) {
+                if (closingStreamElementHandedOver) {
+                    return false;
+                }
+
+                return ackAnswerPending || !stanzasToResend.isEmpty() || ackRequestPending;
+            }
+        }
+
+        @Override
+        public TopLevelStreamElement pollPriorityElement() {
+            synchronized (smLock) {
+                if (closingStreamElementHandedOver) {
+                    // Nothing must be sent after the stream was closed.
+                    return null;
+                }
+
+                if (ackAnswerPending) {
+                    ackAnswerPending = false;
+                    // Note that the answer is created right before it is sent, which means that it contains the most
+                    // recent number of handled stanzas, and that multiple requests of the server are answered by one
+                    // answer if they could not be answered in time.
+                    return new AckAnswer(clientHandledStanzasCount);
+                }
+
+                Stanza stanzaToResend = stanzasToResend.poll();
+                if (stanzaToResend != null) {
+                    handingOverStanzaToResend = true;
+                    if (stanzasToResend.isEmpty() && smEnabledOnCurrentStream) {
+                        // Request an acknowledgement after the last stanza was sent again.
+                        ackRequestPending = true;
+                    }
+                    return stanzaToResend;
+                }
+
+                if (ackRequestPending) {
+                    ackRequestPending = false;
+                    return AckRequest.INSTANCE;
+                }
+
+                return null;
+            }
+        }
+
+        @Override
+        public void onElementHandedToTransport(TopLevelStreamElement element) {
+            synchronized (smLock) {
+                if (element instanceof Stanza) {
+                    Stanza stanza = (Stanza) element;
+                    boolean isStanzaToResend = handingOverStanzaToResend;
+                    handingOverStanzaToResend = false;
+
+                    if (!trackingOutgoingStanzas) {
+                        return;
+                    }
+
+                    // The stanza is recorded before it is sent, so it is not lost if sending it fails.
+                    unacknowledgedStanzas.add(stanza);
+
+                    // Do not request acknowledgements before the server confirmed that stream management is enabled.
+                    // And an acknowledgement is requested after the last stanza was sent again, so there is no need
+                    // to request one for every such stanza.
+                    if (!smEnabledOnCurrentStream || isStanzaToResend) {
+                        return;
+                    }
+
+                    if (unacknowledgedStanzas.size() == UNACKNOWLEDGED_STANZAS_HIGH_WATER_MARK
+                                    || isAckRequestedFor(stanza)) {
+                        ackRequestPending = true;
+                    }
+                } else if (element instanceof Enable) {
+                    // The server counts the stanzas it receives after it received 'enable'. Hence our outgoing
+                    // stanzas have to be recorded from now on.
+                    trackingOutgoingStanzas = true;
+                } else if (element instanceof AbstractStreamClose) {
+                    closingStreamElementHandedOver = true;
+                }
+            }
+        }
+
+        @Override
+        public boolean acceptsElementsWhileDisconnected() {
+            synchronized (smLock) {
+                return disconnectedButResumable && isResumptionTimeNotExceeded();
+            }
+        }
+
+        @Override
+        public boolean offerWhileDisconnected(TopLevelStreamElement element) {
+            if (!(element instanceof Stanza)) {
+                return false;
+            }
+            Stanza stanza = (Stanza) element;
+
+            synchronized (smLock) {
+                if (!disconnectedButResumable || !isResumptionTimeNotExceeded()) {
+                    return false;
+                }
+
+                if (unacknowledgedStanzas.size() >= MAX_UNACKNOWLEDGED_STANZAS) {
+                    return false;
+                }
+
+                // The stanza will be sent once the stream got resumed. Or, if the stream can not be resumed, after a
+                // new stream was established.
+                unacknowledgedStanzas.add(stanza);
+                return true;
+            }
+        }
+    }
+
+    private boolean isAckRequestedFor(Stanza stanza) {
+        for (StanzaFilter requestAckPredicate : requestAckPredicates) {
+            try {
+                if (requestAckPredicate.accept(stanza)) {
+                    return true;
+                }
+            } catch (RuntimeException e) {
+                // The predicates may be provided by the user, and they are invoked by a thread of the transport.
+                LOGGER.log(Level.WARNING, "Request acknowledgement predicate " + requestAckPredicate + " threw", e);
+            }
+        }
+        return false;
+    }
+
+    // Shutdown of the connection.
+
+    private final class SmConnectionShutdownHook implements ConnectionShutdownHook {
+
+        @Override
+        public void beforeStreamClose() {
+            synchronized (smLock) {
+                orderlyShutdownStarted = true;
+                if (smEnabledOnCurrentStream) {
+                    // Send a final acknowledgement prior closing the stream.
+                    ackAnswerPending = true;
+                }
+            }
+        }
+
+        @Override
+        public void afterDisconnect(boolean instant, Exception cause, List<TopLevelStreamElement> unsentElements) {
+            synchronized (smLock) {
+                final boolean smWasEnabledOnStream = smEnabledOnCurrentStream;
+                final boolean wasTrackingOutgoingStanzas = trackingOutgoingStanzas;
+
+                // Reset the state which belongs to the stream of the connection that got disconnected.
+                smEnabledOnCurrentStream = false;
+                trackingOutgoingStanzas = false;
+                ackAnswerPending = false;
+                ackRequestPending = false;
+                handingOverStanzaToResend = false;
+                orderlyShutdownStarted = false;
+                closingStreamElementHandedOver = false;
+                pendingRequest = PendingRequest.none;
+                streamWasResumed = false;
+
+                if (cause instanceof StreamErrorException || cause instanceof StreamManagementException) {
+                    // The stream, and hence the stream management session, was terminated by the server, or the
+                    // stream management state is no longer in sync with the one of the server.
+                    dropSmState();
+                    return;
+                }
+
+                if (!instant) {
+                    if (smWasEnabledOnStream) {
+                        // The stream was closed orderly, this ends the stream management session. Note that we drop
+                        // the unacknowledged stanzas. Otherwise, for example, the unavailable presence, which is
+                        // typically sent prior closing the stream, would be sent again.
+                        dropSmState();
+                    }
+                    return;
+                }
+
+                // The connection was terminated without closing the stream. Keep the stanzas which were not sent, so
+                // that they are sent once the stream got resumed, or a new stream was established.
+                if (wasTrackingOutgoingStanzas) {
+                    unacknowledgedStanzas.addAll(stanzasToResend);
+                } else {
+                    previouslyUnacknowledgedStanzas.addAll(stanzasToResend);
+                }
+                stanzasToResend.clear();
+
+                if (wasTrackingOutgoingStanzas || disconnectedButResumable) {
+                    for (TopLevelStreamElement unsentElement : unsentElements) {
+                        if (unsentElement instanceof Stanza) {
+                            unacknowledgedStanzas.add((Stanza) unsentElement);
+                        }
+                    }
+                }
+
+                if (!smWasEnabledOnStream) {
+                    // Stream management was not enabled on the stream of the connection, for example because the
+                    // connection was disconnected before it could resume the stream. This does not change the state
+                    // of the stream management session.
+                    return;
+                }
+
+                disconnectTimestampMillis = System.currentTimeMillis();
+                disconnectedButResumable = smSessionId != null;
+            }
+        }
+    }
+
+    /**
+     * Drop the stream management state. This ends the stream management session, which means that the stream can no
+     * longer be resumed and that the unacknowledged stanzas will not be sent again.
+     */
+    private void dropSmState() {
+        assert Thread.holdsLock(smLock);
+
+        forgetSmSession();
+        unacknowledgedStanzas.clear();
+        stanzasToResend.clear();
+        previouslyUnacknowledgedStanzas.clear();
+    }
+
+    private void forgetSmSession() {
+        assert Thread.holdsLock(smLock);
+
+        smSessionId = null;
+        smSessionJid = null;
+        smServerMaxResumptionTime = -1;
+        disconnectedButResumable = false;
+        disconnectTimestampMillis = -1;
+    }
+
+    private boolean isResumptionTimeNotExceeded() {
+        assert Thread.holdsLock(smLock);
+
+        if (disconnectTimestampMillis < 0) {
+            // The stream management session is not disconnected.
+            return true;
+        }
+
+        long maxResumptionMillis = TimeUnit.SECONDS.toMillis(getMaxSmResumptionTime());
+        return System.currentTimeMillis() - disconnectTimestampMillis <= maxResumptionMillis;
+    }
+
+    // The states.
 
     public static final class EnableStreamManagementStateDescriptor extends StateDescriptor {
 
         private EnableStreamManagementStateDescriptor() {
-            super(StreamManagementModule.EnableStreamManagementState.class, 198, StateDescriptor.Property.notImplemented);
+            super(StreamManagementModule.EnableStreamManagementState.class, 198);
 
             addPredeccessor(ResourceBindingStateDescriptor.class);
+            // Stream management is also enabled if the resource was bound via Bind 2 (XEP-0386) as part of SASL2
+            // (XEP-0388).
+            addPredeccessor(Sasl2AuthStateDescriptor.class);
             addSuccessor(AuthenticatedAndResourceBoundStateDescriptor.class);
             declarePrecedenceOver(AuthenticatedAndResourceBoundStateDescriptor.class);
         }
@@ -63,6 +801,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         return new EnableStreamManagementState(enableStreamManagementStateDescriptor, connectionInternal);
     }
 
+    /**
+     * The state which enables stream management for a new stream. It also takes care of the stanzas which have not
+     * been acknowledged in a previous stream management session, which is why it may be entered even though stream
+     * management can not be enabled.
+     */
     private final class EnableStreamManagementState extends State {
         private EnableStreamManagementState(EnableStreamManagementStateDescriptor stateDescriptor,
                         ModularXmppClientToServerConnectionInternal connectionInternal) {
@@ -71,22 +814,192 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
 
         @Override
         public StateTransitionResult.TransitionImpossible isTransitionToPossible(WalkStateGraphContext walkStateGraphContext) {
+            if (!connectionInternal.isResourceBound()) {
+                return new StateTransitionResult.TransitionImpossibleReason("No resource bound");
+            }
+
+            synchronized (smLock) {
+                if (smEnabledOnCurrentStream) {
+                    return new StateTransitionResult.TransitionImpossibleReason("Stream management is already enabled");
+                }
+
+                if (hasStanzasOfPreviousSession()) {
+                    // We have to take care of the stanzas of the previous stream management session, even if stream
+                    // management is, or can, not be enabled.
+                    return null;
+                }
+            }
+
             if (!useSm) {
                 return new StateTransitionResult.TransitionImpossibleReason("Stream management not enabled");
             }
 
-            return new StateTransitionResult.TransitionImpossibleBecauseNotImplemented(stateDescriptor);
+            if (!isSmAvailable()) {
+                return new StateTransitionResult.TransitionImpossibleReason("Stream management not supported or enabled by service");
+            }
+
+            return null;
         }
 
         @Override
-        public StateTransitionResult.AttemptResult transitionInto(WalkStateGraphContext walkStateGraphContext) {
-            throw new IllegalStateException("SM not implemented");
+        public StateTransitionResult.AttemptResult transitionInto(WalkStateGraphContext walkStateGraphContext)
+                        throws SmackException, XMPPException, InterruptedException {
+            final boolean enable = useSm && isSmAvailable();
+            final boolean resume = useSmResumption;
+
+            prepareNewStream(enable);
+
+            StateTransitionResult.AttemptResult result;
+            if (enable) {
+                result = enableStreamManagement(resume);
+            } else {
+                result = new StateTransitionResult.Success("Stream management not enabled");
+            }
+
+            handleStanzasOfPreviousSession();
+
+            return result;
+        }
+
+        private StateTransitionResult.AttemptResult enableStreamManagement(boolean resume)
+                        throws SmackException, InterruptedException {
+            // Note that our outgoing stanzas are recorded as soon as this 'enable' is handed to the transport.
+            Enable enable = new Enable(resume, smClientMaxResumptionTime);
+            connectionInternal.connection.sendNonza(enable);
+
+            connectionInternal.waitForConditionOrThrowConnectionException(() -> requestResponse != null,
+                            "stream management to be enabled");
+
+            final Nonza response = requestResponse;
+            if (response instanceof Failed) {
+                Failed failed = (Failed) response;
+                synchronized (smLock) {
+                    // The server does not count our stanzas, so there is no point in recording them.
+                    trackingOutgoingStanzas = false;
+                    unacknowledgedStanzas.clear();
+                }
+                // That the server did not enable stream management is no reason to not login.
+                return new StateTransitionResult.Failure("Server did not enable stream management: " + failed.toXML());
+            }
+
+            Enabled enabled = (Enabled) response;
+            synchronized (smLock) {
+                smSessionJid = connectionInternal.connection.getUser();
+            }
+
+            if (requestAckPredicates.isEmpty()) {
+                // Assure that we have at least one predicate set up, so that we request acknowledgements from the
+                // server and eventually flush some stanzas from the unacknowledged stanzas queue.
+                requestAckPredicates.add(Predicate.forMessagesOrAfter5Stanzas());
+            }
+
+            String message = "Stream management enabled";
+            if (enabled.isResumeSet()) {
+                message += ", stream is resumable";
+            }
+            return new StateTransitionResult.Success(message);
+        }
+
+        @Override
+        public void resetState() {
+            // Note that this method is also invoked when the connection gets disconnected, prior the connection
+            // shutdown hook. It must not reset the state of the stream management session.
+            synchronized (smLock) {
+                if (pendingRequest != PendingRequest.enable) {
+                    return;
+                }
+                // We did not receive a response to our request to enable stream management.
+                pendingRequest = PendingRequest.none;
+                trackingOutgoingStanzas = false;
+                unacknowledgedStanzas.clear();
+            }
+        }
+    }
+
+    /**
+     * Prepare the stream management state for a new stream, that is, a stream which is not the resumption of a
+     * previous stream.
+     *
+     * @param enable if stream management is going to be enabled for the new stream.
+     */
+    void prepareNewStream(boolean enable) {
+        synchronized (smLock) {
+            // What is left of a previous stream management session are the stanzas which have not been acknowledged
+            // by the server, and those we wanted to send again.
+            previouslyUnacknowledgedStanzas.addAll(unacknowledgedStanzas);
+            previouslyUnacknowledgedStanzas.addAll(stanzasToResend);
+            unacknowledgedStanzas.clear();
+            stanzasToResend.clear();
+            forgetSmSession();
+
+            if (enable) {
+                serverHandledStanzasCount = 0;
+                requestResponse = null;
+                pendingRequest = PendingRequest.enable;
+            }
+        }
+    }
+
+    /**
+     * Prepare the resumption of the stream.
+     *
+     * @return the resume nonza which has to be sent to the server.
+     */
+    Resume prepareResume() {
+        synchronized (smLock) {
+            requestResponse = null;
+            pendingRequest = PendingRequest.resume;
+            return new Resume(clientHandledStanzasCount, smSessionId);
+        }
+    }
+
+    private boolean hasStanzasOfPreviousSession() {
+        assert Thread.holdsLock(smLock);
+
+        return !unacknowledgedStanzas.isEmpty() || !stanzasToResend.isEmpty()
+                        || !previouslyUnacknowledgedStanzas.isEmpty();
+    }
+
+    /**
+     * Take care of the stanzas which have not been acknowledged in a previous stream management session. If there are
+     * stanza dropped listeners, then they are informed about the stanzas. Otherwise, the stanzas are sent again.
+     */
+    void handleStanzasOfPreviousSession() {
+        final boolean informStanzaDroppedListeners = !stanzaDroppedListeners.isEmpty();
+
+        List<Stanza> droppedStanzas;
+        synchronized (smLock) {
+            if (previouslyUnacknowledgedStanzas.isEmpty()) {
+                return;
+            }
+
+            if (!informStanzaDroppedListeners) {
+                stanzasToResend.addAll(previouslyUnacknowledgedStanzas);
+                previouslyUnacknowledgedStanzas.clear();
+                droppedStanzas = null;
+            } else {
+                droppedStanzas = new ArrayList<>(previouslyUnacknowledgedStanzas);
+                previouslyUnacknowledgedStanzas.clear();
+            }
+        }
+
+        if (droppedStanzas == null) {
+            connectionInternal.notifyAboutNewOutgoingElements();
+            return;
+        }
+
+        // Inform the listeners synchronously, so that they are able to send the stanzas again before the connection
+        // signals that the login was successful.
+        for (Stanza droppedStanza : droppedStanzas) {
+            for (StanzaListener listener : stanzaDroppedListeners) {
+                invokeStanzaListener(listener, droppedStanza);
+            }
         }
     }
 
     public static final class ResumeStreamStateDescriptor extends StateDescriptor {
         private ResumeStreamStateDescriptor() {
-            super(StreamManagementModule.ResumeStreamState.class, 198, StateDescriptor.Property.notImplemented);
+            super(StreamManagementModule.ResumeStreamState.class, 198);
 
             addPredeccessor(AuthenticatedButUnboundStateDescriptor.class);
             addSuccessor(AuthenticatedAndResourceBoundStateDescriptor.class);
@@ -114,28 +1027,377 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             super(stateDescriptor, connectionInternal);
         }
 
-
         @Override
         public StateTransitionResult.TransitionImpossible isTransitionToPossible(WalkStateGraphContext walkStateGraphContext) {
-            if (!useSmResumption) {
+            if (!useSm || !useSmResumption) {
                 return new StateTransitionResult.TransitionImpossibleReason("Stream resumption not enabled");
             }
 
-            return new StateTransitionResult.TransitionImpossibleBecauseNotImplemented(stateDescriptor);
+            synchronized (smLock) {
+                if (smSessionId == null) {
+                    return new StateTransitionResult.TransitionImpossibleReason("No resumable stream");
+                }
+
+                if (!isResumptionTimeNotExceeded()) {
+                    return new StateTransitionResult.TransitionImpossibleReason("The maximum resumption time of the stream is exceeded");
+                }
+            }
+
+            if (!isSmAvailable()) {
+                return new StateTransitionResult.TransitionImpossibleReason("Stream management no longer supported or enabled by service");
+            }
+
+            return null;
         }
 
         @Override
-        public StateTransitionResult.AttemptResult transitionInto(WalkStateGraphContext walkStateGraphContext) {
-            throw new IllegalStateException("Stream resumption not implemented");
+        public StateTransitionResult.AttemptResult transitionInto(WalkStateGraphContext walkStateGraphContext)
+                        throws SmackException, XMPPException, InterruptedException {
+            Resume resume = prepareResume();
+            connectionInternal.connection.sendNonza(resume);
+
+            connectionInternal.waitForConditionOrThrowConnectionException(() -> requestResponse != null,
+                            "stream to be resumed");
+
+            final Nonza response = requestResponse;
+            if (response instanceof Failed) {
+                Failed failed = (Failed) response;
+                synchronized (smLock) {
+                    // The stream management session is gone. What is left of it are the unacknowledged stanzas,
+                    // which are taken care of once a new stream was established.
+                    forgetSmSession();
+                }
+                streamWasResumed = false;
+                // Fall back to establishing a new stream.
+                return new StateTransitionResult.Failure("Could not resume stream: " + failed.toXML());
+            }
+
+            // The resource of the resumed stream is still bound.
+            EntityFullJid sessionJid;
+            synchronized (smLock) {
+                sessionJid = smSessionJid;
+            }
+            connectionInternal.setBoundUser(sessionJid);
+            walkStateGraphContext.markStreamResumed();
+            streamWasResumed = true;
+
+            return new StateTransitionResult.Success("Stream resumed");
+        }
+
+        @Override
+        public void resetState() {
+            // Note that this method is also invoked when the connection gets disconnected, prior the connection
+            // shutdown hook. It must not reset the state of the stream management session.
+            synchronized (smLock) {
+                if (pendingRequest == PendingRequest.resume) {
+                    // We did not receive a response to our request to resume the stream.
+                    pendingRequest = PendingRequest.none;
+                }
+            }
         }
     }
 
+    // The API for the user.
+
+    /**
+     * Set if stream management should be enabled if the server supports it. This takes effect with the next login.
+     *
+     * @param useSm if stream management should be enabled.
+     */
     public void setStreamManagementEnabled(boolean useSm) {
         this.useSm = useSm;
     }
 
+    /**
+     * Check if stream management will be enabled if the server supports it.
+     *
+     * @return <code>true</code> if stream management will be enabled.
+     */
+    public boolean isStreamManagementEnabled() {
+        return useSm;
+    }
+
+    /**
+     * Set if the resumption of streams should be requested when stream management is enabled. Note that enabling this
+     * also enables stream management itself. This takes effect with the next login.
+     *
+     * @param useSmResumption if stream resumption should be enabled.
+     */
     public void setStreamResumptionEnabled(boolean useSmResumption) {
+        if (useSmResumption) {
+            // Also enable stream management if stream resumption is enabled.
+            setStreamManagementEnabled(true);
+        }
         this.useSmResumption = useSmResumption;
+    }
+
+    /**
+     * Check if the resumption of streams will be requested when stream management is enabled.
+     *
+     * @return <code>true</code> if stream resumption will be requested.
+     */
+    public boolean isStreamResumptionEnabled() {
+        return useSmResumption;
+    }
+
+    /**
+     * Set the preferred resumption time in seconds, which is announced to the server when stream management is
+     * enabled.
+     *
+     * @param resumptionTime the preferred resumption time in seconds.
+     */
+    public void setPreferredResumptionTime(int resumptionTime) {
+        smClientMaxResumptionTime = resumptionTime;
+    }
+
+    /**
+     * Get the maximum resumption time in seconds after which a managed stream can be resumed.
+     * <p>
+     * This method will return {@link Integer#MAX_VALUE} if neither the client nor the server specify a maximum
+     * resumption time. Be aware of integer overflows when using this value, e.g. do not add arbitrary values to it
+     * without checking for overflows before.
+     * </p>
+     *
+     * @return the maximum resumption time in seconds or {@link Integer#MAX_VALUE} if none set.
+     */
+    public int getMaxSmResumptionTime() {
+        final int clientMaxResumptionTime = smClientMaxResumptionTime;
+        final int serverMaxResumptionTime = smServerMaxResumptionTime;
+        int clientResumptionTime = clientMaxResumptionTime > 0 ? clientMaxResumptionTime : Integer.MAX_VALUE;
+        int serverResumptionTime = serverMaxResumptionTime > 0 ? serverMaxResumptionTime : Integer.MAX_VALUE;
+        return Math.min(clientResumptionTime, serverResumptionTime);
+    }
+
+    /**
+     * Returns true if Stream Management is supported by the server.
+     *
+     * @return true if Stream Management is supported by the server.
+     */
+    public boolean isSmAvailable() {
+        return connectionInternal.connection.hasFeature(StreamManagementFeature.QNAME);
+    }
+
+    /**
+     * Returns true if Stream Management was successfully negotiated with the server for the current stream. Note that
+     * this returns false while the connection is disconnected, even if the stream is resumable. See
+     * {@link #isDisconnectedButSmResumptionPossible()} for the latter.
+     *
+     * @return true if Stream Management was negotiated.
+     */
+    public boolean isSmEnabled() {
+        return smEnabledOnCurrentStream;
+    }
+
+    /**
+     * Returns true if the stream was successfully resumed with help of Stream Management by the last login.
+     *
+     * @return true if the stream was resumed.
+     */
+    public boolean streamWasResumed() {
+        return streamWasResumed;
+    }
+
+    /**
+     * Returns true if the stream is resumable.
+     *
+     * @return true if the stream is resumable.
+     */
+    public boolean isSmResumptionPossible() {
+        synchronized (smLock) {
+            // There is no resumable stream available.
+            if (smSessionId == null) {
+                return false;
+            }
+
+            return isResumptionTimeNotExceeded();
+        }
+    }
+
+    /**
+     * Returns true if the connection is disconnected but resuming the stream via Stream Management is possible.
+     *
+     * @return true if disconnected but resumption is possible.
+     */
+    public boolean isDisconnectedButSmResumptionPossible() {
+        synchronized (smLock) {
+            return disconnectedButResumable && isResumptionTimeNotExceeded();
+        }
+    }
+
+    /**
+     * Send an unconditional Stream Management acknowledgement request to the server. This method does not block.
+     *
+     * @throws StreamManagementNotEnabledException if Stream Management is not enabled.
+     */
+    public void requestSmAcknowledgement() throws StreamManagementNotEnabledException {
+        synchronized (smLock) {
+            if (!smEnabledOnCurrentStream) {
+                throw new StreamManagementNotEnabledException();
+            }
+            ackRequestPending = true;
+        }
+
+        connectionInternal.notifyAboutNewOutgoingElements();
+    }
+
+    /**
+     * Send a unconditional Stream Management acknowledgment to the server. This method does not block.
+     * <p>
+     * See <a href="http://xmpp.org/extensions/xep-0198.html#acking">XEP-198: Stream Management § 4. Acks</a>:
+     * "Either party MAY send an &lt;a/&gt; element at any time (e.g., after it has received a certain number of
+     * stanzas, or after a certain period of time), even if it has not received an &lt;r/&gt; element from the other
+     * party."
+     * </p>
+     *
+     * @throws StreamManagementNotEnabledException if Stream Management is not enabled.
+     */
+    public void sendSmAcknowledgement() throws StreamManagementNotEnabledException {
+        synchronized (smLock) {
+            if (!smEnabledOnCurrentStream) {
+                throw new StreamManagementNotEnabledException();
+            }
+            ackAnswerPending = true;
+        }
+
+        connectionInternal.notifyAboutNewOutgoingElements();
+    }
+
+    /**
+     * Add a predicate for Stream Management acknowledgment requests.
+     * <p>
+     * Those predicates are used to determine when a Stream Management acknowledgement request is send to the server.
+     * Some pre-defined predicates are found in the <code>org.jivesoftware.smack.sm.predicates</code> package.
+     * </p>
+     * <p>
+     * If not predicate is configured, the {@link Predicate#forMessagesOrAfter5Stanzas()} will be used.
+     * </p>
+     * <p>
+     * Note that the predicates are invoked by a thread of the connection's transport, right before the stanza is
+     * sent. Hence they must not block.
+     * </p>
+     *
+     * @param predicate the predicate to add.
+     * @return if the predicate was not already active.
+     */
+    public boolean addRequestAckPredicate(StanzaFilter predicate) {
+        return requestAckPredicates.add(predicate);
+    }
+
+    /**
+     * Remove the given predicate for Stream Management acknowledgment request.
+     *
+     * @param predicate the predicate to remove.
+     * @return true if the predicate was removed.
+     */
+    public boolean removeRequestAckPredicate(StanzaFilter predicate) {
+        return requestAckPredicates.remove(predicate);
+    }
+
+    /**
+     * Remove all predicates for Stream Management acknowledgment requests.
+     */
+    public void removeAllRequestAckPredicates() {
+        requestAckPredicates.clear();
+    }
+
+    /**
+     * Add a Stanza acknowledged listener.
+     * <p>
+     * Those listeners will be invoked every time a Stanza has been acknowledged by the server. The will not get
+     * automatically removed. Consider using {@link #addStanzaIdAcknowledgedListener(String, StanzaListener)} when
+     * possible.
+     * </p>
+     *
+     * @param listener the listener to add.
+     */
+    public void addStanzaAcknowledgedListener(StanzaListener listener) {
+        stanzaAcknowledgedListeners.add(listener);
+    }
+
+    /**
+     * Remove the given Stanza acknowledged listener.
+     *
+     * @param listener the listener.
+     * @return true if the listener was removed.
+     */
+    public boolean removeStanzaAcknowledgedListener(StanzaListener listener) {
+        return stanzaAcknowledgedListeners.remove(listener);
+    }
+
+    /**
+     * Remove all stanza acknowledged listeners.
+     */
+    public void removeAllStanzaAcknowledgedListeners() {
+        stanzaAcknowledgedListeners.clear();
+    }
+
+    /**
+     * Add a Stanza dropped listener.
+     * <p>
+     * Those listeners will be invoked every time a Stanza has been dropped due to a failed stream resumption, or
+     * because the stream was not resumable. They will not get automatically removed. If at least one listener is
+     * configured, no attempt will be made to retransmit the Stanzas.
+     * </p>
+     *
+     * @param listener the listener to add.
+     */
+    public void addStanzaDroppedListener(StanzaListener listener) {
+        stanzaDroppedListeners.add(listener);
+    }
+
+    /**
+     * Remove the given Stanza dropped listener.
+     *
+     * @param listener the listener.
+     * @return true if the listener was removed.
+     */
+    public boolean removeStanzaDroppedListener(StanzaListener listener) {
+        return stanzaDroppedListeners.remove(listener);
+    }
+
+    /**
+     * Add a new Stanza ID acknowledged listener for the given ID.
+     * <p>
+     * The listener will be invoked if the stanza with the given ID was acknowledged by the server. It will
+     * automatically be removed after the listener was run.
+     * </p>
+     *
+     * @param id the stanza ID.
+     * @param listener the listener to invoke.
+     * @return the previous listener for this stanza ID or null.
+     * @throws StreamManagementNotEnabledException if Stream Management is not enabled.
+     */
+    public StanzaListener addStanzaIdAcknowledgedListener(final String id, StanzaListener listener)
+                    throws StreamManagementNotEnabledException {
+        // Prevent users from adding callbacks that will never get removed.
+        if (!smWasEnabledAtLeastOnce) {
+            throw new StreamManagementNotEnabledException();
+        }
+
+        // Remove the listener after max. 3 hours.
+        final int removeAfterSeconds = Math.min(getMaxSmResumptionTime(), 3 * 60 * 60);
+        connectionInternal.schedule(() -> {
+            stanzaIdAcknowledgedListeners.remove(id);
+        }, removeAfterSeconds, TimeUnit.SECONDS);
+
+        return stanzaIdAcknowledgedListeners.put(id, listener);
+    }
+
+    /**
+     * Remove the Stanza ID acknowledged listener for the given ID.
+     *
+     * @param id the stanza ID.
+     * @return true if the listener was found and removed, false otherwise.
+     */
+    public StanzaListener removeStanzaIdAcknowledgedListener(String id) {
+        return stanzaIdAcknowledgedListeners.remove(id);
+    }
+
+    /**
+     * Removes all Stanza ID acknowledged listeners.
+     */
+    public void removeAllStanzaIdAcknowledgedListeners() {
+        stanzaIdAcknowledgedListeners.clear();
     }
 
 }
