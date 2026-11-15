@@ -149,6 +149,11 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
     private boolean featuresReceived;
 
+    /**
+     * Whether the transport has sent our closing stream element.
+     */
+    private volatile boolean closingStreamSent;
+
     private boolean streamResumed;
 
     /**
@@ -202,12 +207,15 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
             @Override
             public void onStreamClosed() {
-                ModularXmppClientToServerConnection.this.closingStreamReceived = true;
-                notifyWaitingThreads();
+                ModularXmppClientToServerConnection.this.onStreamClosed();
             }
 
             @Override
             public void fireFirstLevelElementSendListeners(TopLevelStreamElement element) {
+                if (element instanceof AbstractStreamClose) {
+                    closingStreamSent = true;
+                    notifyWaitingThreads();
+                }
                 ModularXmppClientToServerConnection.this.firePacketSendingListeners(element);
             }
 
@@ -657,6 +665,39 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         }
     }
 
+    private void onStreamClosed() {
+        closingStreamReceived = true;
+        notifyWaitingThreads();
+
+        if (outgoingElementsQueue.isShutdown()) {
+            // We initiated the termination of the stream, and this is the server's closing stream element.
+            return;
+        }
+
+        // We received a closing stream element from the server without us sending a closing stream element first.
+        // This means that the server wants to terminate the stream, therefore disconnect the connection. Note that
+        // this method is invoked by the thread which reads from the transport, hence the disconnect has to be
+        // performed by another thread.
+        asyncGo(() -> {
+            if (!isConnected()) {
+                // The connection got disconnected in the meantime.
+                return;
+            }
+            LOGGER.info(this + " received closing </stream> element. Server wants to terminate the connection, calling disconnect()");
+            disconnect();
+        });
+    }
+
+    private boolean waitForClosingStreamElementSent() {
+        try {
+            waitForConditionOrThrowConnectionException(() -> closingStreamSent, "closing stream element to be sent");
+        } catch (InterruptedException | SmackException.SmackWrappedException | NoResponseException e) {
+            LOGGER.log(Level.INFO, "Exception while waiting for the closing stream element to be sent " + this, e);
+            return false;
+        }
+        return true;
+    }
+
     private synchronized void prepareToWaitForFeaturesReceived() {
         featuresReceived = false;
     }
@@ -1095,7 +1136,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
         @Override
         public StateTransitionResult.AttemptResult transitionInto(WalkStateGraphContext walkStateGraphContext) {
-            closingStreamReceived = false;
+            // Note that we do not reset closingStreamReceived here. It is reset when the connection is established and
+            // it may already be set if it was the server who initiated the termination of the stream.
+
+            closingStreamSent = false;
 
             StreamOpenAndCloseFactory openAndCloseFactory = activeTransport.getStreamOpenAndCloseFactory();
             AbstractStreamClose closeStreamElement = openAndCloseFactory.createStreamClose();
@@ -1104,7 +1148,20 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             if (streamCloseIssued) {
                 activeTransport.notifyAboutNewOutgoingElements();
 
-                boolean successfullyReceivedStreamClose = waitForClosingStreamTagFromServer();
+                // First wait until our closing stream element was sent. Usually this is implied by the reception of
+                // the server's closing stream element. But not if it was the server who initiated the termination of
+                // the stream, in which case we already received its closing stream element and would otherwise close
+                // the connection before our closing stream element was sent.
+                boolean closingStreamSent = waitForClosingStreamElementSent();
+
+                boolean successfullyReceivedStreamClose;
+                if (closingStreamSent) {
+                    successfullyReceivedStreamClose = waitForClosingStreamTagFromServer();
+                } else {
+                    // If our closing stream element could not be sent, then there is no point in waiting for the
+                    // one of the server.
+                    successfullyReceivedStreamClose = closingStreamReceived;
+                }
 
                 if (successfullyReceivedStreamClose) {
                     for (Iterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {

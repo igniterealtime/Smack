@@ -17,6 +17,8 @@
 package org.jivesoftware.smack.tcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -32,6 +34,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
@@ -151,6 +154,122 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 assertTrue(connection.isConnected());
             } finally {
                 connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * If the server closes the TCP connection without closing the XMPP stream first, then the connection must notice
+     * this and report it as connection error.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void closedTcpConnectionIsReportedAsConnectionError() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            CompletableFuture<Boolean> connectionClosed = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosed.complete(true);
+                }
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                socket.close();
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertNotNull(exception);
+                assertFalse(connection.isConnected());
+                assertFalse(connectionClosed.isDone());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * If the server closes the XMPP stream on its own, then the connection is disconnected, without this being a
+     * connection error.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamClosedByServerDisconnectsConnection() throws Exception {
+        streamClosedByServerDisconnectsConnection(false);
+    }
+
+    /**
+     * Like {@link #streamClosedByServerDisconnectsConnection()}, but the server additionally closes its direction of
+     * the TCP connection right after it closed the XMPP stream. The connection must still close its stream.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamAndOutputClosedByServerDisconnectsConnection() throws Exception {
+        streamClosedByServerDisconnectsConnection(true);
+    }
+
+    private static void streamClosedByServerDisconnectsConnection(boolean shutdownOutput) throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            CompletableFuture<Boolean> connectionClosed = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosed.complete(true);
+                }
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            // Use a reply timeout which is larger than the timeouts used below, so that this test fails if the
+            // connection only proceeds because it ran into a timeout.
+            connection.setReplyTimeout(120_000);
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                if (shutdownOutput) {
+                    socket.shutdownOutput();
+                }
+
+                // The client is expected to close its stream too.
+                String clientStreamClose = "</stream:stream>";
+                byte[] received = new byte[clientStreamClose.length()];
+                InputStream inputStream = socket.getInputStream();
+                socket.setSoTimeout(30_000);
+                int read = 0;
+                while (read < received.length) {
+                    int res = inputStream.read(received, read, received.length - read);
+                    if (res < 0) {
+                        break;
+                    }
+                    read += res;
+                }
+                assertEquals(clientStreamClose, new String(received, 0, read, StandardCharsets.UTF_8));
+                socket.close();
+
+                assertTrue(connectionClosed.get(30, TimeUnit.SECONDS));
+                assertFalse(connection.isConnected());
+                assertFalse(connectionClosedOnError.isDone());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
             }
         }
     }
