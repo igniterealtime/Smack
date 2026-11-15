@@ -138,13 +138,20 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 OutputStream outputStream = firstSocket.getOutputStream();
                 outputStream.write("<message from='example.org'><body>partial".getBytes(StandardCharsets.UTF_8));
                 outputStream.flush();
+                // Wait until the partial element was received.
+                final long deadline = System.currentTimeMillis() + 30_000;
+                while (tcpTransportModule.getStats().totalBytesRead <= SERVER_STREAM_OPEN_AND_FEATURES.length()) {
+                    if (System.currentTimeMillis() > deadline) {
+                        throw new AssertionError("The partial element was not received");
+                    }
+                    Thread.sleep(10);
+                }
 
+                long bytesWrittenBeforeMessage = tcpTransportModule.getStats().totalBytesWritten;
                 connection.sendStanza(message);
-                long bytesWritten = waitUntilWriteStalled(tcpTransportModule);
-                assertTrue(bytesWritten < body.length,
+                long bytesWritten = waitUntilWriteStalled(tcpTransportModule, bytesWrittenBeforeMessage);
+                assertTrue(bytesWritten - bytesWrittenBeforeMessage < body.length,
                                 "The message was written completely, hence this test can not test what it should");
-                // The partial element was received.
-                assertTrue(tcpTransportModule.getStats().totalBytesRead > SERVER_STREAM_OPEN_AND_FEATURES.length());
             } finally {
                 connection.instantShutdown();
                 firstSocket.close();
@@ -382,13 +389,22 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
         }
     }
 
-    private static long waitUntilWriteStalled(XmppTcpTransportModule tcpTransportModule) throws InterruptedException {
+    /**
+     * Wait until the transport started to write, but is no longer able to write because the server does not read.
+     *
+     * @param tcpTransportModule the TCP transport module.
+     * @param initialBytesWritten the number of bytes the transport had written before the write of interest.
+     * @return the total number of bytes written by the transport.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private static long waitUntilWriteStalled(XmppTcpTransportModule tcpTransportModule, long initialBytesWritten)
+                    throws InterruptedException {
         final long deadline = System.currentTimeMillis() + 30_000;
-        long bytesWritten = tcpTransportModule.getStats().totalBytesWritten;
+        long bytesWritten = initialBytesWritten;
         int unchangedCount = 0;
-        while (unchangedCount < 10) {
+        while (bytesWritten == initialBytesWritten || unchangedCount < 10) {
             if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("The write did not stall");
+                throw new AssertionError("The write did not start or did not stall");
             }
             Thread.sleep(50);
             long newBytesWritten = tcpTransportModule.getStats().totalBytesWritten;
