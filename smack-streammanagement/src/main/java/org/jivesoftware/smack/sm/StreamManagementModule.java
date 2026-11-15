@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
+import java.util.ListIterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -39,6 +40,8 @@ import org.jivesoftware.smack.SmackException.NotLoggedInException;
 import org.jivesoftware.smack.StanzaListener;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.XMPPException.StreamErrorException;
+import org.jivesoftware.smack.bind2.Bind2Module.Bind2StateDescriptor;
+import org.jivesoftware.smack.bind2.element.Bind2Elements;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection.AuthenticatedAndResourceBoundStateDescriptor;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection.AuthenticatedButUnboundStateDescriptor;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection.ResourceBindingStateDescriptor;
@@ -49,7 +52,9 @@ import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionIn
 import org.jivesoftware.smack.c2s.internal.OutgoingElementHook;
 import org.jivesoftware.smack.c2s.internal.WalkStateGraphContext;
 import org.jivesoftware.smack.compression.CompressionModule.CompressionStateDescriptor;
+import org.jivesoftware.smack.fast.FastModule.FastStateDescriptor;
 import org.jivesoftware.smack.filter.StanzaFilter;
+import org.jivesoftware.smack.fsm.LoginContext;
 import org.jivesoftware.smack.fsm.State;
 import org.jivesoftware.smack.fsm.StateDescriptor;
 import org.jivesoftware.smack.fsm.StateTransitionResult;
@@ -57,10 +62,18 @@ import org.jivesoftware.smack.packet.AbstractStreamClose;
 import org.jivesoftware.smack.packet.Nonza;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
+import org.jivesoftware.smack.packet.XmlElement;
+import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
+import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication.Sasl2AuthenticationResult;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2AuthenticationHook;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Module.Sasl2AuthStateDescriptor;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2Module.Sasl2InitStateDescriptor;
+import org.jivesoftware.smack.sasl.sasl2.internal.Sasl2AuthenticationContext;
 import org.jivesoftware.smack.sm.StreamManagementException.StreamIdDoesNotMatchException;
 import org.jivesoftware.smack.sm.StreamManagementException.StreamManagementCounterError;
 import org.jivesoftware.smack.sm.StreamManagementException.StreamManagementNotEnabledException;
+import org.jivesoftware.smack.sm.packet.StreamManagement;
 import org.jivesoftware.smack.sm.packet.StreamManagement.AckAnswer;
 import org.jivesoftware.smack.sm.packet.StreamManagement.AckRequest;
 import org.jivesoftware.smack.sm.packet.StreamManagement.Enable;
@@ -252,6 +265,36 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     private volatile Nonza requestResponse;
 
     /**
+     * Set while a request to resume the stream, or to enable stream management, which was sent inline with the SASL2
+     * authentication is pending. That is, from the time the request is added to the SASL2 authenticate element until
+     * the result of the authentication was processed.
+     * <p>
+     * The result of an inline request is part of the SASL2 success element. But this element is only to be trusted
+     * after the authentication was completed by the thread performing the login, which may involve verifying the
+     * server. In the meantime, the thread which reads from the connection may already receive further elements. Hence
+     * the stream management nonzas which are received while an inline request is pending are deferred, and the number
+     * of handled stanzas is restored if the authentication fails.
+     * </p>
+     */
+    private boolean inlineRequestPending;
+
+    /**
+     * The value of {@link #clientHandledStanzasCount} when the inline request was issued.
+     */
+    private long clientHandledStanzasCountBeforeInlineRequest;
+
+    /**
+     * The value of {@link #clientHandledStanzasCount} when the SASL2 success element, which contains the result of
+     * the inline request, was received. Or a negative value if it was not received yet.
+     */
+    private long clientHandledStanzasCountAtSasl2Success = -1;
+
+    /**
+     * The stream management nonzas which were received while an inline request was pending.
+     */
+    private final List<Nonza> deferredNonzas = new ArrayList<>();
+
+    /**
      * These listeners are invoked for every stanza that got acknowledged.
      * <p>
      * We use a {@link ConcurrentLinkedQueue} here in order to allow the listeners to remove themselves after they have
@@ -297,6 +340,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         connectionInternal.addNonzaListener(Failed.class, this::onFailed);
         connectionInternal.addNonzaListener(AckAnswer.class, this::onAckAnswer);
         connectionInternal.addNonzaListener(AckRequest.class, ackRequest -> onAckRequest());
+        connectionInternal.addNonzaListener(Sasl2Nonza.Success.class, success -> onSasl2SuccessReceived());
     }
 
     // Incoming stream elements.
@@ -320,32 +364,13 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             }
             pendingRequest = PendingRequest.none;
 
-            String sessionId = null;
-            if (enabled.isResumeSet()) {
-                sessionId = enabled.getId();
-                if (StringUtils.isNullOrEmpty(sessionId)) {
-                    exception = new SmackException.SmackMessageException(
-                                    "Stream Management 'enabled' element with resume attribute but without session id received");
-                }
-            }
-
-            if (exception == null) {
-                // If the stream is not resumable, then the session ID is null.
-                smSessionId = sessionId;
-                smServerMaxResumptionTime = enabled.getMaxResumptionTime();
+            try {
                 // The server starts to count the stanzas it sends after it sent 'enabled'.
-                clientHandledStanzasCount = 0;
-                disconnectTimestampMillis = -1;
-                smWasEnabledAtLeastOnce = true;
-                smEnabledOnCurrentStream = true;
+                applyEnabled(enabled, 0);
                 requestResponse = enabled;
-
-                // No acknowledgements are requested prior stream management is enabled. Hence request one now, if
-                // many stanzas were sent in the meantime.
-                if (unacknowledgedStanzas.size() >= UNACKNOWLEDGED_STANZAS_HIGH_WATER_MARK) {
-                    ackRequestPending = true;
-                    ackRequested = true;
-                }
+                ackRequested = ackRequestPending;
+            } catch (SmackException.SmackMessageException e) {
+                exception = e;
             }
         }
 
@@ -360,6 +385,40 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         connectionInternal.notifyWaitingThreads();
     }
 
+    /**
+     * Apply the confirmation of the server that stream management is enabled.
+     *
+     * @param enabled the 'enabled' element of the server.
+     * @param handledStanzasCount the number of stanzas we received since the server sent 'enabled'.
+     * @throws SmackException.SmackMessageException if the 'enabled' element is invalid.
+     */
+    private void applyEnabled(Enabled enabled, long handledStanzasCount) throws SmackException.SmackMessageException {
+        assert Thread.holdsLock(smLock);
+
+        // If the stream is not resumable, then the session ID is null.
+        String sessionId = null;
+        if (enabled.isResumeSet()) {
+            sessionId = enabled.getId();
+            if (StringUtils.isNullOrEmpty(sessionId)) {
+                throw new SmackException.SmackMessageException(
+                                "Stream Management 'enabled' element with resume attribute but without session id received");
+            }
+        }
+
+        smSessionId = sessionId;
+        smServerMaxResumptionTime = enabled.getMaxResumptionTime();
+        clientHandledStanzasCount = handledStanzasCount;
+        disconnectTimestampMillis = -1;
+        smWasEnabledAtLeastOnce = true;
+        smEnabledOnCurrentStream = true;
+
+        // No acknowledgements are requested prior stream management is enabled. Hence request one now, if many
+        // stanzas were sent in the meantime.
+        if (unacknowledgedStanzas.size() >= UNACKNOWLEDGED_STANZAS_HIGH_WATER_MARK) {
+            ackRequestPending = true;
+        }
+    }
+
     private void onResumed(Resumed resumed) {
         StreamManagementException exception = null;
         List<Stanza> ackedStanzas = null;
@@ -370,27 +429,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             }
             pendingRequest = PendingRequest.none;
 
-            if (!smSessionId.equals(resumed.getPrevId())) {
-                exception = new StreamIdDoesNotMatchException(smSessionId, resumed.getPrevId());
-            } else {
-                try {
-                    ackedStanzas = processHandledCount(resumed.getHandledCount());
-                } catch (StreamManagementCounterError e) {
-                    exception = e;
-                }
-            }
-
-            if (exception == null) {
-                // Send the stanzas which were not handled by the server again. This includes the stanzas which were
-                // sent while the connection was disconnected.
-                stanzasToResend.addAll(unacknowledgedStanzas);
-                unacknowledgedStanzas.clear();
-
-                trackingOutgoingStanzas = true;
-                smEnabledOnCurrentStream = true;
-                disconnectedButResumable = false;
-                disconnectTimestampMillis = -1;
+            try {
+                ackedStanzas = applyResumed(resumed);
                 requestResponse = resumed;
+            } catch (StreamManagementException e) {
+                exception = e;
             }
         }
 
@@ -404,6 +447,35 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
 
         connectionInternal.notifyAboutNewOutgoingElements();
         connectionInternal.notifyWaitingThreads();
+    }
+
+    /**
+     * Apply the confirmation of the server that the stream was resumed.
+     *
+     * @param resumed the 'resumed' element of the server.
+     * @return the stanzas which are acknowledged by the server.
+     * @throws StreamManagementException if the 'resumed' element does not match our stream management state.
+     */
+    private List<Stanza> applyResumed(Resumed resumed) throws StreamManagementException {
+        assert Thread.holdsLock(smLock);
+
+        if (!smSessionId.equals(resumed.getPrevId())) {
+            throw new StreamIdDoesNotMatchException(smSessionId, resumed.getPrevId());
+        }
+
+        List<Stanza> ackedStanzas = processHandledCount(resumed.getHandledCount());
+
+        // Send the stanzas which were not handled by the server again. This includes the stanzas which were sent
+        // while the connection was disconnected.
+        stanzasToResend.addAll(unacknowledgedStanzas);
+        unacknowledgedStanzas.clear();
+
+        trackingOutgoingStanzas = true;
+        smEnabledOnCurrentStream = true;
+        disconnectedButResumable = false;
+        disconnectTimestampMillis = -1;
+
+        return ackedStanzas;
     }
 
     private void onFailed(Failed failed) {
@@ -439,6 +511,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         List<Stanza> ackedStanzas = null;
         boolean outgoingQueueNoLongerOnHold;
         synchronized (smLock) {
+            if (inlineRequestPending) {
+                deferredNonzas.add(ackAnswer);
+                return;
+            }
+
             if (!smEnabledOnCurrentStream) {
                 LOGGER.warning("Ignoring " + ackAnswer.toXML() + " received by " + connectionInternal.connection
                                 + " while stream management is not enabled");
@@ -469,6 +546,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
 
     private void onAckRequest() {
         synchronized (smLock) {
+            if (inlineRequestPending) {
+                deferredNonzas.add(AckRequest.INSTANCE);
+                return;
+            }
+
             if (!smEnabledOnCurrentStream) {
                 LOGGER.warning("Ignoring stream management acknowledgement request received by "
                                 + connectionInternal.connection + " while stream management is not enabled");
@@ -812,6 +894,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 pendingRequest = PendingRequest.none;
                 streamWasResumed = false;
                 cancelAwaitingAcknowledgementsTimeout();
+                abortInlineRequest();
 
                 if (cause instanceof StreamErrorException || cause instanceof StreamManagementException) {
                     // The stream, and hence the stream management session, was terminated by the server, or the
@@ -1048,12 +1131,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
      */
     void prepareNewStream(boolean enable) {
         synchronized (smLock) {
-            // What is left of a previous stream management session are the stanzas which have not been acknowledged
-            // by the server, and those we wanted to send again.
-            previouslyUnacknowledgedStanzas.addAll(unacknowledgedStanzas);
-            previouslyUnacknowledgedStanzas.addAll(stanzasToResend);
-            unacknowledgedStanzas.clear();
-            stanzasToResend.clear();
+            moveStanzasOfPreviousSession();
             forgetSmSession();
 
             if (enable) {
@@ -1062,6 +1140,19 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 pendingRequest = PendingRequest.enable;
             }
         }
+    }
+
+    /**
+     * Move what is left of a previous stream management session, that is, the stanzas which have not been
+     * acknowledged by the server and those we wanted to send again, to the stanzas of the previous session.
+     */
+    private void moveStanzasOfPreviousSession() {
+        assert Thread.holdsLock(smLock);
+
+        previouslyUnacknowledgedStanzas.addAll(unacknowledgedStanzas);
+        previouslyUnacknowledgedStanzas.addAll(stanzasToResend);
+        unacknowledgedStanzas.clear();
+        stanzasToResend.clear();
     }
 
     /**
@@ -1217,6 +1308,321 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     // We did not receive a response to our request to resume the stream.
                     pendingRequest = PendingRequest.none;
                 }
+            }
+        }
+    }
+
+    // Stream management inline with SASL2 (XEP-0388) and Bind 2 (XEP-0386), see XEP-0198 § 9.
+
+    public static final class InlineStreamManagementStateDescriptor extends StateDescriptor {
+        private InlineStreamManagementStateDescriptor() {
+            super(StreamManagementModule.InlineStreamManagementState.class, 198);
+
+            // Like FAST, this state only requires SASL2. It is entered after the Bind 2 and the FAST state, if those
+            // are entered. Note that those states declare their precedence over this state, as otherwise they would be
+            // skipped if this state was entered first.
+            addPredeccessor(Sasl2InitStateDescriptor.class);
+            addPredeccessor(Bind2StateDescriptor.class);
+            addPredeccessor(FastStateDescriptor.class);
+            addSuccessor(Sasl2AuthStateDescriptor.class);
+            declarePrecedenceOver(Sasl2AuthStateDescriptor.class);
+        }
+
+        @Override
+        protected StreamManagementModule.InlineStreamManagementState constructState(ModularXmppClientToServerConnectionInternal connectionInternal) {
+            StreamManagementModule smModule = connectionInternal.connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+            return smModule.constructInlineStreamManagementState(this, connectionInternal);
+        }
+    }
+
+    private InlineStreamManagementState constructInlineStreamManagementState(
+                    InlineStreamManagementStateDescriptor inlineStreamManagementStateDescriptor,
+                    ModularXmppClientToServerConnectionInternal connectionInternal) {
+        return new InlineStreamManagementState(inlineStreamManagementStateDescriptor, connectionInternal);
+    }
+
+    /**
+     * The state which arranges that the stream is resumed, and that stream management is enabled, inline with the
+     * SASL2 authentication. It does not send anything itself, but takes part in the SASL2 authentication via a
+     * {@link Sasl2AuthenticationHook}.
+     */
+    private final class InlineStreamManagementState extends State {
+        private InlineStreamManagementState(InlineStreamManagementStateDescriptor stateDescriptor,
+                        ModularXmppClientToServerConnectionInternal connectionInternal) {
+            super(stateDescriptor, connectionInternal);
+        }
+
+        @Override
+        public StateTransitionResult.TransitionImpossible isTransitionToPossible(WalkStateGraphContext walkStateGraphContext) {
+            if (!useSm) {
+                return new StateTransitionResult.TransitionImpossibleReason("Stream management not enabled");
+            }
+
+            Sasl2Feature sasl2Feature = connectionInternal.connection.getFeature(Sasl2Feature.QNAME);
+            if (sasl2Feature == null) {
+                return new StateTransitionResult.TransitionImpossibleReason("SASL 2 Feature not announced");
+            }
+
+            if (!isInlineResumptionAnnounced(sasl2Feature) && !isInlineEnableAnnounced(sasl2Feature)) {
+                return new StateTransitionResult.TransitionImpossibleReason("Inline stream management not announced");
+            }
+
+            return null;
+        }
+
+        @Override
+        public StateTransitionResult.AttemptResult transitionInto(WalkStateGraphContext walkStateGraphContext) {
+            Sasl2AuthenticationContext sasl2AuthContext = walkStateGraphContext.get(Sasl2AuthenticationContext.class);
+            if (sasl2AuthContext == null) {
+                return new StateTransitionResult.Failure("SASL 2 authentication context not found in walk state graph context");
+            }
+
+            sasl2AuthContext.addHook(newInlineStreamManagementHook(walkStateGraphContext));
+
+            return new StateTransitionResult.Success("Stream management configured for SASL2 authentication");
+        }
+
+        @Override
+        public void resetState() {
+            // Note that this method is also invoked when the connection gets disconnected. It only has an effect if
+            // the authentication failed.
+            synchronized (smLock) {
+                abortInlineRequest();
+            }
+        }
+    }
+
+    private static boolean isInlineResumptionAnnounced(Sasl2Feature sasl2Feature) {
+        // Note that we look for the feature by its qualified name, as it is not necessarily parsed into a
+        // StreamManagementFeature if it appears as inline feature of SASL2.
+        return sasl2Feature.hasInlineFeature(StreamManagementFeature.QNAME);
+    }
+
+    private static boolean isInlineEnableAnnounced(Sasl2Feature sasl2Feature) {
+        XmlElement bindFeature = sasl2Feature.getInlineFeature(Bind2Elements.Bind.QNAME);
+        if (!(bindFeature instanceof Bind2Elements.Bind)) {
+            return false;
+        }
+        return ((Bind2Elements.Bind) bindFeature).getInlineFeatures().contains(StreamManagement.NAMESPACE);
+    }
+
+    /**
+     * Abort a pending inline request, because the authentication it was part of did not succeed.
+     */
+    private void abortInlineRequest() {
+        assert Thread.holdsLock(smLock);
+
+        if (!inlineRequestPending) {
+            return;
+        }
+
+        inlineRequestPending = false;
+        deferredNonzas.clear();
+        // The stanzas which were received in the meantime are not to be trusted.
+        clientHandledStanzasCount = clientHandledStanzasCountBeforeInlineRequest;
+    }
+
+    private void onSasl2SuccessReceived() {
+        synchronized (smLock) {
+            if (!inlineRequestPending) {
+                return;
+            }
+            // Remember the position of the success element in the stream. If stream management got enabled inline,
+            // then this is the point from which on the server counts the stanzas it sends.
+            clientHandledStanzasCountAtSasl2Success = clientHandledStanzasCount;
+        }
+    }
+
+    /**
+     * Create a new hook which takes part in a SASL2 authentication to resume the stream, and to enable stream
+     * management, inline.
+     *
+     * @param walkStateGraphContext the context of the walk through the state graph which performs the authentication.
+     * @return a new SASL2 authentication hook.
+     */
+    Sasl2AuthenticationHook newInlineStreamManagementHook(WalkStateGraphContext walkStateGraphContext) {
+        return new InlineStreamManagementHook(walkStateGraphContext);
+    }
+
+    private final class InlineStreamManagementHook implements Sasl2AuthenticationHook {
+
+        private final WalkStateGraphContext walkStateGraphContext;
+
+        private InlineStreamManagementHook(WalkStateGraphContext walkStateGraphContext) {
+            this.walkStateGraphContext = walkStateGraphContext;
+        }
+
+        @Override
+        public void addAuthenticateExtensions(Sasl2Feature sasl2Feature, LoginContext loginContext,
+                        List<XmlElement> extensions) {
+            synchronized (smLock) {
+                boolean inlineRequest = false;
+
+                if (useSmResumption && smSessionId != null && isResumptionTimeNotExceeded()
+                                && isInlineResumptionAnnounced(sasl2Feature)) {
+                    extensions.add(new Resume(clientHandledStanzasCount, smSessionId));
+                    inlineRequest = true;
+                }
+
+                // Stream management is enabled as part of the resource binding. Hence look for the bind request of
+                // Bind 2, which may also be absent, and add our request to it. Note that the server ignores the bind
+                // request if it is able to resume the stream.
+                if (isInlineEnableAnnounced(sasl2Feature)) {
+                    for (ListIterator<XmlElement> it = extensions.listIterator(); it.hasNext();) {
+                        XmlElement extension = it.next();
+                        if (!(extension instanceof Bind2Elements.Bind)) {
+                            continue;
+                        }
+                        Bind2Elements.Bind bind = (Bind2Elements.Bind) extension;
+
+                        List<XmlElement> bindExtensions = new ArrayList<>(bind.getExtensionElements());
+                        bindExtensions.add(new Enable(useSmResumption, smClientMaxResumptionTime));
+                        it.set(new Bind2Elements.Bind(bind.getTag(), bindExtensions));
+                        inlineRequest = true;
+                        break;
+                    }
+                }
+
+                if (inlineRequest) {
+                    inlineRequestPending = true;
+                    clientHandledStanzasCountBeforeInlineRequest = clientHandledStanzasCount;
+                    clientHandledStanzasCountAtSasl2Success = -1;
+                    deferredNonzas.clear();
+                }
+            }
+        }
+
+        @Override
+        public void onSasl2Success(Sasl2AuthenticationResult result,
+                        Collection<? extends XmlElement> authenticateExtensions) throws SmackException {
+            boolean resumeRequested = false;
+            boolean enableRequested = false;
+            for (XmlElement extension : authenticateExtensions) {
+                if (extension instanceof Resume) {
+                    resumeRequested = true;
+                } else if (extension instanceof Bind2Elements.Bind) {
+                    for (XmlElement bindExtension : ((Bind2Elements.Bind) extension).getExtensionElements()) {
+                        if (bindExtension instanceof Enable) {
+                            enableRequested = true;
+                        }
+                    }
+                }
+            }
+
+            final Sasl2Nonza.Success success = result.getSuccessNonza();
+            // The results of the inline requests. Note that those are only typed if their providers are registered,
+            // which is the case as the module descriptor registers them.
+            final XmlElement resumed = success.getExtension(Resumed.QNAME);
+            final XmlElement resumeFailed = success.getExtension(Failed.QNAME);
+            XmlElement enabled = null;
+            final XmlElement bound = success.getExtension(Bind2Elements.Bound.QNAME);
+            if (bound instanceof Bind2Elements.Bound) {
+                enabled = ((Bind2Elements.Bound) bound).getExtension(Enabled.QNAME);
+            }
+
+            boolean streamResumed = false;
+            boolean streamManagementEnabled = false;
+            boolean outgoingElements = false;
+            EntityFullJid sessionJid = null;
+            List<Stanza> ackedStanzas = new ArrayList<>();
+            SmackException exception = null;
+            synchronized (smLock) {
+                if (!inlineRequestPending) {
+                    return;
+                }
+                inlineRequestPending = false;
+
+                try {
+                    if (resumeRequested) {
+                        if (resumed instanceof Resumed) {
+                            ackedStanzas.addAll(applyResumed((Resumed) resumed));
+                            streamResumed = true;
+                            sessionJid = smSessionJid;
+                        } else {
+                            if (resumeFailed instanceof Failed) {
+                                Long handledCount = ((Failed) resumeFailed).getHandledCount();
+                                if (handledCount != null) {
+                                    // Even though the stream could not be resumed, the server told us how many of
+                                    // our stanzas it handled. Those stanzas do not need to be sent again.
+                                    try {
+                                        ackedStanzas.addAll(processHandledCount(handledCount));
+                                    } catch (StreamManagementCounterError e) {
+                                        LOGGER.log(Level.WARNING, "Ignoring the invalid number of handled stanzas reported by "
+                                                        + resumeFailed.toXML(), e);
+                                    }
+                                }
+                            }
+                            // The stream management session is gone. What is left of it are the unacknowledged
+                            // stanzas, which are taken care of once a new stream was established.
+                            forgetSmSession();
+                        }
+                    }
+
+                    if (!streamResumed && enableRequested && enabled instanceof Enabled) {
+                        // A new stream was established and stream management got enabled for it.
+                        moveStanzasOfPreviousSession();
+                        forgetSmSession();
+                        serverHandledStanzasCount = 0;
+
+                        // The server counts the stanzas it sends after it sent 'enabled', which is part of the
+                        // success element.
+                        long handledStanzasCount = 0;
+                        if (clientHandledStanzasCountAtSasl2Success >= 0) {
+                            handledStanzasCount = (clientHandledStanzasCount - clientHandledStanzasCountAtSasl2Success)
+                                            & MASK_32_BIT;
+                        }
+                        applyEnabled((Enabled) enabled, handledStanzasCount);
+                        // Likewise, the server counts the stanzas it receives from now on.
+                        trackingOutgoingStanzas = true;
+                        smSessionJid = result.getBoundFullJid();
+                        streamManagementEnabled = true;
+                    }
+
+                    // Process the stream management nonzas which were received in the meantime.
+                    for (Nonza deferredNonza : deferredNonzas) {
+                        if (!smEnabledOnCurrentStream) {
+                            break;
+                        }
+                        if (deferredNonza instanceof AckAnswer) {
+                            ackedStanzas.addAll(processHandledCount(((AckAnswer) deferredNonza).getHandledCount()));
+                        } else if (deferredNonza instanceof AckRequest) {
+                            ackAnswerPending = true;
+                        }
+                    }
+                    outgoingElements = ackAnswerPending || ackRequestPending || !stanzasToResend.isEmpty();
+                } catch (SmackException e) {
+                    exception = e;
+                    // The stream management state is no longer in sync with the one of the server. Note that we
+                    // must not report this as connection error, as this would shut down the connection, which is
+                    // not possible here, while the state graph is walked.
+                    dropSmState();
+                    smEnabledOnCurrentStream = false;
+                    trackingOutgoingStanzas = false;
+                } finally {
+                    deferredNonzas.clear();
+                }
+            }
+
+            if (exception != null) {
+                throw exception;
+            }
+
+            if (streamResumed) {
+                // The resource of the resumed stream is still bound.
+                connectionInternal.setBoundUser(sessionJid);
+                walkStateGraphContext.markStreamResumed();
+                streamWasResumed = true;
+            } else if (streamManagementEnabled) {
+                if (requestAckPredicates.isEmpty()) {
+                    requestAckPredicates.add(Predicate.forMessagesOrAfter5Stanzas());
+                }
+                handleStanzasOfPreviousSession();
+            }
+
+            invokeStanzaAcknowledgedListeners(ackedStanzas);
+
+            if (outgoingElements) {
+                connectionInternal.notifyAboutNewOutgoingElements();
             }
         }
     }

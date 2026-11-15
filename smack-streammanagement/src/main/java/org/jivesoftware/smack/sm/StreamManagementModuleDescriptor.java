@@ -25,8 +25,14 @@ import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionIn
 import org.jivesoftware.smack.fsm.StateDescriptor;
 import org.jivesoftware.smack.provider.ProviderManager;
 import org.jivesoftware.smack.sm.StreamManagementModule.EnableStreamManagementStateDescriptor;
+import org.jivesoftware.smack.sm.StreamManagementModule.InlineStreamManagementStateDescriptor;
 import org.jivesoftware.smack.sm.StreamManagementModule.ResumeStreamStateDescriptor;
+import org.jivesoftware.smack.sm.packet.StreamManagement;
+import org.jivesoftware.smack.sm.packet.StreamManagement.Enabled;
+import org.jivesoftware.smack.sm.packet.StreamManagement.Failed;
+import org.jivesoftware.smack.sm.packet.StreamManagement.Resumed;
 import org.jivesoftware.smack.sm.packet.StreamManagement.StreamManagementFeature;
+import org.jivesoftware.smack.sm.provider.StreamManagementInlineResultProvider;
 import org.jivesoftware.smack.sm.provider.StreamManagementNonzaProvider;
 import org.jivesoftware.smack.sm.provider.StreamManagementStreamFeatureProvider;
 
@@ -56,6 +62,14 @@ public final class StreamManagementModuleDescriptor extends ModularXmppClientToS
         ProviderManager.addNonzaProvider(StreamManagementNonzaProvider.ResumedProvider.INSTANCE);
         ProviderManager.addNonzaProvider(StreamManagementNonzaProvider.AckAnswerProvider.INSTANCE);
         ProviderManager.addNonzaProvider(StreamManagementNonzaProvider.AckRequestProvider.INSTANCE);
+
+        // The results of requests which were issued inline with SASL2 and Bind 2 are received as child elements.
+        ProviderManager.addExtensionProvider(Enabled.ELEMENT, StreamManagement.NAMESPACE,
+                        StreamManagementInlineResultProvider.EnabledProvider.INSTANCE);
+        ProviderManager.addExtensionProvider(Failed.ELEMENT, StreamManagement.NAMESPACE,
+                        StreamManagementInlineResultProvider.FailedProvider.INSTANCE);
+        ProviderManager.addExtensionProvider(Resumed.ELEMENT, StreamManagement.NAMESPACE,
+                        StreamManagementInlineResultProvider.ResumedProvider.INSTANCE);
     }
 
     private final boolean enabled;
@@ -102,6 +116,7 @@ public final class StreamManagementModuleDescriptor extends ModularXmppClientToS
         Set<Class<? extends StateDescriptor>> res = new HashSet<>();
         res.add(EnableStreamManagementStateDescriptor.class);
         res.add(ResumeStreamStateDescriptor.class);
+        res.add(InlineStreamManagementStateDescriptor.class);
         return res;
     }
 

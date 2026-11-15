@@ -45,13 +45,17 @@ import org.jivesoftware.smack.NonzaCallback.NonzaListener;
 import org.jivesoftware.smack.ScheduledAction;
 import org.jivesoftware.smack.XMPPException.StreamErrorException;
 import org.jivesoftware.smack.XmppInputOutputFilter;
+import org.jivesoftware.smack.bind2.element.Bind2Elements;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection.AuthenticatedAndResourceBoundStateDescriptor;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection.ConnectedButUnauthenticatedStateDescriptor;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.c2s.XmppClientToServerTransport;
 import org.jivesoftware.smack.c2s.internal.ConnectionShutdownHook;
 import org.jivesoftware.smack.c2s.internal.IncomingStanzaHook;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.c2s.internal.OutgoingElementHook;
+import org.jivesoftware.smack.c2s.internal.WalkStateGraphContext;
 import org.jivesoftware.smack.fsm.ConnectionStateEvent;
 import org.jivesoftware.smack.internal.SmackTlsContext;
 import org.jivesoftware.smack.packet.Message;
@@ -61,10 +65,16 @@ import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.StreamClose;
 import org.jivesoftware.smack.packet.StreamError;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
+import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
+import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication.Sasl2AuthenticationResult;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2AuthenticationHook;
 import org.jivesoftware.smack.sm.StreamManagementException.StreamIdDoesNotMatchException;
 import org.jivesoftware.smack.sm.StreamManagementException.StreamManagementCounterError;
 import org.jivesoftware.smack.sm.StreamManagementException.StreamManagementNotEnabledException;
+import org.jivesoftware.smack.sm.packet.StreamManagement;
 import org.jivesoftware.smack.sm.packet.StreamManagement.AckAnswer;
 import org.jivesoftware.smack.sm.packet.StreamManagement.AckRequest;
 import org.jivesoftware.smack.sm.packet.StreamManagement.Enable;
@@ -72,6 +82,7 @@ import org.jivesoftware.smack.sm.packet.StreamManagement.Enabled;
 import org.jivesoftware.smack.sm.packet.StreamManagement.Failed;
 import org.jivesoftware.smack.sm.packet.StreamManagement.Resume;
 import org.jivesoftware.smack.sm.packet.StreamManagement.Resumed;
+import org.jivesoftware.smack.sm.packet.StreamManagement.StreamManagementFeature;
 import org.jivesoftware.smack.sm.predicates.ForEveryStanza;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.xml.XmlPullParser;
@@ -79,6 +90,7 @@ import org.jivesoftware.smack.xml.XmlPullParser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jxmpp.jid.EntityFullJid;
+import org.jxmpp.jid.JidTestUtil;
 
 /**
  * Tests the stream management bookkeeping of {@link StreamManagementModule}, by driving the hooks and nonza listeners
@@ -576,6 +588,266 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         verify(connectionInternal.scheduledAction).cancel();
     }
 
+    private static final EntityFullJid JID = JidTestUtil.FULL_JID_1_RESOURCE_1;
+
+    private static Sasl2Feature sasl2FeatureWithInlineStreamManagement() {
+        Bind2Elements.Bind bindFeature = new Bind2Elements.Bind(Collections.singleton(StreamManagement.NAMESPACE));
+        return new Sasl2Feature(Collections.singletonList("ANONYMOUS"),
+                        Arrays.asList(StreamManagementFeature.INSTANCE, bindFeature));
+    }
+
+    private static WalkStateGraphContext newWalkStateGraphContext() {
+        return WalkStateGraphContext.builder(ConnectedButUnauthenticatedStateDescriptor.class,
+                        AuthenticatedAndResourceBoundStateDescriptor.class).build();
+    }
+
+    /**
+     * Create the extensions of a SASL2 authenticate element as they exist when the hook of the stream management
+     * module is asked to add its extensions, that is, with the bind request of Bind 2.
+     */
+    private static List<XmlElement> newAuthenticateExtensions() {
+        List<XmlElement> extensions = new ArrayList<>();
+        extensions.add(new Bind2Elements.Bind("Smack"));
+        return extensions;
+    }
+
+    private static Sasl2AuthenticationResult sasl2Result(EntityFullJid boundJid, XmlElement... successExtensions) {
+        Sasl2Nonza.Success success = new Sasl2Nonza.Success(null, JID, Arrays.asList(successExtensions));
+        return new Sasl2AuthenticationResult(null, success, JID, boundJid,
+                        boundJid != null ? boundJid.getResourcepart() : null);
+    }
+
+    private static Enable getInlineEnable(List<XmlElement> authenticateExtensions) {
+        for (XmlElement extension : authenticateExtensions) {
+            if (!(extension instanceof Bind2Elements.Bind)) {
+                continue;
+            }
+            Bind2Elements.Bind bind = (Bind2Elements.Bind) extension;
+            assertEquals("Smack", bind.getTag());
+            for (XmlElement bindExtension : bind.getExtensionElements()) {
+                if (bindExtension instanceof Enable) {
+                    return (Enable) bindExtension;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Resume getInlineResume(List<XmlElement> authenticateExtensions) {
+        for (XmlElement extension : authenticateExtensions) {
+            if (extension instanceof Resume) {
+                return (Resume) extension;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Enable stream management inline with SASL2 and Bind 2.
+     *
+     * @param smId the ID of the stream management session.
+     * @return the context of the walk through the state graph.
+     */
+    private WalkStateGraphContext enableStreamManagementInline(String smId) throws Exception {
+        WalkStateGraphContext walkStateGraphContext = newWalkStateGraphContext();
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(walkStateGraphContext);
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+        Bind2Elements.Bound bound = new Bind2Elements.Bound(null, Collections.singletonList(new Enabled(smId, true)));
+        hook.onSasl2Success(sasl2Result(JID, bound), extensions);
+        assertTrue(module.isSmEnabled());
+        return walkStateGraphContext;
+    }
+
+    @Test
+    public void streamManagementIsEnabledInline() throws Exception {
+        WalkStateGraphContext walkStateGraphContext = newWalkStateGraphContext();
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(walkStateGraphContext);
+
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        // Stream management is requested as part of the bind request. There is no stream to resume.
+        Enable enable = getInlineEnable(extensions);
+        assertTrue(enable.isResumeSet());
+        assertNull(getInlineResume(extensions));
+        assertEquals(1, extensions.size());
+
+        // A stanza which was received before the success element is not counted by the server.
+        connectionInternal.incomingStanzaHook.onIncomingStanzaProcessed();
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+        // While this one is, as is the acknowledgement request.
+        connectionInternal.incomingStanzaHook.onIncomingStanzaProcessed();
+        connectionInternal.receive(AckRequest.INSTANCE);
+
+        // Nothing happens until the authentication was completed.
+        assertFalse(module.isSmEnabled());
+        assertFalse(connectionInternal.hasPriorityElement());
+
+        Bind2Elements.Bound bound = new Bind2Elements.Bound(null, Collections.singletonList(new Enabled(SM_ID, true)));
+        hook.onSasl2Success(sasl2Result(JID, bound), extensions);
+
+        assertTrue(module.isSmEnabled());
+        assertTrue(module.isSmResumptionPossible());
+        assertFalse(module.streamWasResumed());
+        assertFalse(walkStateGraphContext.isStreamResumed());
+        assertNull(connectionInternal.boundUser);
+
+        AckAnswer ackAnswer = assertInstanceOf(AckAnswer.class, connectionInternal.pollPriorityElement());
+        assertEquals(1, ackAnswer.getHandledCount());
+
+        // The outgoing stanzas are tracked from now on.
+        List<Stanza> acknowledged = new ArrayList<>();
+        module.addStanzaAcknowledgedListener(acknowledged::add);
+        Message message = message("first");
+        handOver(message);
+        connectionInternal.receive(new AckAnswer(1));
+        assertEquals(Collections.singletonList(message), acknowledged);
+    }
+
+    @Test
+    public void streamIsResumedInline() throws Exception {
+        enableStreamManagementInline(SM_ID);
+        Message handled = message("handled");
+        Message notHandled = message("not-handled");
+        handOver(handled, notHandled);
+        connectionInternal.incomingStanzaHook.onIncomingStanzaProcessed();
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+        assertTrue(module.isDisconnectedButSmResumptionPossible());
+
+        WalkStateGraphContext walkStateGraphContext = newWalkStateGraphContext();
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(walkStateGraphContext);
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        // The resumption of the stream is requested, together with a new stream in case the resumption fails.
+        Resume resume = getInlineResume(extensions);
+        assertEquals(1, resume.getHandledCount());
+        assertEquals(SM_ID, resume.getPrevId());
+        assertTrue(getInlineEnable(extensions) != null);
+
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+        // The server already acknowledges the stanzas which are sent again, before the authentication was completed
+        // by the thread which performs the login. Well, it could not really know, but it shows that the nonzas which
+        // are received in the meantime are processed after the result of the inline request.
+        connectionInternal.receive(AckRequest.INSTANCE);
+        assertFalse(module.isSmEnabled());
+        assertFalse(connectionInternal.hasPriorityElement());
+
+        // The server handled the first stanza.
+        hook.onSasl2Success(sasl2Result(null, new Resumed(1, SM_ID)), extensions);
+
+        assertTrue(module.isSmEnabled());
+        assertTrue(module.streamWasResumed());
+        assertTrue(walkStateGraphContext.isStreamResumed());
+        // The resource of the resumed stream is bound.
+        assertEquals(JID, connectionInternal.boundUser);
+
+        AckAnswer ackAnswer = assertInstanceOf(AckAnswer.class, connectionInternal.pollAndHandOverPriorityElement());
+        assertEquals(1, ackAnswer.getHandledCount());
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(AckRequest.INSTANCE, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
+    @Test
+    public void newStreamIsEstablishedIfInlineResumptionFails() throws Exception {
+        enableStreamManagementInline(SM_ID);
+        Message handled = message("handled");
+        Message notHandled = message("not-handled");
+        handOver(handled, notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        WalkStateGraphContext walkStateGraphContext = newWalkStateGraphContext();
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(walkStateGraphContext);
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+
+        // The server could not resume the stream, but it handled the first stanza. And it bound a resource, for which
+        // it enabled stream management.
+        final String newSmId = "another-sm-id";
+        Bind2Elements.Bound bound = new Bind2Elements.Bound(null,
+                        Collections.singletonList(new Enabled(newSmId, true)));
+        hook.onSasl2Success(sasl2Result(JID, new Failed(null, null, 1L), bound), extensions);
+
+        assertTrue(module.isSmEnabled());
+        assertFalse(module.streamWasResumed());
+        assertFalse(walkStateGraphContext.isStreamResumed());
+
+        // The stanza which was not handled is sent again via the new stream.
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(AckRequest.INSTANCE, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+
+        // The new stream management session is in effect.
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+        assertEquals(newSmId, module.prepareResume().getPrevId());
+    }
+
+    @Test
+    public void unacknowledgedStanzasAreKeptIfInlineRequestsFail() throws Exception {
+        enableStreamManagementInline(SM_ID);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+
+        // The server could neither resume the stream, nor enable stream management for the new stream.
+        Bind2Elements.Bound bound = new Bind2Elements.Bound(null, Collections.singletonList(new Failed()));
+        hook.onSasl2Success(sasl2Result(JID, new Failed(), bound), extensions);
+
+        assertFalse(module.isSmEnabled());
+        assertFalse(module.isSmResumptionPossible());
+        assertFalse(connectionInternal.hasPriorityElement());
+
+        // The stanza is sent again by the state which takes care of new streams.
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+    }
+
+    @Test
+    public void handledCountIsRestoredIfAuthenticationWithInlineRequestFails() throws Exception {
+        enableStreamManagementInline(SM_ID);
+        connectionInternal.incomingStanzaHook.onIncomingStanzaProcessed();
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+
+        // A stanza and an acknowledgement are received, but then the authentication fails and the connection is
+        // disconnected. What was received can not be trusted.
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+        connectionInternal.incomingStanzaHook.onIncomingStanzaProcessed();
+        connectionInternal.receive(new AckAnswer(42));
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        assertNull(connectionInternal.connectionError);
+        assertTrue(module.isDisconnectedButSmResumptionPossible());
+        assertEquals(1, module.prepareResume().getHandledCount());
+    }
+
+    @Test
+    public void nothingIsRequestedInlineIfNotAnnounced() throws Exception {
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        Sasl2Feature sasl2Feature = new Sasl2Feature(Collections.singletonList("ANONYMOUS"),
+                        Collections.singletonList(new Bind2Elements.Bind(Collections.emptySet())));
+
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        XmlElement bind = extensions.get(0);
+        hook.addAuthenticateExtensions(sasl2Feature, null, extensions);
+        assertEquals(Collections.singletonList(bind), extensions);
+
+        hook.onSasl2Success(sasl2Result(JID, new Bind2Elements.Bound(null)), extensions);
+        assertFalse(module.isSmEnabled());
+    }
+
     @Test
     public void settings() {
         assertTrue(module.isStreamManagementEnabled());
@@ -603,6 +875,7 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         private final Map<Class<? extends Nonza>, NonzaListener<? extends Nonza>> nonzaListeners = new HashMap<>();
 
         private Exception connectionError;
+        private EntityFullJid boundUser;
         private int notifyWaitingThreadsCount;
         private int notifyAboutNewOutgoingElementsCount;
         private int scheduledCount;
@@ -796,6 +1069,7 @@ public class StreamManagementModuleTest extends SmackTestSuite {
 
         @Override
         public void setBoundUser(EntityFullJid boundUser) {
+            this.boundUser = boundUser;
         }
 
         @Override

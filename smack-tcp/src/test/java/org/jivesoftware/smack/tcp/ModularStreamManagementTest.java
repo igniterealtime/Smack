@@ -29,6 +29,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.ConnectionListener;
@@ -225,6 +226,97 @@ public class ModularStreamManagementTest extends SmackTestSuite {
                 smModule.addStanzaAcknowledgedListener(acknowledged::complete);
                 server.send("<a xmlns='" + SM_NAMESPACE + "' h='2'/>");
                 assertEquals("second", acknowledged.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS).getStanzaId());
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * Stream management is enabled inline with the resource binding of Bind 2 (XEP-0386), and the stream is resumed
+     * inline with the authentication via SASL2 (XEP-0388), if the server supports this.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamManagementIsEnabledAndStreamIsResumedInline() throws Exception {
+        final String sasl2Feature = "<authentication xmlns='urn:xmpp:sasl:2'>"
+                        + "<mechanism>ANONYMOUS</mechanism>"
+                        + "<inline>"
+                        + SM_FEATURE
+                        + "<bind xmlns='urn:xmpp:bind:0'><inline><feature var='" + SM_NAMESPACE + "'/></inline></bind>"
+                        + "</inline>"
+                        + "</authentication>";
+        final String authenticateRegex = "<authenticate xmlns='urn:xmpp:sasl:2' mechanism='ANONYMOUS'>.*?</authenticate>";
+        final String inlineEnableRegex = "<bind xmlns='urn:xmpp:bind:0'>.*<enable xmlns='" + SM_NAMESPACE + "' resume='true'/></bind>";
+        final String successStart = "<success xmlns='urn:xmpp:sasl:2'>"
+                        + "<authorization-identifier>" + JID + "</authorization-identifier>";
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+            ResumedListener resumedListener = new ResumedListener();
+            connection.addConnectionListener(resumedListener);
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.openStream(sasl2Feature);
+
+                String authenticate = server.expect(authenticateRegex).group();
+                // Stream management is requested as part of the bind request. There is no stream to resume.
+                assertTrue(Pattern.compile(inlineEnableRegex).matcher(authenticate).find(), authenticate);
+                assertFalse(authenticate.contains("<resume"), authenticate);
+
+                server.send(successStart
+                                + "<bound xmlns='urn:xmpp:bind:0'>"
+                                + "<enabled xmlns='" + SM_NAMESPACE + "' id='sm-id-1' resume='true'/>"
+                                + "</bound>"
+                                + "</success>"
+                                // The stream features of the authenticated stream follow the success element.
+                                + "<stream:features>" + SM_FEATURE + "</stream:features>");
+
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertTrue(connection.isAuthenticated());
+                assertEquals(JID, connection.getUser().toString());
+                assertTrue(smModule.isSmEnabled());
+                assertTrue(smModule.isSmResumptionPossible());
+                assertEquals(false, resumedListener.resumed);
+
+                connection.sendStanza(message("first"));
+                server.expect("<message [^>]*id='first'.*?</message>");
+                server.expectString(ACK_REQUEST);
+                // Stream management was not requested again after it was enabled inline.
+                assertEquals(1, server.countReceived(ENABLE));
+            }
+
+            waitFor(() -> smModule.isDisconnectedButSmResumptionPossible(), "the connection loss to be noticed");
+            connection.sendStanza(message("second"));
+
+            login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.openStream(sasl2Feature);
+
+                String authenticate = server.expect(authenticateRegex).group();
+                // The resumption of the stream is requested, together with a new stream if the resumption fails.
+                assertTrue(authenticate.contains("<resume xmlns='" + SM_NAMESPACE + "' h='0' previd='sm-id-1'/>"),
+                                authenticate);
+                assertTrue(Pattern.compile(inlineEnableRegex).matcher(authenticate).find(), authenticate);
+
+                // Note that no stream features follow the success element if the stream was resumed.
+                server.send(successStart
+                                + "<resumed xmlns='" + SM_NAMESPACE + "' h='0' previd='sm-id-1'/>"
+                                + "</success>");
+
+                server.expect("<message [^>]*id='first'.*?</message>");
+                server.expect("<message [^>]*id='second'.*?</message>");
+                server.expectString(ACK_REQUEST);
+
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertTrue(connection.isAuthenticated());
+                assertTrue(smModule.isSmEnabled());
+                assertTrue(smModule.streamWasResumed());
+                assertEquals(true, resumedListener.resumed);
+                assertEquals(JID, connection.getUser().toString());
             } finally {
                 connection.instantShutdown();
             }

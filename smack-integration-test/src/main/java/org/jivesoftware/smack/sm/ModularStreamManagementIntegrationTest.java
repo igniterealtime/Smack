@@ -28,6 +28,7 @@ import org.jivesoftware.smack.StanzaCollector;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException.XMPPErrorException;
 import org.jivesoftware.smack.bind2.Bind2ModuleDescriptor;
+import org.jivesoftware.smack.bind2.element.Bind2Elements;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.fast.FastModuleDescriptor;
@@ -35,7 +36,9 @@ import org.jivesoftware.smack.filter.AndFilter;
 import org.jivesoftware.smack.filter.FromMatchesFilter;
 import org.jivesoftware.smack.filter.MessageWithBodiesFilter;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2ModuleDescriptor;
+import org.jivesoftware.smack.sm.packet.StreamManagement.StreamManagementFeature;
 
 import org.igniterealtime.smack.inttest.AbstractSmackSpecificLowLevelIntegrationTest;
 import org.igniterealtime.smack.inttest.SmackIntegrationTestEnvironment;
@@ -107,8 +110,10 @@ public class ModularStreamManagementIntegrationTest extends AbstractSmackSpecifi
 
     /**
      * Test that the messages which were sent while the connection was disconnected are delivered after the connection
-     * was established again. This test uses a connection with the default modules. This means that, depending on the
-     * features of the service, the stream is resumed or a new stream is established.
+     * was established again. This test uses a connection with the default modules, which means that the connection
+     * uses SASL2 (XEP-0388) and Bind 2 (XEP-0386) if the service supports it. In this case, the stream can only be
+     * resumed inline with SASL2. If the service does not support this, then a new stream is established, via which the
+     * messages are sent again.
      *
      * @param conTwo the connection which receives the messages.
      * @throws Exception if an exception occurs.
@@ -118,11 +123,22 @@ public class ModularStreamManagementIntegrationTest extends AbstractSmackSpecifi
         ModularXmppClientToServerConnection conOne = getSpecificUnconnectedConnection();
         StreamManagementModule smModule = conOne.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
 
-        conOne.connect().login();
+        conOne.connect();
+        // Note that the features which are announced prior the authentication have to be inspected before login.
+        Sasl2Feature sasl2Feature = conOne.getFeature(Sasl2Feature.class);
+        final boolean usesSasl2 = sasl2Feature != null;
+        final boolean usesBind2 = usesSasl2 && sasl2Feature.hasInlineFeature(Bind2Elements.Bind.class);
+        final boolean inlineResumption = usesSasl2
+                        && sasl2Feature.hasInlineFeature(StreamManagementFeature.QNAME);
+        // If the resource is bound via Bind 2, then the stream can only be resumed inline with SASL2.
+        final boolean expectResumption = inlineResumption || !usesBind2;
+
+        conOne.login();
         try {
             assertTrue(smModule.isSmEnabled(), "Expected stream management to be enabled for " + conOne);
 
-            sendWhileConnectedAndDisconnected(conOne, conTwo, smModule, false);
+            sendWhileConnectedAndDisconnected(conOne, conTwo, smModule,
+                            expectResumption && smModule.isSmResumptionPossible());
         } finally {
             conOne.disconnect();
         }

@@ -141,9 +141,23 @@ final class ScriptedXmppServerStream implements AutoCloseable {
      * @return <code>true</code> if the client sent the string.
      */
     boolean hasReceived(String string) {
+        return countReceived(string) > 0;
+    }
+
+    /**
+     * Count how often the client sent the given string.
+     *
+     * @param string the string to look for.
+     * @return the number of occurrences of the string in what the client sent.
+     */
+    int countReceived(String string) {
+        int count = 0;
         synchronized (received) {
-            return received.indexOf(string) >= 0;
+            for (int index = received.indexOf(string); index >= 0; index = received.indexOf(string, index + 1)) {
+                count++;
+            }
         }
+        return count;
     }
 
     void send(String string) throws IOException {
