@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -49,15 +50,18 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.StanzaCollector;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.Nonza;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
+import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.ArrayBlockingQueueWithShutdown;
 import org.jivesoftware.smack.util.TLSUtils;
@@ -672,6 +676,101 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 assertFalse(connection.isAuthenticated());
 
                 connection.disconnect();
+                assertFalse(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A runtime exception which is thrown within the channel selected callback, but not while an incoming element is
+     * processed, must be reported as connection error too. Otherwise the connection would no longer read or write,
+     * without anyone noticing. An example is an outgoing element which throws when it is serialized.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void runtimeExceptionInChannelSelectedCallbackIsReportedAsConnectionError() throws Exception {
+        final IllegalStateException toXmlException = new IllegalStateException("Thrown by test nonza");
+        final Nonza throwingNonza = new Nonza() {
+            @Override
+            public String getElementName() {
+                return "throwing";
+            }
+
+            @Override
+            public String getNamespace() {
+                return "https://igniterealtime.org/projects/smack/test";
+            }
+
+            @Override
+            public CharSequence toXML(XmlEnvironment xmlEnvironment) {
+                throw toXmlException;
+            }
+        };
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                // The nonza is serialized by the thread which writes to the connection.
+                connection.sendNonza(throwingNonza);
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertSame(toXmlException, exception);
+                assertFalse(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A runtime exception which is thrown while an incoming element is processed, for example by a stanza filter, must
+     * be reported as connection error. And it especially must not terminate the reactor thread.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void runtimeExceptionWhileProcessingElementIsReportedAsConnectionError() throws Exception {
+        final IllegalStateException filterException = new IllegalStateException("Thrown by test stanza filter");
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            // Stanza filters are invoked by the thread which reads from the connection.
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                throw filterException;
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertSame(filterException, exception);
                 assertFalse(connection.isConnected());
             } finally {
                 connection.instantShutdown();

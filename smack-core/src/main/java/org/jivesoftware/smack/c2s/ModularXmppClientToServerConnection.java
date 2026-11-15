@@ -628,6 +628,12 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         } catch (XmlPullParserException | IOException | InterruptedException | StreamErrorException
                         | SmackParsingException e) {
             notifyConnectionError(e);
+        } catch (RuntimeException e) {
+            // This method is invoked by the thread which reads from the transport, which is typically a thread shared
+            // by multiple connections, like a reactor thread. Hence a runtime exception, for example thrown by a
+            // provider, must not propagate. It would terminate the thread and leave this connection in limbo.
+            LOGGER.log(Level.WARNING, "Runtime exception while processing an incoming element of " + this, e);
+            notifyConnectionError(e);
         }
     }
 

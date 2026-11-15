@@ -109,7 +109,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     private final XmppTcpNioTransport tcpNioTransport;
 
     private SelectionKey selectionKey;
-    private SelectionKeyAttachment selectionKeyAttachment;
     private SocketChannel socketChannel;
     private InetSocketAddress remoteAddress;
 
@@ -584,6 +583,16 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             // callback may be about to perform. This has to happen after the read loop, as it may add the write
             // interest as well.
             writeInterestRequestedByCallback = (newInterestedOps & SelectionKey.OP_WRITE) != 0;
+        } catch (RuntimeException e) {
+            // This callback is invoked by a reactor thread, which is shared by multiple connections, hence the
+            // exception must not propagate. The state of the stream is undefined at this point, so there is no way
+            // to carry on: report a connection error, which closes the connection. The error is reported while the
+            // lock of this callback is held, like the other connection errors of this callback, so that the callback
+            // is not finished before its error was handled. Note that we deliberately do not set the interest ops of
+            // the selection key again, as the next callback may throw as well.
+            LOGGER.log(Level.WARNING, "Runtime exception in the channel selected callback of " + this, e);
+            connectionInternal.notifyConnectionError(e);
+            return;
         } finally {
             totalBytesWritten += callbackBytesWritten;
             totalBytesRead += callbackBytesRead;
@@ -591,8 +600,11 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             channelSelectedCallbackLock.unlock();
         }
 
-        // Indicate that there is no reactor thread racing towards handling this selection key.
-        final SelectionKeyAttachment selectionKeyAttachment = this.selectionKeyAttachment;
+        // Indicate that there is no reactor thread racing towards handling this selection key. Note that we use the
+        // selection key this callback was invoked with, and not the one of the field, here and below. The connection
+        // may have been closed during this callback, in which case the field is null, or may even already belong to a
+        // new connection.
+        final SelectionKeyAttachment selectionKeyAttachment = (SelectionKeyAttachment) selectedSelectionKey.attachment();
         if (selectionKeyAttachment != null) {
             selectionKeyAttachment.resetReactorThreadRacing();
         }
@@ -605,7 +617,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             newInterestedOps |= SelectionKey.OP_WRITE;
         }
 
-        connectionInternal.setInterestOps(selectionKey, newInterestedOps);
+        connectionInternal.setInterestOps(selectedSelectionKey, newInterestedOps);
 
         if ((newInterestedOps & SelectionKey.OP_WRITE) != 0) {
             return;
@@ -819,7 +831,13 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     }
 
     private void afterOutgoingElementsQueueModified() {
-        final SelectionKeyAttachment selectionKeyAttachment = this.selectionKeyAttachment;
+        final SelectionKey selectionKey = this.selectionKey;
+        if (selectionKey == null) {
+            // The connection was closed in the meantime.
+            return;
+        }
+
+        final SelectionKeyAttachment selectionKeyAttachment = (SelectionKeyAttachment) selectionKey.attachment();
         if (selectionKeyAttachment != null && selectionKeyAttachment.isReactorThreadRacing()) {
             // A reactor thread is already racing to the channel selected callback and will take care of this.
             reactorThreadAlreadyRacing.increment();
@@ -888,7 +906,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
             selectionKey = connectionInternal.registerWithSelector(socketChannel, SelectionKey.OP_READ,
                             XmppTcpTransportModule.this::onChannelSelected);
-            selectionKeyAttachment = (SelectionKeyAttachment) selectionKey.attachment();
 
             connectionInternal.setTransport(tcpNioTransport);
 
@@ -1464,7 +1481,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         this.selectionKey = null;
         this.socketChannel = null;
 
-        selectionKeyAttachment = null;
         remoteAddress = null;
     }
 
