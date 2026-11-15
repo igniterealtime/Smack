@@ -19,6 +19,7 @@ package org.jivesoftware.smack.tcp;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -35,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.ConnectionListener;
+import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
@@ -267,6 +269,69 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 assertTrue(connectionClosed.get(30, TimeUnit.SECONDS));
                 assertFalse(connection.isConnected());
                 assertFalse(connectionClosedOnError.isDone());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A failed attempt to connect must leave the connection disconnected, so that it is possible to connect again.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectionIsDisconnectedAfterFailedConnect() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            connection.setReplyTimeout(500);
+
+            // A server which accepts the TCP connection, but never opens the stream.
+            FutureTask<Socket> silentServer = new FutureTask<>(() -> serverSocket.accept());
+            new Thread(silentServer, "XmppTcpTransportModuleTest Silent Server").start();
+            assertThrows(SmackException.class, () -> connection.connect());
+            silentServer.get().close();
+
+            assertFalse(connection.isConnected());
+
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            connection.setReplyTimeout(30_000);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                assertTrue(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A failed login must not change the fact that the connection is still connected.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectionIsStillConnectedAfterFailedLogin() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                startDraining(socket);
+
+                // The server never responds to the authentication request.
+                connection.setReplyTimeout(500);
+                assertThrows(Exception.class, () -> connection.login());
+
+                assertTrue(connection.isConnected());
+                assertFalse(connection.isAuthenticated());
+
+                connection.disconnect();
+                assertFalse(connection.isConnected());
             } finally {
                 connection.instantShutdown();
                 socket.close();
