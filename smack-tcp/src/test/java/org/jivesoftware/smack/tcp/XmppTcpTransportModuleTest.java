@@ -19,6 +19,7 @@ package org.jivesoftware.smack.tcp;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -331,6 +332,48 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 assertFalse(connection.isAuthenticated());
 
                 connection.disconnect();
+                assertFalse(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A runtime exception which is thrown while an incoming element is processed, for example by a stanza filter, must
+     * be reported as connection error. And it especially must not terminate the reactor thread.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void runtimeExceptionWhileProcessingElementIsReportedAsConnectionError() throws Exception {
+        final IllegalStateException filterException = new IllegalStateException("Thrown by test stanza filter");
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            // Stanza filters are invoked by the thread which reads from the connection.
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                throw filterException;
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertSame(filterException, exception);
                 assertFalse(connection.isConnected());
             } finally {
                 connection.instantShutdown();
