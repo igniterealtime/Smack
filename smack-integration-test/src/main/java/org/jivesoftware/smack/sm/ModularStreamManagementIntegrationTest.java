@@ -136,9 +136,13 @@ public class ModularStreamManagementIntegrationTest extends AbstractSmackSpecifi
         conOne.login();
         try {
             assertTrue(smModule.isSmEnabled(), "Expected stream management to be enabled for " + conOne);
+            // Stanzas can only be sent while the connection is disconnected if the stream is resumable. Note that this
+            // is also required if we do not expect the stream to be resumed.
+            if (!smModule.isSmResumptionPossible()) {
+                throw new TestNotPossibleException("Service does not allow to resume the stream");
+            }
 
-            sendWhileConnectedAndDisconnected(conOne, conTwo, smModule,
-                            expectResumption && smModule.isSmResumptionPossible());
+            sendWhileConnectedAndDisconnected(conOne, conTwo, smModule, expectResumption);
         } finally {
             conOne.disconnect();
         }
