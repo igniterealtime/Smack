@@ -391,6 +391,61 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertNull(connectionInternal.connectionError);
     }
 
+    /**
+     * A stanza which is sent after the resumption of the stream was requested, but before the result of the request
+     * was processed, is counted by the server once it resumed the stream. Hence it has to be tracked, as otherwise the
+     * number of handled stanzas reported by the server no longer matches the unacknowledged stanzas.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzaSentWhileResumptionIsPendingIsTracked() throws Exception {
+        List<Stanza> acknowledged = new ArrayList<>();
+        module.addStanzaAcknowledgedListener(acknowledged::add);
+
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        Resume resume = module.prepareResume();
+        connectionInternal.handOver(resume);
+        // Another thread sends a stanza before the result of the request to resume the stream was received.
+        Message sentWhileResumptionPending = message("sent-while-resumption-pending");
+        handOver(sentWhileResumptionPending);
+
+        connectionInternal.receive(new Resumed(0, SM_ID));
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(AckRequest.INSTANCE, connectionInternal.pollAndHandOverPriorityElement());
+
+        // The server received the stanza which was sent while the resumption was pending first.
+        connectionInternal.receive(new AckAnswer(1));
+        assertEquals(Collections.singletonList(sentWhileResumptionPending), acknowledged);
+        connectionInternal.receive(new AckAnswer(2));
+        assertEquals(Arrays.asList(sentWhileResumptionPending, notHandled), acknowledged);
+        assertNull(connectionInternal.connectionError);
+    }
+
+    @Test
+    public void stanzaSentWhileResumptionIsPendingIsSentAgainIfResumptionFails() throws Exception {
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        connectionInternal.handOver(module.prepareResume());
+        Message sentWhileResumptionPending = message("sent-while-resumption-pending");
+        handOver(sentWhileResumptionPending);
+        connectionInternal.receive(new Failed());
+
+        // No resource was bound when the stanza was sent, so it is sent again via the new stream.
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(sentWhileResumptionPending, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
     @Test
     public void resumedWithWrongIdIsConnectionError() throws Exception {
         enableStreamManagement(true);
@@ -752,6 +807,37 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         handOver(message);
         connectionInternal.receive(new AckAnswer(1));
         assertEquals(Collections.singletonList(message), acknowledged);
+    }
+
+    /**
+     * Like {@link #stanzaSentWhileResumptionIsPendingIsTracked()}, but for stream management which is enabled inline.
+     * In this case, the stanzas are counted by the server after it sent the success element, while the result of the
+     * request is applied later.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzaSentWhileInlineRequestIsPendingIsTracked() throws Exception {
+        List<Stanza> acknowledged = new ArrayList<>();
+        module.addStanzaAcknowledgedListener(acknowledged::add);
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        connectionInternal.handOver(new Sasl2Nonza.Authenticate("ANONYMOUS", null, null, extensions));
+
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+        Message sentWhileRequestPending = message("sent-while-request-pending");
+        handOver(sentWhileRequestPending);
+
+        Bind2Elements.Bound bound = new Bind2Elements.Bound(null, Collections.singletonList(new Enabled(SM_ID, true)));
+        hook.onSasl2Success(sasl2Result(JID, bound), extensions);
+
+        Message sentAfterwards = message("sent-afterwards");
+        handOver(sentAfterwards);
+        connectionInternal.receive(new AckAnswer(2));
+        assertEquals(Arrays.asList(sentWhileRequestPending, sentAfterwards), acknowledged);
+        assertNull(connectionInternal.connectionError);
     }
 
     @Test

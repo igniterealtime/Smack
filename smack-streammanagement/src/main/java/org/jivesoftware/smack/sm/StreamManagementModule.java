@@ -241,6 +241,21 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
      */
     private boolean handingOverStanzaToResend;
 
+    /**
+     * Set from the time a request to resume the stream, or a request to enable stream management inline with SASL2,
+     * is handed to the transport until its result was applied. Classic requests to enable stream management are not
+     * affected by this, as the outgoing stanzas are recorded right after such a request.
+     */
+    private boolean resultOfRequestOnWirePending;
+
+    /**
+     * The stanzas which were handed to the transport while {@link #resultOfRequestOnWirePending} was set. Usually
+     * there are none, as no stanzas are supposed to be sent while the connection is logging in. But if there are, then
+     * the server counts them once it resumed the stream or enabled stream management, and so have we. Otherwise, the
+     * number of handled stanzas the server reports would no longer match the unacknowledged stanzas.
+     */
+    private final Deque<Stanza> stanzasSentWhileRequestPending = new ArrayDeque<>();
+
     private boolean orderlyShutdownStarted;
 
     private boolean closingStreamElementHandedOver;
@@ -477,6 +492,12 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         stanzasToResend.addAll(unacknowledgedStanzas);
         unacknowledgedStanzas.clear();
 
+        // The stanzas which were sent since we requested the resumption were received by the server after it resumed
+        // the stream. Hence the server counts them, and it does so prior the stanzas which are sent again.
+        unacknowledgedStanzas.addAll(stanzasSentWhileRequestPending);
+        stanzasSentWhileRequestPending.clear();
+        resultOfRequestOnWirePending = false;
+
         trackingOutgoingStanzas = true;
         smEnabledOnCurrentStream = true;
         disconnectedButResumable = false;
@@ -495,6 +516,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
 
             if (pendingRequest == PendingRequest.resume) {
                 ackedStanzas = processHandledCountOfFailedResumption(failed);
+                // The stanzas which were sent since we requested the resumption were sent via a stream which has no
+                // resource bound. Treat them like the other stanzas the server did not handle.
+                unacknowledgedStanzas.addAll(stanzasSentWhileRequestPending);
+                stanzasSentWhileRequestPending.clear();
+                resultOfRequestOnWirePending = false;
             }
 
             pendingRequest = PendingRequest.none;
@@ -735,6 +761,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     handingOverStanzaToResend = false;
 
                     if (!trackingOutgoingStanzas) {
+                        if (resultOfRequestOnWirePending) {
+                            stanzasSentWhileRequestPending.add(stanza);
+                        }
                         return;
                     }
 
@@ -761,6 +790,14 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     // The server counts the stanzas it receives after it received 'enable'. Hence our outgoing
                     // stanzas have to be recorded from now on.
                     trackingOutgoingStanzas = true;
+                } else if (element instanceof Resume) {
+                    // If the server resumes the stream, then it counts the stanzas it receives after 'resume'.
+                    resultOfRequestOnWirePending = true;
+                } else if (element instanceof Sasl2Nonza.Authenticate) {
+                    // The same is true if the stream is resumed, or if stream management is enabled, inline.
+                    if (inlineRequestPending) {
+                        resultOfRequestOnWirePending = true;
+                    }
                 } else if (element instanceof AbstractStreamClose) {
                     closingStreamElementHandedOver = true;
                 }
@@ -920,6 +957,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 closingStreamElementHandedOver = false;
                 pendingRequest = PendingRequest.none;
                 streamWasResumed = false;
+                resultOfRequestOnWirePending = false;
                 cancelAwaitingAcknowledgementsTimeout();
                 abortInlineRequest();
 
@@ -943,6 +981,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                         previouslyUnacknowledgedStanzas.addAll(stanzasToResend);
                         stanzasToResend.clear();
                     }
+                    stanzasSentWhileRequestPending.clear();
                     return;
                 }
 
@@ -956,12 +995,17 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 stanzasToResend.clear();
 
                 if (wasTrackingOutgoingStanzas || disconnectedButResumable) {
+                    // We do not know if the server received the stanzas which were sent while we were waiting for
+                    // the result of a request.
+                    unacknowledgedStanzas.addAll(stanzasSentWhileRequestPending);
+
                     for (TopLevelStreamElement unsentElement : unsentElements) {
                         if (unsentElement instanceof Stanza) {
                             unacknowledgedStanzas.add((Stanza) unsentElement);
                         }
                     }
                 }
+                stanzasSentWhileRequestPending.clear();
 
                 if (!smWasEnabledOnStream) {
                     // Stream management was not enabled on the stream of the connection, for example because the
@@ -987,6 +1031,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         unacknowledgedStanzas.clear();
         stanzasToResend.clear();
         previouslyUnacknowledgedStanzas.clear();
+        stanzasSentWhileRequestPending.clear();
     }
 
     private void forgetSmSession() {
@@ -1592,10 +1637,17 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                                             & MASK_32_BIT;
                         }
                         applyEnabled((Enabled) enabled, handledStanzasCount, result.getBoundFullJid());
-                        // Likewise, the server counts the stanzas it receives from now on.
+                        // Likewise, the server counts the stanzas it receives from now on. This includes the stanzas
+                        // which were sent since we issued the request.
                         trackingOutgoingStanzas = true;
+                        unacknowledgedStanzas.addAll(stanzasSentWhileRequestPending);
                         streamManagementEnabled = true;
                     }
+
+                    // If the stream was neither resumed nor stream management enabled, then the stanzas which were
+                    // sent since we issued the request were sent via the new stream, without stream management.
+                    stanzasSentWhileRequestPending.clear();
+                    resultOfRequestOnWirePending = false;
 
                     // Process the stream management nonzas which were received in the meantime.
                     for (Nonza deferredNonza : deferredNonzas) {
