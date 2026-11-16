@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.SmackException.OutgoingQueueFullException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
@@ -340,6 +341,51 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
             connection.sendStanza(message);
             connection.sendStanzaNonBlocking(message);
             assertEquals(Arrays.asList(message, message), module.offeredWhileDisconnected);
+        }
+    }
+
+    /**
+     * An element which was sent while the connection tried to connect, but which could not be sent because the attempt
+     * failed, is offered to the hooks like an element which is sent while the connection is disconnected.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void unsentElementsAreOfferedToHookIfConnectFails() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            connection.setReplyTimeout(2000);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+            module.acceptElementsWhileDisconnected = true;
+
+            // A server which accepts the TCP connection, but never opens the stream.
+            FutureTask<Socket> silentServer = new FutureTask<>(() -> serverSocket.accept());
+            new Thread(silentServer, "ModularConnectionHooksTest Silent Server").start();
+
+            FutureTask<Exception> connect = new FutureTask<>(() -> {
+                try {
+                    connection.connect();
+                    return null;
+                } catch (Exception e) {
+                    return e;
+                }
+            });
+            new Thread(connect, "ModularConnectionHooksTest Connect").start();
+
+            // Wait until the stream open was handed to the transport, then hold the outgoing queue, so that the
+            // message below is not sent.
+            waitFor(() -> !module.getHandedToTransport().isEmpty(), "the stream open to be sent");
+            module.holdOutgoingQueue = true;
+            Message message = StanzaBuilder.buildMessage("while-connecting").setBody("Hi").build();
+            connection.sendStanza(message);
+
+            assertInstanceOf(SmackException.class, connect.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+            silentServer.get().close();
+
+            assertFalse(connection.isConnected());
+            assertEquals(Collections.singletonList(message), module.offeredWhileDisconnected);
+            // The hook is not notified about a disconnect, as the connection was never connected.
+            assertTrue(module.afterDisconnects.isEmpty());
         }
     }
 

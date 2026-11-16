@@ -1585,9 +1585,23 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
         clearInputOutputFilters();
 
-        // Discard the elements which were put into the queue but have not been sent, for example the stream open.
-        outgoingElementsQueue.shutdown();
-        outgoingElementsQueue.clear();
+        // The elements which were put into the queue but have not been sent, for example the stream open, must not
+        // stay in the queue. But another thread may have sent elements while we tried to connect, which the sender
+        // considers as sent. Hence offer them to the outgoing element hooks, like elements which are sent while the
+        // connection is disconnected.
+        synchronized (outgoingElementsHandoverLock) {
+            outgoingElementsQueue.shutdown();
+
+            List<TopLevelStreamElement> unsentElements = new ArrayList<>(outgoingElementsQueue.size());
+            outgoingElementsQueue.drainTo(unsentElements);
+            for (TopLevelStreamElement unsentElement : unsentElements) {
+                for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+                    if (outgoingElementHook.offerWhileDisconnected(unsentElement)) {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     @Override
