@@ -450,6 +450,32 @@ public class StreamManagementModuleTest extends SmackTestSuite {
     }
 
     @Test
+    public void stanzasToSendAgainDoNotStayPriorityElementsAfterOrderlyShutdown() throws Exception {
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        // The resumption fails and a new stream without stream management is established.
+        module.prepareResume();
+        connectionInternal.receive(new Failed());
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertTrue(connectionInternal.hasPriorityElement());
+
+        // The connection is disconnected orderly, but the stanza could not be sent before.
+        connectionInternal.connectionShutdownHook.beforeStreamClose();
+        connectionInternal.connectionShutdownHook.afterDisconnect(false, null, Collections.emptyList());
+        // There must not be a priority element, as it would be sent ahead of the stream open of the next connection.
+        assertFalse(connectionInternal.hasPriorityElement());
+
+        // The stanza is sent again once the next stream was established.
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+    }
+
+    @Test
     public void stanzaDroppedListenersAreInvokedInsteadOfSendingAgain() throws Exception {
         List<Stanza> dropped = new ArrayList<>();
         module.addStanzaDroppedListener(dropped::add);

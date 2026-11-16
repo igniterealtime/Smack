@@ -929,6 +929,12 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                         // the unacknowledged stanzas. Otherwise, for example, the unavailable presence, which is
                         // typically sent prior closing the stream, would be sent again.
                         dropSmState();
+                    } else {
+                        // Usually everything was sent prior the stream was closed. But if not, then the stanzas we
+                        // still wanted to send again must not stay priority elements, as otherwise they would be
+                        // sent right after the next connection got connected, ahead of its stream open.
+                        previouslyUnacknowledgedStanzas.addAll(stanzasToResend);
+                        stanzasToResend.clear();
                     }
                     return;
                 }
