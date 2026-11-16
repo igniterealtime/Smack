@@ -133,6 +133,10 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
         }
 
         @Override
+        public void onConnectionLostAfterStreamClosed() {
+        }
+
+        @Override
         public void fireFirstLevelElementSendListeners(TopLevelStreamElement element) {
         }
 

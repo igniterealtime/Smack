@@ -109,6 +109,13 @@ public abstract class ModularXmppClientToServerConnectionInternal {
 
     public abstract void onStreamClosed();
 
+    /**
+     * Invoked by the transport if it lost the connection to the server after the server closed its stream. This is not
+     * a connection error, as the server is free to close the connection once it closed its stream. However, the
+     * transport is no longer able to send elements, including our closing stream element.
+     */
+    public abstract void onConnectionLostAfterStreamClosed();
+
     public abstract void fireFirstLevelElementSendListeners(TopLevelStreamElement element);
 
     public abstract void invokeConnectionStateMachineListener(ConnectionStateEvent connectionStateEvent);

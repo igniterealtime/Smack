@@ -285,6 +285,53 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
     }
 
     /**
+     * If the server resets the TCP connection right after it closed the XMPP stream, then the connection is not able to
+     * send its closing stream element. The connection must not wait for the element to be sent, and this is not a
+     * connection error either.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamClosedAndConnectionResetByServerDisconnectsConnection() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            CompletableFuture<Boolean> connectionClosed = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosed.complete(true);
+                }
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            // Use a reply timeout which is larger than the timeout used below, so that this test fails if the
+            // connection only proceeds because it ran into a timeout.
+            connection.setReplyTimeout(120_000);
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                // Closing a socket with a linger timeout of zero resets the TCP connection.
+                socket.setSoLinger(true, 0);
+                socket.close();
+
+                assertTrue(connectionClosed.get(30, TimeUnit.SECONDS));
+                assertFalse(connection.isConnected());
+                assertFalse(connectionClosedOnError.isDone());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
      * A failed attempt to connect must leave the connection disconnected, so that it is possible to connect again.
      *
      * @throws Exception if an exception occurs.

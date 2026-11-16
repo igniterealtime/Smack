@@ -694,8 +694,12 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
         if (incomingStreamClosed) {
             // The server closed its XMPP stream, hence it may also have closed the TCP connection. We are about to
-            // disconnect, so this is not a connection error.
-            LOGGER.log(Level.FINE, "Ignoring I/O exception after the server closed the XMPP stream of " + this, e);
+            // disconnect, so this is not a connection error. But there is no point in using the TCP connection any
+            // longer, and the connection must not wait for elements, like our closing stream element, to be sent.
+            LOGGER.log(Level.FINE, "I/O exception after the server closed the XMPP stream of " + this
+                            + ", closing the TCP connection", e);
+            closeSocketAndCleanup();
+            connectionInternal.onConnectionLostAfterStreamClosed();
             return;
         }
 

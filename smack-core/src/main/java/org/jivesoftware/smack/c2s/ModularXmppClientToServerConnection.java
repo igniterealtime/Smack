@@ -160,6 +160,12 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
      */
     private volatile boolean closingStreamSent;
 
+    /**
+     * Whether the transport lost the connection to the server after the server closed its stream. Our closing stream
+     * element is not going to be sent in this case.
+     */
+    private volatile boolean connectionLostAfterStreamClosed;
+
     private final List<IncomingStanzaHook> incomingStanzaHooks = new CopyOnWriteArrayList<>();
 
     private final List<OutgoingElementHook> outgoingElementHooks = new CopyOnWriteArrayList<>();
@@ -236,6 +242,12 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             @Override
             public void onStreamClosed() {
                 ModularXmppClientToServerConnection.this.onStreamClosed();
+            }
+
+            @Override
+            public void onConnectionLostAfterStreamClosed() {
+                connectionLostAfterStreamClosed = true;
+                notifyWaitingThreads();
             }
 
             @Override
@@ -970,14 +982,20 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         });
     }
 
+    /**
+     * Wait until our closing stream element was sent, or until it is known that it can not be sent any more.
+     *
+     * @return <code>true</code> if our closing stream element was sent.
+     */
     private boolean waitForClosingStreamElementSent() {
         try {
-            waitForConditionOrThrowConnectionException(() -> closingStreamSent, "closing stream element to be sent");
+            waitForConditionOrThrowConnectionException(() -> closingStreamSent || connectionLostAfterStreamClosed,
+                            "closing stream element to be sent");
         } catch (InterruptedException | SmackException.SmackWrappedException | NoResponseException e) {
             LOGGER.log(Level.INFO, "Exception while waiting for the closing stream element to be sent " + this, e);
             return false;
         }
-        return true;
+        return closingStreamSent;
     }
 
     private synchronized void prepareToWaitForFeaturesReceived() {
@@ -1555,6 +1573,8 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
     @Override
     protected void connectInternal() throws SmackException, IOException, XMPPException, InterruptedException {
+        connectionLostAfterStreamClosed = false;
+
         WalkStateGraphContext walkStateGraphContext = buildNewWalkTo(
                         ConnectedButUnauthenticatedStateDescriptor.class).build();
         try {
