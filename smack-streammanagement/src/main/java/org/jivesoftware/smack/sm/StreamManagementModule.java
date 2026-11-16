@@ -486,15 +486,8 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 return;
             }
 
-            Long handledCount = failed.getHandledCount();
-            if (pendingRequest == PendingRequest.resume && handledCount != null) {
-                // Even though the stream could not be resumed, the server told us how many of our stanzas it handled.
-                // Those stanzas do not need to be sent again.
-                try {
-                    ackedStanzas = processHandledCount(handledCount);
-                } catch (StreamManagementCounterError e) {
-                    LOGGER.log(Level.WARNING, "Ignoring the invalid number of handled stanzas reported by " + failed.toXML(), e);
-                }
+            if (pendingRequest == PendingRequest.resume) {
+                ackedStanzas = processHandledCountOfFailedResumption(failed);
             }
 
             pendingRequest = PendingRequest.none;
@@ -581,20 +574,47 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         // Note that the counter wraps around after 2^32-1.
         long ackedStanzasCount = (handledCount - serverHandledStanzasCount) & MASK_32_BIT;
 
-        List<Stanza> ackedStanzas = new ArrayList<>((int) Math.min(ackedStanzasCount, unacknowledgedStanzas.size()));
+        // If the server acknowledged a stanza, then it must be in the unacknowledged stanzas queue. Note that this is
+        // checked before the queue is modified, as not every caller considers this error to be fatal. In this case,
+        // the unacknowledged stanzas must be retained.
+        if (ackedStanzasCount > unacknowledgedStanzas.size()) {
+            throw new StreamManagementCounterError(handledCount, serverHandledStanzasCount, ackedStanzasCount,
+                            new ArrayList<>(unacknowledgedStanzas));
+        }
+
+        List<Stanza> ackedStanzas = new ArrayList<>((int) ackedStanzasCount);
         for (long i = 0; i < ackedStanzasCount; i++) {
-            Stanza ackedStanza = unacknowledgedStanzas.poll();
-            // If the server acknowledged a stanza, then it must be in the unacknowledged stanzas queue.
-            if (ackedStanza == null) {
-                throw new StreamManagementCounterError(handledCount, serverHandledStanzasCount, ackedStanzasCount,
-                                ackedStanzas);
-            }
-            ackedStanzas.add(ackedStanza);
+            ackedStanzas.add(unacknowledgedStanzas.poll());
         }
 
         serverHandledStanzasCount = handledCount;
 
         return ackedStanzas;
+    }
+
+    /**
+     * Process the number of handled stanzas the server reported together with the failure to resume the stream. Even
+     * though the stream could not be resumed, the stanzas which were handled by the server do not need to be sent
+     * again.
+     *
+     * @param failed the 'failed' element of the server.
+     * @return the stanzas which are acknowledged by this.
+     */
+    private List<Stanza> processHandledCountOfFailedResumption(Failed failed) {
+        assert Thread.holdsLock(smLock);
+
+        Long handledCount = failed.getHandledCount();
+        if (handledCount == null) {
+            return Collections.emptyList();
+        }
+
+        try {
+            return processHandledCount(handledCount);
+        } catch (StreamManagementCounterError e) {
+            // This is not fatal, it only means that all unacknowledged stanzas are sent again.
+            LOGGER.log(Level.WARNING, "Ignoring the invalid number of handled stanzas reported by " + failed.toXML(), e);
+            return Collections.emptyList();
+        }
     }
 
     private void invokeStanzaAcknowledgedListeners(List<Stanza> ackedStanzas) {
@@ -1540,17 +1560,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                             sessionJid = smSessionJid;
                         } else {
                             if (resumeFailed instanceof Failed) {
-                                Long handledCount = ((Failed) resumeFailed).getHandledCount();
-                                if (handledCount != null) {
-                                    // Even though the stream could not be resumed, the server told us how many of
-                                    // our stanzas it handled. Those stanzas do not need to be sent again.
-                                    try {
-                                        ackedStanzas.addAll(processHandledCount(handledCount));
-                                    } catch (StreamManagementCounterError e) {
-                                        LOGGER.log(Level.WARNING, "Ignoring the invalid number of handled stanzas reported by "
-                                                        + resumeFailed.toXML(), e);
-                                    }
-                                }
+                                ackedStanzas.addAll(processHandledCountOfFailedResumption((Failed) resumeFailed));
                             }
                             // The stream management session is gone. What is left of it are the unacknowledged
                             // stanzas, which are taken care of once a new stream was established.

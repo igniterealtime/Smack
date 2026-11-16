@@ -428,6 +428,28 @@ public class StreamManagementModuleTest extends SmackTestSuite {
     }
 
     @Test
+    public void unacknowledgedStanzasAreRetainedIfFailedResumptionReportsInvalidHandledCount() throws Exception {
+        enableStreamManagement(true);
+        Message first = message("first");
+        Message second = message("second");
+        handOver(first, second);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        // The resumption fails, and the server reports that it handled more stanzas than we sent.
+        module.prepareResume();
+        connectionInternal.receive(new Failed(null, null, 5L));
+        // This is not fatal, as the stream management session is gone anyway.
+        assertNull(connectionInternal.connectionError);
+
+        // But the unacknowledged stanzas must still be sent again.
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(first, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(second, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
+    @Test
     public void stanzaDroppedListenersAreInvokedInsteadOfSendingAgain() throws Exception {
         List<Stanza> dropped = new ArrayList<>();
         module.addStanzaDroppedListener(dropped::add);
