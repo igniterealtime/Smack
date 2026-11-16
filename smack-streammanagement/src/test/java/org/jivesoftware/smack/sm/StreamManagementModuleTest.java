@@ -881,6 +881,31 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertEquals(1, module.prepareResume().getHandledCount());
     }
 
+    /**
+     * The JID of the stream management session must be recorded by the time the session becomes resumable, which is
+     * when the server confirms that stream management is enabled. Otherwise, the JID would be unknown if the connection
+     * is lost right after this.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void jidOfSessionIsRecordedWhenStreamManagementGetsEnabled() throws Exception {
+        // This only processes the 'enabled' element of the server. It does not perform what the state which enables
+        // stream management does afterwards.
+        enableStreamManagement(true);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+        assertTrue(module.isDisconnectedButSmResumptionPossible());
+
+        WalkStateGraphContext walkStateGraphContext = newWalkStateGraphContext();
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(walkStateGraphContext);
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        hook.onSasl2Success(sasl2Result(null, new Resumed(0, SM_ID)), extensions);
+
+        assertTrue(walkStateGraphContext.isStreamResumed());
+        assertEquals(JID, connectionInternal.boundUser);
+    }
+
     @Test
     public void nothingIsRequestedInlineIfNotAnnounced() throws Exception {
         Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
@@ -938,6 +963,7 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         private static ModularXmppClientToServerConnection mockConnection() {
             ModularXmppClientToServerConnection connection = mock(ModularXmppClientToServerConnection.class);
             when(connection.getReplyTimeout()).thenReturn(REPLY_TIMEOUT_MILLIS);
+            when(connection.getUser()).thenReturn(JID);
             return connection;
         }
 

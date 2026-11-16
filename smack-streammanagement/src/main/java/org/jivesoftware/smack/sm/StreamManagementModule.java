@@ -365,8 +365,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             pendingRequest = PendingRequest.none;
 
             try {
-                // The server starts to count the stanzas it sends after it sent 'enabled'.
-                applyEnabled(enabled, 0);
+                // The server starts to count the stanzas it sends after it sent 'enabled'. Note that the resource is
+                // bound at this point, as stream management is enabled after the resource binding.
+                applyEnabled(enabled, 0, connectionInternal.connection.getUser());
                 requestResponse = enabled;
                 ackRequested = ackRequestPending;
             } catch (SmackException.SmackMessageException e) {
@@ -390,9 +391,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
      *
      * @param enabled the 'enabled' element of the server.
      * @param handledStanzasCount the number of stanzas we received since the server sent 'enabled'.
+     * @param sessionJid the full JID which is bound to the stream.
      * @throws SmackException.SmackMessageException if the 'enabled' element is invalid.
      */
-    private void applyEnabled(Enabled enabled, long handledStanzasCount) throws SmackException.SmackMessageException {
+    private void applyEnabled(Enabled enabled, long handledStanzasCount, EntityFullJid sessionJid)
+                    throws SmackException.SmackMessageException {
         assert Thread.holdsLock(smLock);
 
         // If the stream is not resumable, then the session ID is null.
@@ -405,7 +408,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             }
         }
 
+        // The JID is recorded together with the session, as the session is resumable from now on. This is not
+        // necessarily the JID the connection has when the stream is resumed: the user may have tried to login
+        // differently in the meantime.
         smSessionId = sessionId;
+        smSessionJid = sessionJid;
         smServerMaxResumptionTime = enabled.getMaxResumptionTime();
         clientHandledStanzasCount = handledStanzasCount;
         disconnectTimestampMillis = -1;
@@ -1116,9 +1123,6 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             }
 
             Enabled enabled = (Enabled) response;
-            synchronized (smLock) {
-                smSessionJid = connectionInternal.connection.getUser();
-            }
 
             if (requestAckPredicates.isEmpty()) {
                 // Assure that we have at least one predicate set up, so that we request acknowledgements from the
@@ -1587,10 +1591,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                             handledStanzasCount = (clientHandledStanzasCount - clientHandledStanzasCountAtSasl2Success)
                                             & MASK_32_BIT;
                         }
-                        applyEnabled((Enabled) enabled, handledStanzasCount);
+                        applyEnabled((Enabled) enabled, handledStanzasCount, result.getBoundFullJid());
                         // Likewise, the server counts the stanzas it receives from now on.
                         trackingOutgoingStanzas = true;
-                        smSessionJid = result.getBoundFullJid();
                         streamManagementEnabled = true;
                     }
 
