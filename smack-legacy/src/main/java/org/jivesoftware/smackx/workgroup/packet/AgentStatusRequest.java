@@ -137,7 +137,7 @@ public class AgentStatusRequest extends IQ {
         private static Item parseAgent(XmlPullParser parser, JxmppContext jxmppContext) throws XmlPullParserException, IOException {
 
             boolean done = false;
-            EntityBareJid jid = ParserUtils.getBareJidAttribute(parser, jxmppContext);
+            EntityBareJid jid = ParserUtils.getEntityBareJidAttribute(parser, jxmppContext);
             String type = parser.getAttributeValue("", "type");
             String name = null;
             while (!done) {
