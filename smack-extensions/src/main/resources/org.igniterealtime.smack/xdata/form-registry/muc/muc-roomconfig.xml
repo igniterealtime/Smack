@@ -27,6 +27,10 @@
       type='boolean'
       label='Whether to Enable Public Logging of Room Conversations'/>
   <field
+      var='muc#roomconfig_enablearchiving'
+      type='boolean'
+      label='Whether to Enable Archiving of Room Messages'/>
+  <field
       var='muc#roomconfig_getmemberlist'
       type='list-multi'
       label='Roles and Affiliations that May Retrieve Member List'/>
