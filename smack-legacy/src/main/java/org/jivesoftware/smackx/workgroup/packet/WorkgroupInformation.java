@@ -91,7 +91,7 @@ public class WorkgroupInformation implements ExtensionElement {
         public WorkgroupInformation parse(XmlPullParser parser,
                         int initialDepth, XmlEnvironment xmlEnvironment, JxmppContext jxmppContext) throws XmlPullParserException,
                         IOException {
-            EntityBareJid workgroupJID = ParserUtils.getBareJidAttribute(parser, jxmppContext);
+            EntityBareJid workgroupJID = ParserUtils.getEntityBareJidAttribute(parser, jxmppContext);
 
             // since this is a start and end tag, and we arrive on the start, this should guarantee
             //      we leave on the end

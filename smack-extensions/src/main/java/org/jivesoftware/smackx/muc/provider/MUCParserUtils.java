@@ -78,7 +78,7 @@ public class MUCParserUtils {
 
     public static Destroy parseDestroy(XmlPullParser parser, JxmppContext jxmppContext) throws XmlPullParserException, IOException {
         final int initialDepth = parser.getDepth();
-        final EntityBareJid jid = ParserUtils.getBareJidAttribute(parser, jxmppContext);
+        final EntityBareJid jid = ParserUtils.getEntityBareJidAttribute(parser, jxmppContext);
         String reason = null;
         String password = null;
         outerloop: while (true) {

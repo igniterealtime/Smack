@@ -41,7 +41,7 @@ public class GroupChatInvitationProvider extends ExtensionElementProvider<GroupC
     public GroupChatInvitation parse(XmlPullParser parser, int initialDepth, XmlEnvironment xmlEnvironment, JxmppContext jxmppContext)
             throws XmlPullParserException, IOException, SmackParsingException {
 
-        EntityBareJid roomJid = ParserUtils.getBareJidAttribute(parser, jxmppContext);
+        EntityBareJid roomJid = ParserUtils.getEntityBareJidAttribute(parser, jxmppContext);
         String password = parser.getAttributeValue(ATTR_PASSWORD);
         String reason = parser.getAttributeValue(ATTR_REASON);
         boolean isContinue = ParserUtils.getBooleanAttribute(parser, ATTR_CONTINUE, false);
