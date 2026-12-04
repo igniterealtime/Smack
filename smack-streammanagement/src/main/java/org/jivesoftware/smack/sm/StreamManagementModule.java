@@ -273,6 +273,12 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     private PendingRequest pendingRequest = PendingRequest.none;
 
     /**
+     * Whether the resumption of the stream management session was requested via the stream of the current connection.
+     * Unlike {@link #pendingRequest}, this is not reset if the state which issued the request is reset.
+     */
+    private boolean resumptionRequestedOnCurrentStream;
+
+    /**
      * The response to the pending request, either {@link Enabled}, {@link Resumed} or {@link Failed}.
      */
     private volatile Nonza requestResponse;
@@ -969,8 +975,10 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             synchronized (smLock) {
                 final boolean smWasEnabledOnStream = smEnabledOnCurrentStream;
                 final boolean wasTrackingOutgoingStanzas = trackingOutgoingStanzas;
+                final boolean resumptionWasRequestedOnStream = resumptionRequestedOnCurrentStream;
 
                 // Reset the state which belongs to the stream of the connection that got disconnected.
+                resumptionRequestedOnCurrentStream = false;
                 smEnabledOnCurrentStream = false;
                 trackingOutgoingStanzas = false;
                 ackAnswerPending = false;
@@ -984,12 +992,17 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 cancelAwaitingAcknowledgementsTimeout();
                 abortInlineRequest();
 
-                if (cause instanceof StreamErrorException || cause instanceof StreamManagementException) {
-                    // The stream, and hence the stream management session, was terminated by the server, or the
-                    // stream management state is no longer in sync with the one of the server.
+                final boolean streamError = cause instanceof StreamErrorException;
+                if (cause instanceof StreamManagementException || (streamError && smWasEnabledOnStream)) {
+                    // The stream management state is no longer in sync with the one of the server, or the stream,
+                    // and hence the stream management session, was terminated by the server.
                     dropSmState();
                     return;
                 }
+                // Note that a stream error of a stream for which stream management was not enabled does not affect
+                // the stream management session, which belongs to a previous stream. An example is a server which
+                // terminates the new stream of a connection that is about to log in again. The exception is if the
+                // resumption of the session was already requested via this stream, see below.
 
                 if (!instant) {
                     if (smWasEnabledOnStream) {
@@ -1034,6 +1047,13 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     // Stream management was not enabled on the stream of the connection, for example because the
                     // connection was disconnected before it could resume the stream. This does not change the state
                     // of the stream management session.
+                    if (streamError && resumptionWasRequestedOnStream) {
+                        // Unless the server terminated the stream after we requested to resume the session. We have
+                        // to assume that it did so in response to the request. Therefore the session is not resumed
+                        // again, as otherwise every further attempt to log in would fail the same way. The stanzas
+                        // of the session are kept, they are taken care of once a new stream was established.
+                        forgetSmSession();
+                    }
                     return;
                 }
 
@@ -1262,6 +1282,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         synchronized (smLock) {
             requestResponse = null;
             pendingRequest = PendingRequest.resume;
+            resumptionRequestedOnCurrentStream = true;
             return new Resume(clientHandledStanzasCount, smSessionId);
         }
     }
@@ -1595,6 +1616,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 if (useSmResumption && smSessionId != null && isResumptionTimeNotExceeded()
                                 && isInlineResumptionAnnounced(sasl2Feature)) {
                     extensions.add(new Resume(clientHandledStanzasCount, smSessionId));
+                    resumptionRequestedOnCurrentStream = true;
                     inlineRequest = true;
                 }
 

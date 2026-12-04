@@ -683,6 +683,67 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertFalse(connectionInternal.hasPriorityElement());
     }
 
+    /**
+     * A stream error only ends the stream management session if stream management was enabled for the stream which
+     * the server terminated. If the server terminates the stream of a connection which is about to log in again, then
+     * the session, which belongs to a previous stream, is still resumable.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorOfStreamWithoutStreamManagementKeepsSession() throws Exception {
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new IOException("Connection reset"),
+                        Collections.emptyList());
+        assertTrue(module.isDisconnectedButSmResumptionPossible());
+
+        // The connection is connected again, but the server terminates the stream before the resumption of the
+        // session was requested.
+        StreamError streamError = new StreamError(StreamError.Condition.system_shutdown, null, null, null);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new StreamErrorException(streamError),
+                        Collections.emptyList());
+        assertTrue(module.isDisconnectedButSmResumptionPossible());
+
+        connectionInternal.handOver(module.prepareResume());
+        connectionInternal.receive(new Resumed(0, SM_ID));
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+    }
+
+    /**
+     * If the server terminates the stream after the resumption of the session was requested, then the session is not
+     * resumed again, as the server potentially terminated the stream because of the request. But its stanzas are
+     * kept.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorAfterResumptionWasRequestedEndsSessionButKeepsStanzas() throws Exception {
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new IOException("Connection reset"),
+                        Collections.emptyList());
+        Message sentWhileDisconnected = message("sent-while-disconnected");
+        assertTrue(connectionInternal.outgoingElementHook.offerWhileDisconnected(sentWhileDisconnected));
+
+        connectionInternal.handOver(module.prepareResume());
+        StreamError streamError = new StreamError(StreamError.Condition.internal_server_error, null, null, null);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new StreamErrorException(streamError),
+                        Collections.emptyList());
+        assertFalse(module.isSmResumptionPossible());
+        assertFalse(module.isDisconnectedButSmResumptionPossible());
+        assertFalse(connectionInternal.outgoingElementHook.acceptsElementsWhileDisconnected());
+
+        // The stanzas are sent again via the next stream.
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(sentWhileDisconnected, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
     @Test
     public void disconnectOfStreamWithoutStreamManagementKeepsSession() throws Exception {
         enableStreamManagement(true);
