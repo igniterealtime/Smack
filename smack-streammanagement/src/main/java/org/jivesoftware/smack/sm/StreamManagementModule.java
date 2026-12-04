@@ -756,6 +756,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
 
         @Override
         public void onElementHandedToTransport(TopLevelStreamElement element) {
+            boolean askRequestAckPredicates = false;
             synchronized (smLock) {
                 if (element instanceof Stanza) {
                     Stanza stanza = (Stanza) element;
@@ -784,9 +785,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     // acknowledged some.
                     final int unacknowledgedStanzasCount = unacknowledgedStanzas.size();
                     if (unacknowledgedStanzasCount == UNACKNOWLEDGED_STANZAS_HIGH_WATER_MARK
-                                    || unacknowledgedStanzasCount >= MAX_UNACKNOWLEDGED_STANZAS
-                                    || isAckRequestedFor(stanza)) {
+                                    || unacknowledgedStanzasCount >= MAX_UNACKNOWLEDGED_STANZAS) {
                         ackRequestPending = true;
+                    } else {
+                        // Otherwise the request acknowledgement predicates decide, which are asked below.
+                        askRequestAckPredicates = true;
                     }
                 } else if (element instanceof Enable) {
                     // The server counts the stanzas it receives after it received 'enable'. Hence our outgoing
@@ -802,6 +805,17 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     }
                 } else if (element instanceof AbstractStreamClose) {
                     closingStreamElementHandedOver = true;
+                }
+            }
+
+            // The predicates may be provided by the user, hence they must not be invoked while the lock is held.
+            if (!askRequestAckPredicates || !isAckRequestedFor((Stanza) element)) {
+                return;
+            }
+
+            synchronized (smLock) {
+                if (smEnabledOnCurrentStream) {
+                    ackRequestPending = true;
                 }
             }
         }

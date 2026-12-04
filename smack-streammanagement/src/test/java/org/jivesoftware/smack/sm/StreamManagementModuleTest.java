@@ -192,6 +192,30 @@ public class StreamManagementModuleTest extends SmackTestSuite {
     }
 
     @Test
+    public void predicatesAreNotInvokedWhileStateOfModuleIsLocked() throws Exception {
+        enableStreamManagement(true);
+        module.removeAllRequestAckPredicates();
+        final boolean[] stateOfModuleWasAccessible = new boolean[1];
+        module.addRequestAckPredicate(stanza -> {
+            // The predicates are code of the user. Another thread must be able to use the module while a predicate
+            // is invoked, as otherwise a predicate which waits for a lock held by such a thread causes a deadlock.
+            Thread thread = new Thread(() -> module.isSmResumptionPossible());
+            thread.start();
+            try {
+                thread.join(5000);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            stateOfModuleWasAccessible[0] = !thread.isAlive();
+            return true;
+        });
+
+        connectionInternal.handOver(message("first"));
+        assertTrue(stateOfModuleWasAccessible[0]);
+        assertSame(AckRequest.INSTANCE, connectionInternal.pollPriorityElement());
+    }
+
+    @Test
     public void acknowledgementIsRequestedAtHighWaterMark() throws Exception {
         enableStreamManagement(true);
         // No predicate requests an acknowledgement.
