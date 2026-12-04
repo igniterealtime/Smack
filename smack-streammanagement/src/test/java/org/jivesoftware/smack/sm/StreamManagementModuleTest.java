@@ -879,6 +879,36 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertSame(sentWhileReconnecting, connectionInternal.pollAndHandOverPriorityElement());
     }
 
+    /**
+     * If the user disconnects a connection which is disconnected but resumable, then the stream is no longer
+     * resumed, and no further stanzas are accepted. But the stanzas which have not been acknowledged are not lost.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void disconnectOfDisconnectedConnectionEndsSessionButKeepsStanzas() throws Exception {
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+        Message sentWhileDisconnected = message("sent-while-disconnected");
+        assertTrue(connectionInternal.outgoingElementHook.offerWhileDisconnected(sentWhileDisconnected));
+
+        connectionInternal.connectionShutdownHook.disconnectRequestedWhileDisconnected();
+        assertFalse(module.isSmResumptionPossible());
+        assertFalse(module.isDisconnectedButSmResumptionPossible());
+        assertFalse(connectionInternal.outgoingElementHook.acceptsElementsWhileDisconnected());
+        assertFalse(connectionInternal.outgoingElementHook.offerWhileDisconnected(message("not-accepted")));
+        assertFalse(connectionInternal.hasPriorityElement());
+
+        // The stanzas are sent again via the next stream.
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(sentWhileDisconnected, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
     @Test
     public void resumptionIsNotPossibleAfterMaxResumptionTime() throws Exception {
         module.prepareNewStream(true);

@@ -233,6 +233,60 @@ public class ModularStreamManagementTest extends SmackTestSuite {
     }
 
     /**
+     * If the user disconnects the connection while it is disconnected but resumable, then the stream is no longer
+     * resumed and no further stanzas are accepted. The stanzas which have not been acknowledged are sent again once
+     * the user logs in again.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void disconnectWhileDisconnectedButResumableEndsSession() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                loginAndEnableStreamManagement(server, "sm-id-1");
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                connection.sendStanza(message("first"));
+                server.expect("<message [^>]*id='first'.*?</message>");
+            }
+
+            waitFor(() -> smModule.isDisconnectedButSmResumptionPossible(), "the connection loss to be noticed");
+            connection.sendStanza(message("second"));
+
+            connection.disconnect();
+            assertFalse(smModule.isDisconnectedButSmResumptionPossible());
+            assertFalse(smModule.isSmResumptionPossible());
+            assertThrows(NotConnectedException.class, () -> connection.sendStanza(message("third")));
+
+            login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                // The client does not try to resume the stream, it establishes a new one.
+                server.connectAndAuthenticate(BIND_FEATURE + SM_FEATURE);
+                server.bindResource(JID);
+                server.expectString(ENABLE);
+                server.send("<enabled xmlns='" + SM_NAMESPACE + "' id='sm-id-2' resume='true'/>");
+
+                // The messages which were not acknowledged are sent again.
+                server.expect("<message [^>]*id='first'.*?</message>");
+                server.expect("<message [^>]*id='second'.*?</message>");
+                server.expectString(ACK_REQUEST);
+
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertTrue(smModule.isSmEnabled());
+                assertFalse(smModule.streamWasResumed());
+                assertFalse(server.hasReceived("<resume"));
+                assertFalse(server.hasReceived("id='third'"));
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
      * A stanza which is sent after the connection got connected again, but before its stream was resumed, must not be
      * sent via the stream right away, as the stream is not even authenticated at this point. Instead, like a stanza
      * which is sent while the connection is disconnected, it is sent once the stream got resumed.

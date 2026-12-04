@@ -1086,6 +1086,17 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 disconnectedButResumable = smSessionId != null;
             }
         }
+
+        @Override
+        public void disconnectRequestedWhileDisconnected() {
+            synchronized (smLock) {
+                // The user gave up on the connection, so the stream is no longer resumed and no further stanzas are
+                // accepted. The stanzas which have not been acknowledged are kept, like if the stream could not be
+                // resumed: they are taken care of once a new stream was established.
+                moveStanzasOfPreviousSession();
+                forgetSmSession();
+            }
+        }
     }
 
     /**

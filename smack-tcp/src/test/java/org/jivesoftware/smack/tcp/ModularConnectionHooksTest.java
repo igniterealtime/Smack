@@ -292,6 +292,36 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         }
     }
 
+    /**
+     * The hook is notified if the user disconnects a connection which is not connected, as this is the request to
+     * give up what a module retained of the previous connection. An instant shutdown is no such request.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void shutdownHookIsNotifiedIfDisconnectedConnectionIsDisconnected() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            connection.instantShutdown();
+            socket.close();
+            assertEquals(1, module.afterDisconnects.size());
+            assertEquals(0, module.disconnectRequestedWhileDisconnectedCount);
+
+            connection.instantShutdown();
+            assertEquals(0, module.disconnectRequestedWhileDisconnectedCount);
+
+            connection.disconnect();
+            assertEquals(1, module.disconnectRequestedWhileDisconnectedCount);
+            assertEquals(1, module.afterDisconnects.size());
+            assertEquals(0, module.beforeStreamCloseCount);
+        }
+    }
+
     @Test
     public void shutdownHookGetsCauseOfConnectionError() throws Exception {
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
@@ -549,6 +579,7 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
 
         private volatile int beforeStreamCloseCount;
         private volatile int beforeStreamCloseCountWhenStreamCloseWasHandedToTransport;
+        private volatile int disconnectRequestedWhileDisconnectedCount;
         private final List<AfterDisconnect> afterDisconnects = Collections.synchronizedList(new ArrayList<>());
 
         private HooksModule(HooksModuleDescriptor moduleDescriptor,
@@ -608,6 +639,12 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                 public void afterDisconnect(boolean instant, Exception cause,
                                 List<TopLevelStreamElement> unsentElements) {
                     afterDisconnects.add(new AfterDisconnect(instant, cause, unsentElements));
+                }
+
+                @Override
+                @SuppressWarnings("NonAtomicVolatileUpdate")
+                public void disconnectRequestedWhileDisconnected() {
+                    disconnectRequestedWhileDisconnectedCount++;
                 }
             });
         }

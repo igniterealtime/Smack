@@ -914,6 +914,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
      * Shut down and drain the outgoing elements queue, and notify the connection shutdown hooks. The queue must be
      * empty when the connection is disconnected, as otherwise the elements left in it would be sent, ahead of the
      * stream open, once the connection is connected again.
+     * <p>
+     * If the connection was already disconnected, then the hooks are only notified if an orderly shutdown was
+     * requested, see {@link ConnectionShutdownHook#disconnectRequestedWhileDisconnected()}.
+     * </p>
      *
      * @param instant if the connection was instantly shut down.
      * @param cause the exception which caused the shutdown, or <code>null</code>.
@@ -932,6 +936,18 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             pendingClosingStreamElement = null;
 
             if (wasDisconnected) {
+                if (!instant) {
+                    // The user requested to disconnect a connection which is not connected. Note that an orderly
+                    // shutdown is only performed on behalf of the user: the connection itself only disconnects, in
+                    // response to the server closing the stream, while it is connected.
+                    for (ConnectionShutdownHook connectionShutdownHook : connectionShutdownHooks) {
+                        try {
+                            connectionShutdownHook.disconnectRequestedWhileDisconnected();
+                        } catch (RuntimeException e) {
+                            LOGGER.log(Level.WARNING, "Connection shutdown hook threw", e);
+                        }
+                    }
+                }
                 return;
             }
 

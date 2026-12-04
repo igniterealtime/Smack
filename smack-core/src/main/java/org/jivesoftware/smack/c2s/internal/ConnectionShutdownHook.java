@@ -50,4 +50,13 @@ public interface ConnectionShutdownHook {
     default void afterDisconnect(boolean instant, Exception cause, List<TopLevelStreamElement> unsentElements) {
     }
 
+    /**
+     * Invoked if the user requested to disconnect the connection, by means of an orderly shutdown, even though the
+     * connection is not connected. A module which retains state of a previous connection in order to continue it,
+     * like stream management does for a resumable stream, has to consider this as the request to give up this state.
+     * Note that {@link #afterDisconnect(boolean, Exception, List)} is not invoked in this case.
+     */
+    default void disconnectRequestedWhileDisconnected() {
+    }
+
 }
