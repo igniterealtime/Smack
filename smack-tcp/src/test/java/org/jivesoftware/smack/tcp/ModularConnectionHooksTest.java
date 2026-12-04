@@ -142,6 +142,43 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         }
     }
 
+    /**
+     * The elements in the outgoing queue must be sent if a hook stops holding the queue while the transport is about to
+     * finish reading from the connection. At this point, the transport already determined that there is nothing to
+     * send, but did not yet tell so. The request of the hook to send the elements must not get lost.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void elementsAreSentIfOutgoingQueueIsReleasedWhileTransportFinishesReading() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                ReceivedFromClient received = new ReceivedFromClient(socket);
+
+                module.holdOutgoingQueue = true;
+                connection.sendStanza(StanzaBuilder.buildMessage("queued").setBody("queued").build());
+
+                // The transport reads the stanza below. Once it processed the stanza, it checks one last time if
+                // there are elements to send. The hook claims that the outgoing queue is still on hold, but it
+                // actually stops holding the queue and notifies the connection, like another thread could do at this
+                // very moment.
+                module.releaseOutgoingQueueAfterNextIncomingStanza = true;
+                write(socket, "<message from='example.org'><body>Hi</body></message>");
+
+                received.waitFor("id='queued'");
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
     @Test
     public void shutdownHookIsInvokedOnDisconnect() throws Exception {
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
@@ -573,6 +610,14 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         private final List<TopLevelStreamElement> handedToTransport = Collections.synchronizedList(new ArrayList<>());
         private volatile boolean holdOutgoingQueue;
 
+        /**
+         * If set, then the hook stops holding the outgoing queue, and notifies the connection about it, when it is
+         * asked the next time if the queue is on hold by the thread that just processed an incoming stanza. But it
+         * still answers that the queue is on hold.
+         */
+        private volatile boolean releaseOutgoingQueueAfterNextIncomingStanza;
+        private volatile Thread threadWhichProcessedIncomingStanza;
+
         private volatile boolean acceptElementsWhileDisconnected;
         private final List<TopLevelStreamElement> offeredWhileDisconnected = Collections.synchronizedList(
                         new ArrayList<>());
@@ -586,7 +631,12 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                         ModularXmppClientToServerConnectionInternal connectionInternal) {
             super(moduleDescriptor, connectionInternal);
 
-            connectionInternal.addIncomingStanzaHook(() -> incomingEvents.add("stanza"));
+            connectionInternal.addIncomingStanzaHook(() -> {
+                incomingEvents.add("stanza");
+                if (releaseOutgoingQueueAfterNextIncomingStanza) {
+                    threadWhichProcessedIncomingStanza = Thread.currentThread();
+                }
+            });
             connectionInternal.addNonzaListener(Compressed.class, compressed -> incomingEvents.add("nonza"));
 
             connectionInternal.addOutgoingElementHook(new OutgoingElementHook() {
@@ -602,6 +652,13 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
 
                 @Override
                 public boolean isOutgoingQueueOnHold() {
+                    if (Thread.currentThread().equals(threadWhichProcessedIncomingStanza)) {
+                        threadWhichProcessedIncomingStanza = null;
+                        releaseOutgoingQueueAfterNextIncomingStanza = false;
+                        holdOutgoingQueue = false;
+                        connectionInternal.notifyAboutNewOutgoingElements();
+                        return true;
+                    }
                     return holdOutgoingQueue;
                 }
 
