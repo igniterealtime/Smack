@@ -796,8 +796,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     // stanzas have to be recorded from now on.
                     trackingOutgoingStanzas = true;
                 } else if (element instanceof Resume) {
-                    // If the server resumes the stream, then it counts the stanzas it receives after 'resume'.
-                    resultOfRequestOnWirePending = true;
+                    // If the server resumes the stream, then it counts the stanzas it receives after 'resume'. Note
+                    // that the request may no longer be pending, if it was given up before it was sent.
+                    if (pendingRequest == PendingRequest.resume) {
+                        resultOfRequestOnWirePending = true;
+                    }
                 } else if (element instanceof Sasl2Nonza.Authenticate) {
                     // The same is true if the stream is resumed, or if stream management is enabled, inline.
                     if (inlineRequestPending) {
@@ -1398,13 +1401,39 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         public void resetState() {
             // Note that this method is also invoked when the connection gets disconnected, prior the connection
             // shutdown hook. It must not reset the state of the stream management session.
-            synchronized (smLock) {
-                if (pendingRequest == PendingRequest.resume) {
-                    // We did not receive a response to our request to resume the stream.
-                    pendingRequest = PendingRequest.none;
-                }
-            }
+            resetResumeRequest();
         }
+    }
+
+    /**
+     * Reset a request to resume the stream which is still pending, that is, which the server did not respond to.
+     */
+    void resetResumeRequest() {
+        synchronized (smLock) {
+            if (pendingRequest != PendingRequest.resume) {
+                return;
+            }
+            // We did not receive a response to our request to resume the stream.
+            pendingRequest = PendingRequest.none;
+            giveUpWaitingForResultOfRequestOnWire();
+        }
+    }
+
+    /**
+     * Give up waiting for the result of a request which was, or is about to be, sent to the server, see
+     * {@link #resultOfRequestOnWirePending}. Without this, the stanzas which are sent from now on would be considered
+     * to be counted by the server, once a later request succeeds.
+     */
+    private void giveUpWaitingForResultOfRequestOnWire() {
+        assert Thread.holdsLock(smLock);
+
+        resultOfRequestOnWirePending = false;
+        if (disconnectedButResumable) {
+            // We do not know if the server received the stanzas which were sent while we were waiting for the result
+            // of the request. They are sent again once the stream got resumed, or a new stream was established.
+            unacknowledgedStanzas.addAll(stanzasSentWhileRequestPending);
+        }
+        stanzasSentWhileRequestPending.clear();
     }
 
     // Stream management inline with SASL2 (XEP-0388) and Bind 2 (XEP-0386), see XEP-0198 § 9.
@@ -1481,9 +1510,19 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         public void resetState() {
             // Note that this method is also invoked when the connection gets disconnected. It only has an effect if
             // the authentication failed.
-            synchronized (smLock) {
-                abortInlineRequest();
+            resetInlineRequest();
+        }
+    }
+
+    /**
+     * Reset an inline request which is still pending, that is, whose authentication did not succeed.
+     */
+    void resetInlineRequest() {
+        synchronized (smLock) {
+            if (inlineRequestPending) {
+                giveUpWaitingForResultOfRequestOnWire();
             }
+            abortInlineRequest();
         }
     }
 
@@ -1664,11 +1703,6 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                         streamManagementEnabled = true;
                     }
 
-                    // If the stream was neither resumed nor stream management enabled, then the stanzas which were
-                    // sent since we issued the request were sent via the new stream, without stream management.
-                    stanzasSentWhileRequestPending.clear();
-                    resultOfRequestOnWirePending = false;
-
                     // Process the stream management nonzas which were received in the meantime.
                     for (Nonza deferredNonza : deferredNonzas) {
                         if (!smEnabledOnCurrentStream) {
@@ -1695,6 +1729,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     trackingOutgoingStanzas = false;
                 } finally {
                     deferredNonzas.clear();
+                    // The request is no longer pending, no matter if its result could be applied. If the stream was
+                    // neither resumed nor stream management enabled, then the stanzas which were sent since we issued
+                    // the request were sent via the new stream, without stream management.
+                    stanzasSentWhileRequestPending.clear();
+                    resultOfRequestOnWirePending = false;
                 }
             }
 

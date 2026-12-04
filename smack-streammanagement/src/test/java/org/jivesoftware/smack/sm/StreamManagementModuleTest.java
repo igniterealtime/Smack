@@ -483,6 +483,66 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertNull(connectionInternal.pollPriorityElement());
     }
 
+    /**
+     * If the server does not respond to the request to resume the stream, then the login fails, but the connection
+     * stays connected. The request is no longer pending, hence the stanzas which are sent from then on must not be
+     * considered as counted by the server once a later request succeeds.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzaSentAfterUnansweredResumptionRequestIsNotTracked() throws Exception {
+        List<Stanza> acknowledged = new ArrayList<>();
+        module.addStanzaAcknowledgedListener(acknowledged::add);
+
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        connectionInternal.handOver(module.prepareResume());
+        Message sentWhileResumptionPending = message("sent-while-resumption-pending");
+        handOver(sentWhileResumptionPending);
+        // The server does not respond, so the state which requested the resumption is reset.
+        module.resetResumeRequest();
+        Message sentAfterwards = message("sent-afterwards");
+        handOver(sentAfterwards);
+
+        // The next request to resume the stream succeeds.
+        connectionInternal.handOver(module.prepareResume());
+        connectionInternal.receive(new Resumed(0, SM_ID));
+        // We do not know if the server received the stanza which was sent while the first request was pending,
+        // hence it is sent again.
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(sentWhileResumptionPending, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(AckRequest.INSTANCE, connectionInternal.pollAndHandOverPriorityElement());
+
+        // The stanza which was sent after the first request was given up is not tracked.
+        connectionInternal.receive(new AckAnswer(2));
+        assertEquals(Arrays.asList(notHandled, sentWhileResumptionPending), acknowledged);
+        assertNull(connectionInternal.connectionError);
+    }
+
+    @Test
+    public void resumptionRequestWhichWasGivenUpBeforeItWasSentIsNotPending() throws Exception {
+        enableStreamManagement(true);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        Resume resume = module.prepareResume();
+        // The request is given up while it is still in the outgoing queue of the connection.
+        module.resetResumeRequest();
+        connectionInternal.handOver(resume);
+        handOver(message("sent-afterwards"));
+
+        connectionInternal.handOver(module.prepareResume());
+        connectionInternal.receive(new Resumed(0, SM_ID));
+        assertNull(connectionInternal.pollPriorityElement());
+
+        // The stanza is not tracked, hence there is no stanza the server could acknowledge.
+        connectionInternal.receive(new AckAnswer(1));
+        assertInstanceOf(StreamManagementCounterError.class, connectionInternal.connectionError);
+    }
+
     @Test
     public void resumedWithWrongIdIsConnectionError() throws Exception {
         enableStreamManagement(true);
@@ -897,6 +957,35 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         handOver(sentAfterwards);
         connectionInternal.receive(new AckAnswer(2));
         assertEquals(Arrays.asList(sentWhileRequestPending, sentAfterwards), acknowledged);
+        assertNull(connectionInternal.connectionError);
+    }
+
+    /**
+     * If the authentication an inline request is part of fails, then the connection stays connected. The request is
+     * no longer pending, hence the stanzas which are sent from then on must not be considered as counted by the
+     * server once a later request succeeds.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzaSentAfterAbortedInlineRequestIsNotTracked() throws Exception {
+        List<Stanza> acknowledged = new ArrayList<>();
+        module.addStanzaAcknowledgedListener(acknowledged::add);
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        connectionInternal.handOver(new Sasl2Nonza.Authenticate("ANONYMOUS", null, null, extensions));
+        // The authentication fails, so the state which arranged the inline request is reset.
+        module.resetInlineRequest();
+        handOver(message("sent-after-failed-authentication"));
+
+        // The next authentication succeeds and stream management gets enabled inline.
+        enableStreamManagementInline(SM_ID);
+        Message sentAfterwards = message("sent-afterwards");
+        handOver(sentAfterwards);
+        connectionInternal.receive(new AckAnswer(1));
+        assertEquals(Collections.singletonList(sentAfterwards), acknowledged);
         assertNull(connectionInternal.connectionError);
     }
 
