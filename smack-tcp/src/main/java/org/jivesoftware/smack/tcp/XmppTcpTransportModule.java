@@ -575,6 +575,22 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         }
 
         connectionInternal.setInterestOps(selectionKey, newInterestedOps);
+
+        if ((newInterestedOps & SelectionKey.OP_WRITE) != 0) {
+            return;
+        }
+
+        // Check the queue one last time. An element may have been inserted after the check above. In this case, the
+        // thread which inserted the element already requested the write interest, as no reactor thread was racing any
+        // more. But if it did so before we set the interest ops right above, then we just revoked the write interest,
+        // and the element would not be sent until the channel is selected for another reason. An element which is
+        // inserted from now on is not affected, as its request for the write interest is processed after ours. Note
+        // that we use the selection key this callback was invoked with, as the field is null if the connection was
+        // closed in the meantime.
+        if (!connectionInternal.outgoingElementsQueue.isEmpty()) {
+            setWriteInterestAfterChannelSelectedCallback.increment();
+            connectionInternal.setInterestOps(selectedSelectionKey, newInterestedOps | SelectionKey.OP_WRITE);
+        }
     }
 
     private void handleReadWriteIoException(IOException e) {
