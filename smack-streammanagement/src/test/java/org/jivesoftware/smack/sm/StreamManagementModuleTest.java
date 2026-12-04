@@ -729,7 +729,10 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         handOverMaxUnacknowledgedStanzas();
         assertTrue(connectionInternal.outgoingElementHook.isOutgoingQueueOnHold());
 
+        final int asyncGoCount = connectionInternal.asyncGoCount;
         connectionInternal.scheduledRunnable.run();
+        // The connection error is not reported by the thread which runs the scheduled action, as it must not block.
+        assertEquals(asyncGoCount + 1, connectionInternal.asyncGoCount);
         assertInstanceOf(IOException.class, connectionInternal.connectionError);
         // The stream is still resumable.
         assertTrue(module.isDisconnectedButSmResumptionPossible());
@@ -1093,6 +1096,7 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         private EntityFullJid boundUser;
         private int notifyWaitingThreadsCount;
         private int notifyAboutNewOutgoingElementsCount;
+        private int asyncGoCount;
         private int scheduledCount;
         private Runnable scheduledRunnable;
         private long scheduledDelayMillis;
@@ -1182,6 +1186,7 @@ public class StreamManagementModuleTest extends SmackTestSuite {
 
         @Override
         public void asyncGo(Runnable runnable) {
+            asyncGoCount++;
             // Run synchronously to keep the tests deterministic.
             runnable.run();
         }

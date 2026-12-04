@@ -834,8 +834,12 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     final long timeoutMillis = UNACKNOWLEDGED_STANZAS_WAIT_TIMEOUT_MILLIS
                                     + connectionInternal.connection.getReplyTimeout();
                     final long generation = ++awaitingAcknowledgementsTimeoutGeneration;
+                    // Scheduled actions are run by a thread which is shared by multiple connections and hence must
+                    // not block. But reporting a connection error shuts down the connection, which may block.
+                    // Therefore the timeout is handled by another thread.
                     awaitingAcknowledgementsTimeout = connectionInternal.schedule(
-                                    () -> onAwaitingAcknowledgementsTimeout(generation, timeoutMillis),
+                                    () -> connectionInternal.asyncGo(
+                                                    () -> onAwaitingAcknowledgementsTimeout(generation, timeoutMillis)),
                                     timeoutMillis, TimeUnit.MILLISECONDS);
                 }
 
