@@ -640,16 +640,9 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     protected void sendInternal(TopLevelStreamElement element) throws NotConnectedException, InterruptedException {
         final XmppClientToServerTransport transport = activeTransport;
         if (transport != null) {
-            boolean enqueued;
-            try {
-                enqueued = outgoingElementsQueue.putIfNotShutdown(element);
-            } catch (InterruptedException e) {
-                if (!outgoingElementsQueue.isShutdown()) {
-                    throw e;
-                }
-                // The queue was shut down while we were waiting for free space in it.
-                enqueued = false;
-            }
+            // Note that this returns false, and does not throw, if the queue is shut down while we are waiting for
+            // free space in it. Hence an InterruptedException always means that this thread was interrupted.
+            boolean enqueued = outgoingElementsQueue.putIfNotShutdown(element);
             if (enqueued) {
                 transport.notifyAboutNewOutgoingElements();
                 return;
