@@ -233,6 +233,106 @@ public class ModularStreamManagementTest extends SmackTestSuite {
     }
 
     /**
+     * A stanza which is sent after the connection got connected again, but before its stream was resumed, must not be
+     * sent via the stream right away, as the stream is not even authenticated at this point. Instead, like a stanza
+     * which is sent while the connection is disconnected, it is sent once the stream got resumed.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzaSentPriorResumptionIsSentAfterResumption() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                loginAndEnableStreamManagement(server, "sm-id-1");
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+            }
+
+            waitFor(() -> smModule.isDisconnectedButSmResumptionPossible(), "the connection loss to be noticed");
+
+            FutureTask<Void> connect = run(() -> {
+                connection.connect();
+                return null;
+            });
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.openStream("<mechanisms xmlns='" + ScriptedXmppServerStream.SASL_NAMESPACE + "'>"
+                                + "<mechanism>ANONYMOUS</mechanism></mechanisms>");
+                connect.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertTrue(connection.isConnected());
+
+                // The connection is connected, but the stream was not resumed yet.
+                connection.sendStanza(message("prior-resumption"));
+
+                login = run(() -> {
+                    connection.login();
+                    return null;
+                });
+                server.expect("<auth [^>]*mechanism='ANONYMOUS'[^>]*>");
+                server.send("<success xmlns='" + ScriptedXmppServerStream.SASL_NAMESPACE + "'/>");
+                server.openStream(BIND_FEATURE + SM_FEATURE);
+                server.expectString("<resume xmlns='" + SM_NAMESPACE + "' h='0' previd='sm-id-1'/>");
+                // The message was not sent so far.
+                assertFalse(server.hasReceived("id='prior-resumption'"));
+                server.send("<resumed xmlns='" + SM_NAMESPACE + "' h='0' previd='sm-id-1'/>");
+
+                server.expect("<message [^>]*id='prior-resumption'.*?</message>");
+                server.expectString(ACK_REQUEST);
+
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertTrue(smModule.streamWasResumed());
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * The stanzas of the thread which performs the login, like the request to bind a resource, have to be sent even
+     * if there is a resumable stream, for which the module accepts the stanzas of other threads as long as the stream
+     * of the connection is not established.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void loginSucceedsIfServerNoLongerSupportsStreamManagement() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                loginAndEnableStreamManagement(server, "sm-id-1");
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                connection.sendStanza(message("first"));
+                server.expect("<message [^>]*id='first'.*?</message>");
+            }
+
+            waitFor(() -> smModule.isDisconnectedButSmResumptionPossible(), "the connection loss to be noticed");
+
+            login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                // The server does not announce stream management any more, so the stream is not resumed.
+                server.connectAndAuthenticate(BIND_FEATURE);
+                server.bindResource(JID);
+
+                // The message which was not acknowledged is sent again via the new stream.
+                server.expect("<message [^>]*id='first'.*?</message>");
+
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertTrue(connection.isAuthenticated());
+                assertFalse(smModule.isSmEnabled());
+                assertFalse(server.hasReceived(SM_NAMESPACE));
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
      * Stream management is enabled inline with the resource binding of Bind 2 (XEP-0386), and the stream is resumed
      * inline with the authentication via SASL2 (XEP-0388), if the server supports this.
      *

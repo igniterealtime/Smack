@@ -345,8 +345,57 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
     }
 
     /**
+     * A stanza which is sent while the stream of the connection is not established yet, that is, before a resource
+     * is bound, is offered to the hooks. A hook which accepts elements while the connection is disconnected takes
+     * care of the stanza, which would otherwise be sent via a stream that is not even authenticated. If no hook is
+     * responsible, then the stanza is sent, as this is required for, e.g., in-band registration.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzasAreOfferedToHookWhileStreamIsNotEstablished() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            // Note that the connection is connected, but not logged in.
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                ReceivedFromClient received = new ReceivedFromClient(socket);
+
+                // No hook is responsible for the stanza, hence it is sent.
+                Message sent = StanzaBuilder.buildMessage("sent").setBody("Hi").build();
+                connection.sendStanza(sent);
+                received.waitFor("id='sent'");
+                assertTrue(module.offeredWhileDisconnected.isEmpty());
+
+                module.acceptElementsWhileDisconnected = true;
+                Message offered = StanzaBuilder.buildMessage("offered").setBody("Hi").build();
+                Message offeredNonBlocking = StanzaBuilder.buildMessage("offered-non-blocking").setBody("Hi").build();
+                connection.sendStanza(offered);
+                connection.sendStanzaNonBlocking(offeredNonBlocking);
+                assertEquals(Arrays.asList(offered, offeredNonBlocking), module.offeredWhileDisconnected);
+
+                // Elements which are not stanzas are not offered to the hooks. And the stanzas the hook accepted were
+                // not sent.
+                connection.sendNonza(Compressed.INSTANCE);
+                received.waitFor("<compressed");
+                assertFalse(received.contains("id='offered"));
+                assertEquals(2, module.offeredWhileDisconnected.size());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
      * An element which was sent while the connection tried to connect, but which could not be sent because the attempt
-     * failed, is offered to the hooks like an element which is sent while the connection is disconnected.
+     * failed, is offered to the hooks like an element which is sent while the connection is disconnected. Note that a
+     * stanza would already have been offered to the hooks when it was sent, see
+     * {@link #stanzasAreOfferedToHookWhileStreamIsNotEstablished()}, which is why this test sends a nonza.
      *
      * @throws Exception if an exception occurs.
      */
@@ -373,17 +422,17 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
             new Thread(connect, "ModularConnectionHooksTest Connect").start();
 
             // Wait until the stream open was handed to the transport, then hold the outgoing queue, so that the
-            // message below is not sent.
+            // nonza below is not sent.
             waitFor(() -> !module.getHandedToTransport().isEmpty(), "the stream open to be sent");
             module.holdOutgoingQueue = true;
-            Message message = StanzaBuilder.buildMessage("while-connecting").setBody("Hi").build();
-            connection.sendStanza(message);
+            connection.sendNonza(Compressed.INSTANCE);
+            assertTrue(module.offeredWhileDisconnected.isEmpty());
 
             assertInstanceOf(SmackException.class, connect.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
             silentServer.get().close();
 
             assertFalse(connection.isConnected());
-            assertEquals(Collections.singletonList(message), module.offeredWhileDisconnected);
+            assertEquals(Collections.singletonList(Compressed.INSTANCE), module.offeredWhileDisconnected);
             // The hook is not notified about a disconnect, as the connection was never connected.
             assertTrue(module.afterDisconnects.isEmpty());
         }

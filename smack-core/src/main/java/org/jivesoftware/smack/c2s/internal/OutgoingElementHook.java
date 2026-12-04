@@ -80,8 +80,13 @@ public interface OutgoingElementHook {
     }
 
     /**
-     * Check if this hook is currently willing to accept elements, even though the connection is not connected. See
-     * {@link #offerWhileDisconnected(TopLevelStreamElement)}.
+     * Check if this hook is currently willing to accept elements, even though the connection is not connected, or
+     * even though its stream is not established yet. See {@link #offerWhileDisconnected(TopLevelStreamElement)}.
+     * <p>
+     * A hook for which this method returns <code>true</code> is considered to be responsible for the stanzas which
+     * can not be sent: if it does not accept such a stanza, then the sender is notified that the connection is not
+     * connected.
+     * </p>
      *
      * @return <code>true</code> if elements are accepted while disconnected.
      */
@@ -93,6 +98,12 @@ public interface OutgoingElementHook {
      * Offer an element which was sent while the connection is not able to send it, because it is not connected or
      * because it is currently being disconnected. A hook which accepts the element becomes responsible for it. If no
      * hook accepts the element, then the sender is notified that the connection is not connected.
+     * <p>
+     * A stanza is also offered if it is sent while the connection is connected, but before a resource is bound to its
+     * stream, by a thread which is not the one that establishes the stream. Such a stanza would otherwise be sent via
+     * a stream which is potentially not even authenticated. If no hook accepts the stanza, and if no hook
+     * {@link #acceptsElementsWhileDisconnected() accepts elements while disconnected}, then the stanza is sent.
+     * </p>
      * <p>
      * This method is invoked by the thread which sends the element.
      * </p>

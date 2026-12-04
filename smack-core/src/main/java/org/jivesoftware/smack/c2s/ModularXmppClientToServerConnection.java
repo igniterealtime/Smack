@@ -77,6 +77,7 @@ import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Nonza;
 import org.jivesoftware.smack.packet.Presence;
+import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StreamError;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
@@ -195,7 +196,14 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
      * Whether a resource has been bound on the current stream. Note that we can not use {@link #getUser()} for this,
      * as the user is not reset when the connection gets disconnected.
      */
-    private boolean resourceBound;
+    private volatile boolean resourceBound;
+
+    /**
+     * The thread which is currently establishing the stream of this connection, that is, the thread which performs
+     * connect() or login(), if any. The stanzas this thread sends, like the request to bind a resource, are part of
+     * establishing the stream.
+     */
+    private volatile Thread streamEstablishingThread;
 
     private GraphVertex<State> currentStateVertex;
 
@@ -447,7 +455,12 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         WalkStateGraphContext walkStateGraphContext = buildNewWalkTo(
                         AuthenticatedAndResourceBoundStateDescriptor.class).withLoginContext(username, password,
                                         resource).build();
-        walkStateGraph(walkStateGraphContext);
+        streamEstablishingThread = Thread.currentThread();
+        try {
+            walkStateGraph(walkStateGraphContext);
+        } finally {
+            streamEstablishingThread = null;
+        }
     }
 
     private WalkStateGraphContext.Builder buildNewWalkTo(Class<? extends StateDescriptor> finalStateClass) {
@@ -640,6 +653,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     protected void sendInternal(TopLevelStreamElement element) throws NotConnectedException, InterruptedException {
         final XmppClientToServerTransport transport = activeTransport;
         if (transport != null) {
+            if (offerToHooksIfStreamIsNotEstablished(element)) {
+                return;
+            }
+
             // Note that this returns false, and does not throw, if the queue is shut down while we are waiting for
             // free space in it. Hence an InterruptedException always means that this thread was interrupted.
             boolean enqueued = outgoingElementsQueue.putIfNotShutdown(element);
@@ -656,6 +673,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     protected void sendNonBlockingInternal(TopLevelStreamElement element) throws NotConnectedException, OutgoingQueueFullException {
         final XmppClientToServerTransport transport = activeTransport;
         if (transport != null) {
+            if (offerToHooksIfStreamIsNotEstablished(element)) {
+                return;
+            }
+
             boolean enqueued = outgoingElementsQueue.offer(element);
             if (enqueued) {
                 transport.notifyAboutNewOutgoingElements();
@@ -668,6 +689,50 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         }
 
         offerWhileDisconnectedOrThrow(element);
+    }
+
+    /**
+     * Offer a stanza which is sent while the stream of this connection is not established yet, that is, while no
+     * resource is bound, to the outgoing element hooks. If the stanza would be put into the outgoing queue, then it
+     * would be sent via a stream which is potentially not even authenticated, and hence it would be lost. A hook which
+     * accepts elements while the connection is disconnected, like stream management if there is a resumable stream,
+     * takes care of such a stanza instead.
+     * <p>
+     * If no hook is responsible for the stanza, then this method returns <code>false</code> and the stanza is sent as
+     * usual. This is, for example, required for stanzas which are deliberately sent prior the authentication, like the
+     * ones of in-band registration. The stanzas of the thread which establishes the stream, like the request to bind a
+     * resource, are never offered to the hooks.
+     * </p>
+     *
+     * @param element the element which was sent.
+     * @return <code>true</code> if a hook accepted the element.
+     * @throws NotConnectedException if a hook is responsible for the element, but was not able to accept it.
+     */
+    private boolean offerToHooksIfStreamIsNotEstablished(TopLevelStreamElement element) throws NotConnectedException {
+        if (resourceBound || !(element instanceof Stanza)) {
+            return false;
+        }
+
+        if (Thread.currentThread().equals(streamEstablishingThread)) {
+            return false;
+        }
+
+        for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+            if (outgoingElementHook.offerWhileDisconnected(element)) {
+                return true;
+            }
+        }
+
+        // No hook accepted the stanza. If there is nevertheless a hook which accepts elements, then it is responsible
+        // for the stanza, but was not able to accept it, for example because it reached its capacity. The sender is
+        // notified, just like if the stanza would have been sent while the connection is disconnected.
+        for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+            if (outgoingElementHook.acceptsElementsWhileDisconnected()) {
+                throw new NotConnectedException();
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1530,6 +1595,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             activeTransport = null;
 
             authenticated = connected = false;
+            resourceBound = false;
 
             return StateTransitionResult.Success.EMPTY_INSTANCE;
         }
@@ -1570,6 +1636,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
         WalkStateGraphContext walkStateGraphContext = buildNewWalkTo(
                         ConnectedButUnauthenticatedStateDescriptor.class).build();
+        streamEstablishingThread = Thread.currentThread();
         try {
             walkStateGraph(walkStateGraphContext);
         } catch (IOException | SmackException | InterruptedException | XMPPException e) {
@@ -1577,6 +1644,8 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                 afterFailedWalkFromDisconnected();
             }
             throw e;
+        } finally {
+            streamEstablishingThread = null;
         }
     }
 
@@ -1595,6 +1664,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         }
 
         authenticated = connected = false;
+        resourceBound = false;
 
         clearInputOutputFilters();
 
