@@ -113,7 +113,12 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     private SocketChannel socketChannel;
     private InetSocketAddress remoteAddress;
 
-    private TlsState tlsState;
+    /**
+     * The TLS state of the current connection, if TLS is, or is about to be, established. This is volatile as the
+     * state is published to the thread performing the channel selected callback, which initiates the TLS handshake,
+     * see {@link #initiateTlsHandshakeIfRequired()}.
+     */
+    private volatile TlsState tlsState;
 
     // The state of the currently outgoing element is kept in fields, as writing an element may span multiple channel
     // selected callbacks.
@@ -132,6 +137,16 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     // TODO: Make the size of the incomingBuffer configurable.
     private final ByteBuffer incomingBuffer = ByteBuffer.allocateDirect(2 * 4096);
 
+    /**
+     * The lock which is held while the channel selected callback is performed.
+     * <p>
+     * A reactor thread which reports a connection error holds this lock while it acquires the monitor of the
+     * connection, in order to shut the connection down. Hence a thread which holds the monitor of the connection, as
+     * the threads which connect, log in or disconnect do, must not wait for this lock, as this may cause a deadlock.
+     * What such a thread wants to be done while this lock is held has to be performed by the channel selected
+     * callback instead, see for example {@link #initiateTlsHandshakeIfRequired()}.
+     * </p>
+     */
     private final ReentrantLock channelSelectedCallbackLock = new ReentrantLock();
 
     private long totalBytesRead;
@@ -291,6 +306,8 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         long callbackBytesWritten = 0;
 
         try {
+            initiateTlsHandshakeIfRequired();
+
             boolean destinationAddressChanged = false;
             boolean isLastPartOfElement = false;
 
@@ -568,8 +585,9 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         }
 
         // Check the queue again to prevent lost wakeups caused by elements inserted before we
-        // called resetReactorThreadRacing() a few lines above.
-        if (!connectionInternal.outgoingElementsQueue.isEmpty()) {
+        // called resetReactorThreadRacing() a few lines above. The same applies to a TLS handshake which has to be
+        // initiated.
+        if (isWriteInterestRequired()) {
             setWriteInterestAfterChannelSelectedCallback.increment();
             newInterestedOps |= SelectionKey.OP_WRITE;
         }
@@ -587,10 +605,53 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         // inserted from now on is not affected, as its request for the write interest is processed after ours. Note
         // that we use the selection key this callback was invoked with, as the field is null if the connection was
         // closed in the meantime.
-        if (!connectionInternal.outgoingElementsQueue.isEmpty()) {
+        if (isWriteInterestRequired()) {
             setWriteInterestAfterChannelSelectedCallback.increment();
             connectionInternal.setInterestOps(selectedSelectionKey, newInterestedOps | SelectionKey.OP_WRITE);
         }
+    }
+
+    /**
+     * Check if the channel selected callback has to be performed again, even if the channel does not become readable,
+     * because there is something to do with regard to the outgoing direction of the connection.
+     *
+     * @return <code>true</code> if the write interest is required.
+     */
+    private boolean isWriteInterestRequired() {
+        return !connectionInternal.outgoingElementsQueue.isEmpty() || isTlsHandshakeToBeInitiated();
+    }
+
+    private boolean isTlsHandshakeToBeInitiated() {
+        final TlsState tlsState = this.tlsState;
+        return tlsState != null && tlsState.handshakeStatus == TlsHandshakeStatus.initial;
+    }
+
+    /**
+     * Initiate the TLS handshake, if the thread which establishes TLS requested this by publishing the TLS state, see
+     * {@link EstablishTlsState}. This is done by the channel selected callback, as it requires the lock of the
+     * callback, for which the requesting thread must not wait.
+     */
+    private void initiateTlsHandshakeIfRequired() {
+        assert channelSelectedCallbackLock.isHeldByCurrentThread();
+
+        final TlsState tlsState = this.tlsState;
+        if (tlsState == null || tlsState.handshakeStatus != TlsHandshakeStatus.initial) {
+            return;
+        }
+
+        try {
+            // The beginHandshake() is possibly not really required here, but it does not hurt either.
+            tlsState.engine.beginHandshake();
+        } catch (SSLException e) {
+            // This marks the handshake as failed and notifies the thread which waits for the handshake to finish.
+            tlsState.handleSslException(e);
+            return;
+        }
+        tlsState.handshakeStatus = TlsHandshakeStatus.initiated;
+
+        // Make the callback invoke the filters, even though there is no outgoing data. The TLS state, which is a
+        // filter, then produces the first message of the handshake.
+        pendingOutputFilterData = true;
     }
 
     private void handleReadWriteIoException(IOException e) {
@@ -909,29 +970,28 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
             SmackTlsContext smackTlsContext = connectionInternal.getSmackTlsContext();
 
-            tlsState = new TlsState(smackTlsContext);
-            connectionInternal.addXmppInputOutputFilter(tlsState);
+            // Note that the TLS handshake is not initiated by this thread, but by the thread which performs the next
+            // channel selected callback, see initiateTlsHandshakeIfRequired(). Initiating the handshake requires the
+            // lock of the callback. And this thread holds the monitor of the connection, hence it must not wait for
+            // this lock: a reactor thread which reports a connection error, for example because the server sent a
+            // stream error right after it sent 'proceed', holds the lock while it waits for the monitor.
+            final TlsState newTlsState = new TlsState(smackTlsContext);
+            // The TLS state has to be installed as filter before it is published, since the callback initiates the
+            // handshake as soon as it sees the TLS state, which makes it invoke the filters.
+            connectionInternal.addXmppInputOutputFilter(newTlsState);
+            tlsState = newTlsState;
+            // Request the write interest, so that the callback is performed.
+            afterOutgoingElementsQueueModified();
 
-            channelSelectedCallbackLock.lock();
             try {
-                pendingOutputFilterData = true;
-                // The beginHandshake() is possibly not really required here, but it does not hurt either.
-                tlsState.engine.beginHandshake();
-                tlsState.handshakeStatus = TlsHandshakeStatus.initiated;
-            } finally {
-                channelSelectedCallbackLock.unlock();
-            }
-            connectionInternal.setInterestOps(selectionKey, SelectionKey.OP_WRITE | SelectionKey.OP_READ);
-
-            try {
-                tlsState.waitForHandshakeFinished();
+                newTlsState.waitForHandshakeFinished();
             } catch (CertificateException e) {
                 throw new SmackCertificateException(e);
             }
 
             connectionInternal.newStreamOpenWaitForFeaturesSequence("stream features after TLS established");
 
-            return new TlsEstablishedResult(tlsState.engine);
+            return new TlsEstablishedResult(newTlsState.engine);
         }
 
         @Override
@@ -964,7 +1024,11 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         private final SmackTlsContext smackTlsContext;
         private final SSLEngine engine;
 
-        private TlsHandshakeStatus handshakeStatus = TlsHandshakeStatus.initial;
+        /**
+         * The status of the TLS handshake. This is volatile as it is also read by threads which do not hold the lock
+         * of the channel selected callback.
+         */
+        private volatile TlsHandshakeStatus handshakeStatus = TlsHandshakeStatus.initial;
         private SSLException handshakeException;
 
         private ByteBuffer myNetData;

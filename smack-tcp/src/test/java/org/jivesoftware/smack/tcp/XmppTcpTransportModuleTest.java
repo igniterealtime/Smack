@@ -17,6 +17,7 @@
 package org.jivesoftware.smack.tcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import java.io.IOException;
@@ -32,6 +33,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.StanzaCollector;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
@@ -173,6 +175,87 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 collector.cancel();
                 connection.instantShutdown();
                 socket.close();
+            }
+        }
+    }
+
+    /**
+     * The thread which establishes TLS, and which holds the monitor of the connection while doing so, must not wait
+     * for the lock of the channel selected callback. A reactor thread which reports a connection error holds this lock
+     * while it waits for the monitor of the connection, in order to shut the connection down. This was, for example,
+     * a deadlock if the server sent a stream error right after the 'proceed' element: the reactor thread which
+     * processed 'proceed' also processed the stream error, while the connecting thread was about to initiate the TLS
+     * handshake.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorAfterTlsProceedDoesNotDeadlock() throws Exception {
+        final String tlsNamespace = "urn:ietf:params:xml:ns:xmpp-tls";
+        final String streamOpenAndFeatures = "<stream:stream xmlns='jabber:client'"
+                        + " xmlns:stream='http://etherx.jabber.org/streams' from='example.org' id='test' version='1.0'>"
+                        + "<stream:features><starttls xmlns='" + tlsNamespace + "'><required/></starttls></stream:features>";
+        // Both elements are sent at once, so that the client processes them within the same channel selected callback.
+        final String proceedAndStreamError = "<proceed xmlns='" + tlsNamespace + "'/>"
+                        + "<stream:error><internal-server-error xmlns='urn:ietf:params:xml:ns:xmpp-streams'/></stream:error>";
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            CompletableFuture<Void> connectReturned = new CompletableFuture<>();
+            FutureTask<Void> server = new FutureTask<>(() -> {
+                try (Socket socket = serverSocket.accept()) {
+                    InputStream inputStream = socket.getInputStream();
+                    OutputStream outputStream = socket.getOutputStream();
+                    // Consume the stream open of the client, then the 'starttls' element. Both consist of a single tag.
+                    for (int tag = 0; tag < 2; tag++) {
+                        int b;
+                        do {
+                            b = inputStream.read();
+                            if (b < 0) {
+                                throw new IOException("Unexpected end of stream");
+                            }
+                        } while (b != '>');
+
+                        String response = tag == 0 ? streamOpenAndFeatures : proceedAndStreamError;
+                        outputStream.write(response.getBytes(StandardCharsets.UTF_8));
+                        outputStream.flush();
+                    }
+
+                    // Keep the connection open until the client is done.
+                    connectReturned.get(60, TimeUnit.SECONDS);
+                }
+                return null;
+            });
+            new Thread(server, "XmppTcpTransportModuleTest Server").start();
+
+            ModularXmppClientToServerConnectionConfiguration configuration = ModularXmppClientToServerConnectionConfiguration.builder()
+                            .setXmppAddressAndPassword("alice@example.org", "secret")
+                            .setHostAddress(serverSocket.getInetAddress())
+                            .setPort(serverSocket.getLocalPort())
+                            .setSecurityMode(SecurityMode.required)
+                            .build();
+            ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(configuration);
+            FutureTask<Exception> connect = new FutureTask<>(() -> {
+                try {
+                    connection.connect();
+                    return null;
+                } catch (Exception e) {
+                    return e;
+                }
+            });
+            Thread connectThread = new Thread(connect, "XmppTcpTransportModuleTest Connect");
+            // The thread would never terminate in case of a deadlock.
+            connectThread.setDaemon(true);
+            connectThread.start();
+            try {
+                // The attempt to connect fails, but it returns.
+                Exception exception = connect.get(30, TimeUnit.SECONDS);
+                assertInstanceOf(SmackException.class, exception);
+            } finally {
+                connectReturned.complete(null);
+                // Note that the connection can not be shut down in case of a deadlock, as this requires its monitor.
+                if (connect.isDone()) {
+                    connection.instantShutdown();
+                }
             }
         }
     }
