@@ -43,6 +43,7 @@ import javax.net.ssl.SSLSession;
 
 import org.jivesoftware.smack.NonzaCallback.NonzaListener;
 import org.jivesoftware.smack.ScheduledAction;
+import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPException.StreamErrorException;
 import org.jivesoftware.smack.XmppInputOutputFilter;
 import org.jivesoftware.smack.bind2.element.Bind2Elements;
@@ -999,6 +1000,34 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertFalse(connectionInternal.hasPriorityElement());
 
         // The stanza is sent again by the state which takes care of new streams.
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+    }
+
+    @Test
+    public void unacknowledgedStanzasAreKeptIfInlineEnabledIsInvalid() throws Exception {
+        enableStreamManagementInline(SM_ID);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+
+        // The server could not resume the stream. And its 'enabled' element for the new stream is invalid, as it
+        // claims that the stream is resumable, but lacks the ID of the stream management session.
+        Bind2Elements.Bound bound = new Bind2Elements.Bound(null,
+                        Collections.singletonList(new Enabled(null, true)));
+        assertThrows(SmackException.class,
+                        () -> hook.onSasl2Success(sasl2Result(JID, new Failed(), bound), extensions));
+
+        assertFalse(module.isSmEnabled());
+        assertFalse(module.isSmResumptionPossible());
+
+        // The stanza was not dropped, it is sent again by the state which takes care of new streams.
         module.prepareNewStream(false);
         module.handleStanzasOfPreviousSession();
         assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());

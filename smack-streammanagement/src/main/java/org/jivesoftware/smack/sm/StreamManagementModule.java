@@ -1683,10 +1683,14 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     outgoingElements = ackAnswerPending || ackRequestPending || !stanzasToResend.isEmpty();
                 } catch (SmackException e) {
                     exception = e;
-                    // The stream management state is no longer in sync with the one of the server. Note that we
-                    // must not report this as connection error, as this would shut down the connection, which is
-                    // not possible here, while the state graph is walked.
-                    dropSmState();
+                    if (e instanceof StreamManagementException) {
+                        // The stream management state is no longer in sync with the one of the server. Note that we
+                        // must not report this as connection error, as this would shut down the connection, which is
+                        // not possible here, while the state graph is walked.
+                        dropSmState();
+                    }
+                    // Otherwise the server sent an invalid 'enabled' element. This is no reason to drop the stanzas
+                    // of the previous session, which are taken care of once a new stream was established.
                     smEnabledOnCurrentStream = false;
                     trackingOutgoingStanzas = false;
                 } finally {
