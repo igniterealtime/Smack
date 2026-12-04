@@ -2078,9 +2078,12 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
 
     private void processHandledCount(long handledCount) throws StreamManagementCounterError {
         long ackedStanzasCount = SMUtils.calculateDelta(handledCount, serverHandledStanzasCount);
+        // The server can not acknowledge more stanzas than there are unacknowledged ones. But the delta is larger, up
+        // to 2^32-1, if the server reports an invalid count, for example one which is lower than the previous one.
+        // Hence the delta must not be used as capacity (SMACK-721). The invalid count is reported below, once the
+        // unacknowledged stanzas are exhausted.
         final List<Stanza> ackedStanzas = new ArrayList<>(
-                        ackedStanzasCount <= Integer.MAX_VALUE ? (int) ackedStanzasCount
-                                        : Integer.MAX_VALUE);
+                        (int) Math.min(ackedStanzasCount, unacknowledgedStanzas.size()));
         for (long i = 0; i < ackedStanzasCount; i++) {
             Stanza ackedStanza = unacknowledgedStanzas.poll();
             // If the server ack'ed a stanza, then it must be in the
