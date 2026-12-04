@@ -779,6 +779,139 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
         }
     }
 
+    /**
+     * A thread which reports a connection error from within the channel selected callback holds the lock of the
+     * callback while it waits for the monitor of the connection, in order to shut the connection down. If the thread
+     * which holds this monitor shuts the connection down itself and connects again, then the reporting thread must not
+     * get in the way of the new connection: as long as it holds the lock, no channel selected callback of the new
+     * connection can be performed, and once it gets the monitor, it would shut the new connection down.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void reconnectDoesNotDeadlockWithCallbackReportingConnectionError() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            // Stanza filters are invoked by the thread which reads from the connection, within the channel selected
+            // callback. This thread also reports the exception thrown by the filter as connection error.
+            CompletableFuture<Thread> reportingThread = new CompletableFuture<>();
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                reportingThread.complete(Thread.currentThread());
+                throw new IllegalStateException("Thrown by test stanza filter");
+            });
+            connection.connect();
+            Socket socket = server.get();
+
+            FutureTask<String> reconnect = new FutureTask<>(() -> {
+                // Holding the monitor of the connection keeps the reporting thread from shutting the connection down.
+                synchronized (connection) {
+                    OutputStream outputStream = socket.getOutputStream();
+                    String message = "<message from='example.org'><body>Hi</body></message>";
+                    outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                    outputStream.flush();
+                    awaitBlocked(reportingThread.get(30, TimeUnit.SECONDS), "instantShutdown");
+
+                    connection.instantShutdown();
+                    FutureTask<String> secondServer = acceptAndReturnStartOfStream(serverSocket);
+                    // Note that connect() releases the monitor of the connection while it waits for the thread which
+                    // reports the connection error.
+                    connection.connect();
+                    return secondServer.get(30, TimeUnit.SECONDS);
+                }
+            });
+            // This is a daemon thread, as it would never terminate in case of a deadlock.
+            Thread reconnectThread = new Thread(reconnect, "XmppTcpTransportModuleTest Reconnect");
+            reconnectThread.setDaemon(true);
+            reconnectThread.start();
+            try {
+                assertEquals("<stream", reconnect.get(60, TimeUnit.SECONDS));
+                assertTrue(connection.isConnected());
+            } finally {
+                // Shutting the connection down requires its monitor, which is held by the reconnecting thread if this
+                // test failed because of a deadlock. Note that such a deadlock also involves a reactor thread, which
+                // is shared by all connections, hence tests which are run afterwards may fail too.
+                if (reconnect.isDone()) {
+                    connection.instantShutdown();
+                }
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * Wait until the given thread waits for a monitor.
+     *
+     * @param thread the thread.
+     * @param methodName the name of the method the thread has to be within, or <code>null</code> for any.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private static void awaitBlocked(Thread thread, String methodName) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + 30_000;
+        while (true) {
+            if (thread.getState() == Thread.State.BLOCKED) {
+                if (methodName == null) {
+                    return;
+                }
+                for (StackTraceElement stackTraceElement : thread.getStackTrace()) {
+                    if (stackTraceElement.getMethodName().equals(methodName)) {
+                        return;
+                    }
+                }
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("Thread " + thread + " does not wait for a monitor");
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    /**
+     * Accept a connection and return the first bytes send by the client. If those are the begin of a stream open tag,
+     * then the stream is opened, otherwise the socket is closed.
+     *
+     * @param serverSocket the server socket.
+     * @return a future task returning the first bytes send by the client.
+     */
+    static FutureTask<String> acceptAndReturnStartOfStream(ServerSocket serverSocket) {
+        final String expectedStartOfStream = "<stream";
+        FutureTask<String> server = new FutureTask<>(() -> {
+            Socket socket = serverSocket.accept();
+            InputStream inputStream = socket.getInputStream();
+
+            byte[] startOfStreamBytes = new byte[expectedStartOfStream.length()];
+            int read = 0;
+            while (read < startOfStreamBytes.length) {
+                int res = inputStream.read(startOfStreamBytes, read, startOfStreamBytes.length - read);
+                if (res < 0) {
+                    throw new IOException("Unexpected end of stream");
+                }
+                read += res;
+            }
+            String startOfStream = new String(startOfStreamBytes, StandardCharsets.UTF_8);
+            if (!startOfStream.equals(expectedStartOfStream)) {
+                socket.close();
+                return startOfStream;
+            }
+
+            int b;
+            do {
+                b = inputStream.read();
+                if (b < 0) {
+                    throw new IOException("Unexpected end of stream");
+                }
+            } while (b != '>');
+
+            OutputStream outputStream = socket.getOutputStream();
+            outputStream.write(SERVER_STREAM_OPEN_AND_FEATURES.getBytes(StandardCharsets.UTF_8));
+            outputStream.flush();
+            startDraining(socket);
+            return startOfStream;
+        });
+        new Thread(server, "XmppTcpTransportModuleTest Server").start();
+        return server;
+    }
+
     private static ModularXmppClientToServerConnection createConnection(ServerSocket serverSocket) throws IOException {
         ModularXmppClientToServerConnectionConfiguration configuration = ModularXmppClientToServerConnectionConfiguration.builder()
                         .setXmppAddressAndPassword("alice@example.org", "secret")

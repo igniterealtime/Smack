@@ -530,6 +530,10 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
      * @throws InterruptedException if the calling thread was interrupted.
      */
     public synchronized AbstractXMPPConnection connect() throws SmackException, IOException, XMPPException, InterruptedException {
+        // Let a thread which is still about to shut down the previous connection, because of a connection error,
+        // finish first.
+        waitForPendingConnectionErrorNotifications();
+
         // Check if not already connected
         throwAlreadyConnectedExceptionIfAppropriate();
 
@@ -986,12 +990,80 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
     private final Object notifyConnectionErrorMonitor = new Object();
 
     /**
+     * Guards {@link #pendingConnectionErrorNotifications}. This is a leaf lock, nothing else is locked while it is
+     * held.
+     */
+    private final Object pendingConnectionErrorNotificationsLock = new Object();
+
+    /**
+     * The number of threads which are currently within {@link #notifyConnectionError(Exception)}. Such a thread is
+     * potentially about to shut down the connection, for which it requires the monitor of the connection.
+     */
+    private int pendingConnectionErrorNotifications;
+
+    /**
      * Sends out a notification that there was an error with the connection
      * and closes the connection.
      *
      * @param exception the exception that causes the connection close event.
      */
     protected final void notifyConnectionError(final Exception exception) {
+        // Note that the notification is recorded as pending before it is checked if the connection is connected. This
+        // guarantees that connect() either sees the pending notification, or that the notification sees the
+        // connection which connect() established.
+        synchronized (pendingConnectionErrorNotificationsLock) {
+            pendingConnectionErrorNotifications++;
+        }
+        try {
+            handleConnectionError(exception);
+        } finally {
+            synchronized (pendingConnectionErrorNotificationsLock) {
+                pendingConnectionErrorNotifications--;
+            }
+        }
+    }
+
+    private boolean hasPendingConnectionErrorNotifications() {
+        synchronized (pendingConnectionErrorNotificationsLock) {
+            return pendingConnectionErrorNotifications > 0;
+        }
+    }
+
+    /**
+     * Wait until no thread is within {@link #notifyConnectionError(Exception)} any more, or until the reply timeout
+     * elapsed.
+     * <p>
+     * A thread which reports a connection error shuts down the connection, which requires the monitor of the
+     * connection. If this monitor is held by a thread which connects or logs in, then the reporting thread has to
+     * wait, typically until the attempt failed because of the very same connection error. If the connection is then
+     * connected again right away, by a thread which acquires the monitor before the reporting thread does, then the
+     * reporting thread would shut down the new connection once it gets the monitor. And it would still hold the locks
+     * it acquired while it processed the previous connection, for example the one a transport holds while it reads
+     * from the connection. This causes a deadlock if the thread which connects requires such a lock.
+     * </p>
+     * <p>
+     * Note that this method releases the monitor of the connection while it waits, which allows the reporting thread
+     * to proceed. The reporting thread does not notify us once it is finished, as it would require the monitor of the
+     * connection in order to do so, which it may not get for the very same reason. Hence we wait in short slices.
+     * </p>
+     *
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private void waitForPendingConnectionErrorNotifications() throws InterruptedException {
+        assert Thread.holdsLock(this);
+
+        final long deadline = System.currentTimeMillis() + getReplyTimeout();
+        while (hasPendingConnectionErrorNotifications()) {
+            final long remainingMillis = deadline - System.currentTimeMillis();
+            if (remainingMillis <= 0) {
+                LOGGER.warning("Connecting " + this + " even though a connection error is still being handled");
+                return;
+            }
+            wait(Math.min(remainingMillis, 20));
+        }
+    }
+
+    private void handleConnectionError(final Exception exception) {
         synchronized (notifyConnectionErrorMonitor) {
             if (!isConnected()) {
                 LOGGER.log(Level.INFO, "Connection was already disconnected when attempting to handle " + exception,
