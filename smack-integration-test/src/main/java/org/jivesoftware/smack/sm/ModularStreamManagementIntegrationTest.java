@@ -44,6 +44,7 @@ import org.igniterealtime.smack.inttest.AbstractSmackSpecificLowLevelIntegration
 import org.igniterealtime.smack.inttest.SmackIntegrationTestEnvironment;
 import org.igniterealtime.smack.inttest.TestNotPossibleException;
 import org.igniterealtime.smack.inttest.annotations.SmackIntegrationTest;
+import org.igniterealtime.smack.inttest.util.SimpleResultSyncPoint;
 
 import org.jxmpp.jid.EntityFullJid;
 
@@ -160,8 +161,16 @@ public class ModularStreamManagementIntegrationTest extends AbstractSmackSpecifi
                         FromMatchesFilter.createBare(conOne.getUser())));
 
         try {
-            send(body1, conOne, conTwo);
+            Message message1 = buildMessage(body1, conOne, conTwo);
+            SimpleResultSyncPoint message1Acknowledged = new SimpleResultSyncPoint();
+            smModule.addStanzaIdAcknowledgedListener(message1.getStanzaId(),
+                            stanza -> message1Acknowledged.signal());
+            conOne.sendStanza(message1);
             assertMessageWithBodyReceived(body1, collector, conTwo.getUser());
+            // Wait until the server acknowledged the message. Otherwise, if the stream is not resumed, the message
+            // would be sent again after the reconnect, and hence would be received a second time.
+            assertResult(message1Acknowledged, timeout,
+                            "Expected the message '" + body1 + "' sent by " + conOne + " to be acknowledged");
 
             conOne.instantShutdown();
             assertFalse(conOne.isConnected());
@@ -190,11 +199,15 @@ public class ModularStreamManagementIntegrationTest extends AbstractSmackSpecifi
 
     private static void send(String messageString, AbstractXMPPConnection from, XMPPConnection to)
                     throws NotConnectedException, InterruptedException {
-        Message message = from.getStanzaFactory().buildMessageStanza()
+        Message message = buildMessage(messageString, from, to);
+        from.sendStanza(message);
+    }
+
+    private static Message buildMessage(String messageString, AbstractXMPPConnection from, XMPPConnection to) {
+        return from.getStanzaFactory().buildMessageStanza()
                         .to(to.getUser())
                         .setBody(messageString)
                         .build();
-        from.sendStanza(message);
     }
 
     private static void assertMessageWithBodyReceived(String body, StanzaCollector collector, EntityFullJid recipient) throws InterruptedException {
