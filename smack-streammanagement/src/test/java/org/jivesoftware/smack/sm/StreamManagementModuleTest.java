@@ -282,6 +282,18 @@ public class StreamManagementModuleTest extends SmackTestSuite {
     }
 
     @Test
+    public void lowerHandledCountIsConnectionError() throws Exception {
+        enableStreamManagement(true);
+        handOver(message("first"), message("second"));
+        connectionInternal.receive(new AckAnswer(2));
+        assertNull(connectionInternal.connectionError);
+
+        // The server reports a lower number of handled stanzas than it did before.
+        connectionInternal.receive(new AckAnswer(1));
+        assertInstanceOf(StreamManagementCounterError.class, connectionInternal.connectionError);
+    }
+
+    @Test
     public void unexpectedNonzasAreIgnored() throws Exception {
         // Those are not the response to a request.
         connectionInternal.receive(new Enabled(SM_ID, true));

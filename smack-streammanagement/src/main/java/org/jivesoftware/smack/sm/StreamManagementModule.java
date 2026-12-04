@@ -132,8 +132,6 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
      */
     private static final int UNACKNOWLEDGED_STANZAS_HIGH_WATER_MARK = (int) (0.3 * MAX_UNACKNOWLEDGED_STANZAS);
 
-    private static final long MASK_32_BIT = 0xFFFFFFFFL;
-
     private enum PendingRequest {
         none,
         enable,
@@ -605,7 +603,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         assert Thread.holdsLock(smLock);
 
         // Note that the counter wraps around after 2^32-1.
-        long ackedStanzasCount = (handledCount - serverHandledStanzasCount) & MASK_32_BIT;
+        long ackedStanzasCount = SMUtils.calculateDelta(handledCount, serverHandledStanzasCount);
 
         // If the server acknowledged a stanza, then it must be in the unacknowledged stanzas queue. Note that this is
         // checked before the queue is modified, as not every caller considers this error to be fatal. In this case,
@@ -1633,8 +1631,8 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                         // success element.
                         long handledStanzasCount = 0;
                         if (clientHandledStanzasCountAtSasl2Success >= 0) {
-                            handledStanzasCount = (clientHandledStanzasCount - clientHandledStanzasCountAtSasl2Success)
-                                            & MASK_32_BIT;
+                            handledStanzasCount = SMUtils.calculateDelta(clientHandledStanzasCount,
+                                            clientHandledStanzasCountAtSasl2Success);
                         }
                         applyEnabled((Enabled) enabled, handledStanzasCount, result.getBoundFullJid());
                         // Likewise, the server counts the stanzas it receives from now on. This includes the stanzas
