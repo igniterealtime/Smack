@@ -85,6 +85,7 @@ import org.jivesoftware.smack.sm.packet.StreamManagement.StreamManagementFeature
 import org.jivesoftware.smack.sm.predicates.Predicate;
 import org.jivesoftware.smack.util.StringUtils;
 
+import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.EntityFullJid;
 
 /**
@@ -198,11 +199,32 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     private final Deque<Stanza> stanzasToResend = new ArrayDeque<>();
 
     /**
+     * The user who sent the stanzas in {@link #unacknowledgedStanzas} and {@link #stanzasToResend}, or
+     * <code>null</code> if there was none so far. Nothing prevents the user of a connection from logging in as a
+     * different user later on.
+     */
+    private EntityBareJid stanzasOwner;
+
+    /**
      * The stanzas which have not been acknowledged in a previous stream management session that could not be
      * resumed. They are either sent again, or handed to the stanza dropped listeners, once a new stream got
-     * established.
+     * established, unless the new stream belongs to a different user.
      */
-    private final Deque<Stanza> previouslyUnacknowledgedStanzas = new ArrayDeque<>();
+    private final Deque<StanzaOfPreviousSession> previouslyUnacknowledgedStanzas = new ArrayDeque<>();
+
+    /**
+     * A stanza of a previous stream management session, together with the user who sent it. Note that the user has
+     * to be recorded per stanza, as the stanzas of one user may outlive the session of another user.
+     */
+    private static final class StanzaOfPreviousSession {
+        private final Stanza stanza;
+        private final EntityBareJid owner;
+
+        private StanzaOfPreviousSession(Stanza stanza, EntityBareJid owner) {
+            this.stanza = stanza;
+            this.owner = owner;
+        }
+    }
 
     /**
      * Whether the connection is disconnected but the stream is resumable.
@@ -432,6 +454,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         // differently in the meantime.
         smSessionId = sessionId;
         smSessionJid = sessionJid;
+        // The stanzas which are recorded from now on are sent by this user. Note that the stanzas of a previous
+        // session have been set aside at this point.
+        stanzasOwner = sessionJid != null ? sessionJid.asEntityBareJid() : null;
         smServerMaxResumptionTime = enabled.getMaxResumptionTime();
         clientHandledStanzasCount = handledStanzasCount;
         disconnectTimestampMillis = -1;
@@ -1014,7 +1039,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                         // Usually everything was sent prior the stream was closed. But if not, then the stanzas we
                         // still wanted to send again must not stay priority elements, as otherwise they would be
                         // sent right after the next connection got connected, ahead of its stream open.
-                        previouslyUnacknowledgedStanzas.addAll(stanzasToResend);
+                        addToStanzasOfPreviousSession(stanzasToResend);
                         stanzasToResend.clear();
                     }
                     stanzasSentWhileRequestPending.clear();
@@ -1026,7 +1051,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 if (wasTrackingOutgoingStanzas) {
                     unacknowledgedStanzas.addAll(stanzasToResend);
                 } else {
-                    previouslyUnacknowledgedStanzas.addAll(stanzasToResend);
+                    addToStanzasOfPreviousSession(stanzasToResend);
                 }
                 stanzasToResend.clear();
 
@@ -1075,6 +1100,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         stanzasToResend.clear();
         previouslyUnacknowledgedStanzas.clear();
         stanzasSentWhileRequestPending.clear();
+        stanzasOwner = null;
     }
 
     private void forgetSmSession() {
@@ -1267,10 +1293,24 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     private void moveStanzasOfPreviousSession() {
         assert Thread.holdsLock(smLock);
 
-        previouslyUnacknowledgedStanzas.addAll(unacknowledgedStanzas);
-        previouslyUnacknowledgedStanzas.addAll(stanzasToResend);
+        addToStanzasOfPreviousSession(unacknowledgedStanzas);
+        addToStanzasOfPreviousSession(stanzasToResend);
         unacknowledgedStanzas.clear();
         stanzasToResend.clear();
+    }
+
+    /**
+     * Add the given stanzas, which are either unacknowledged stanzas or stanzas we wanted to send again, to the
+     * stanzas of the previous session. This records the user who sent them.
+     *
+     * @param stanzas the stanzas to add.
+     */
+    private void addToStanzasOfPreviousSession(Collection<Stanza> stanzas) {
+        assert Thread.holdsLock(smLock);
+
+        for (Stanza stanza : stanzas) {
+            previouslyUnacknowledgedStanzas.add(new StanzaOfPreviousSession(stanza, stanzasOwner));
+        }
     }
 
     /**
@@ -1297,24 +1337,56 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     /**
      * Take care of the stanzas which have not been acknowledged in a previous stream management session. If there are
      * stanza dropped listeners, then they are informed about the stanzas. Otherwise, the stanzas are sent again.
+     * <p>
+     * This only applies to the stanzas which were sent by the user of the new stream. The stanzas of a different user
+     * are discarded: they must not be sent again via the new stream, as they would be sent in the name of the wrong
+     * user. And for the same reason they are not handed to the stanza dropped listeners, which typically send the
+     * stanzas again.
+     * </p>
      */
     void handleStanzasOfPreviousSession() {
         final boolean informStanzaDroppedListeners = !stanzaDroppedListeners.isEmpty();
+        final EntityFullJid connectionUser = connectionInternal.connection.getUser();
 
         List<Stanza> droppedStanzas;
+        int stanzasOfDifferentUser = 0;
         synchronized (smLock) {
             if (previouslyUnacknowledgedStanzas.isEmpty()) {
                 return;
             }
 
+            // The user of the new stream. If stream management got enabled for the new stream, then this is the JID
+            // of its session. Note that, if stream management was enabled inline, the user of the connection is not
+            // necessarily set at this point.
+            final EntityFullJid user = smSessionJid != null ? smSessionJid : connectionUser;
+            if (user == null) {
+                // There is no way to determine if the stanzas belong to the user of the stream, so keep them.
+                return;
+            }
+            final EntityBareJid owner = user.asEntityBareJid();
+
+            List<Stanza> stanzas = new ArrayList<>(previouslyUnacknowledgedStanzas.size());
+            for (StanzaOfPreviousSession stanzaOfPreviousSession : previouslyUnacknowledgedStanzas) {
+                if (stanzaOfPreviousSession.owner != null && !stanzaOfPreviousSession.owner.equals(owner)) {
+                    stanzasOfDifferentUser++;
+                    continue;
+                }
+                stanzas.add(stanzaOfPreviousSession.stanza);
+            }
+            previouslyUnacknowledgedStanzas.clear();
+
             if (!informStanzaDroppedListeners) {
-                stanzasToResend.addAll(previouslyUnacknowledgedStanzas);
-                previouslyUnacknowledgedStanzas.clear();
+                stanzasToResend.addAll(stanzas);
+                stanzasOwner = owner;
                 droppedStanzas = null;
             } else {
-                droppedStanzas = new ArrayList<>(previouslyUnacknowledgedStanzas);
-                previouslyUnacknowledgedStanzas.clear();
+                droppedStanzas = stanzas;
             }
+        }
+
+        if (stanzasOfDifferentUser > 0) {
+            LOGGER.warning("Discarding " + stanzasOfDifferentUser + " unacknowledged stanzas of "
+                            + connectionInternal.connection + ", as they were sent by a different user");
         }
 
         if (droppedStanzas == null) {

@@ -666,6 +666,117 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertEquals(Arrays.asList(first, second), dropped);
     }
 
+    /**
+     * Nothing prevents the user of a connection from logging in as a different user. The stanzas of a previous
+     * stream management session must not be sent again in this case, as they would be sent in the name of the wrong
+     * user.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzasOfPreviousSessionAreNotSentAgainForDifferentUser() throws Exception {
+        enableStreamManagement(true);
+        handOver(message("not-handled"));
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        // Another user logs in. The stream of the previous user can not be resumed.
+        connectionInternal.handOver(module.prepareResume());
+        connectionInternal.receive(new Failed());
+        when(connectionInternal.connection.getUser()).thenReturn(JidTestUtil.FULL_JID_2_RESOURCE_1);
+
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertFalse(connectionInternal.hasPriorityElement());
+
+        // The stanzas were discarded, they are not sent if the previous user logs in again later on.
+        when(connectionInternal.connection.getUser()).thenReturn(JID);
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertFalse(connectionInternal.hasPriorityElement());
+    }
+
+    @Test
+    public void stanzasOfPreviousSessionAreNotHandedToStanzaDroppedListenersForDifferentUser() throws Exception {
+        List<Stanza> dropped = new ArrayList<>();
+        module.addStanzaDroppedListener(dropped::add);
+
+        enableStreamManagement(false);
+        handOver(message("not-handled"));
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        // Another user logs in and stream management gets enabled for the new stream.
+        when(connectionInternal.connection.getUser()).thenReturn(JidTestUtil.FULL_JID_2_RESOURCE_1);
+        enableStreamManagement(false);
+        module.handleStanzasOfPreviousSession();
+        // The listeners typically send the stanzas again, hence they are not informed.
+        assertTrue(dropped.isEmpty());
+        assertFalse(connectionInternal.hasPriorityElement());
+    }
+
+    @Test
+    public void stanzasOfPreviousSessionAreSentAgainForSameUserWithDifferentResource() throws Exception {
+        enableStreamManagement(false);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        when(connectionInternal.connection.getUser()).thenReturn(JidTestUtil.FULL_JID_1_RESOURCE_2);
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+    }
+
+    /**
+     * The stanzas of one user may outlive the session of another user, namely if the login of the other user fails
+     * after stream management got enabled, but before the stanzas of the previous session were taken care of. They
+     * must still not be sent in the name of the other user later on.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzasOfPreviousSessionOutliveSessionOfDifferentUser() throws Exception {
+        enableStreamManagement(false);
+        handOver(message("not-handled-of-first-user"));
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        // Another user logs in. Stream management gets enabled, but the connection is lost before the stanzas of the
+        // previous session were taken care of.
+        when(connectionInternal.connection.getUser()).thenReturn(JidTestUtil.FULL_JID_2_RESOURCE_1);
+        enableStreamManagement(true);
+        Message notHandledOfSecondUser = message("not-handled-of-second-user");
+        handOver(notHandledOfSecondUser);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        // The stream of the second user can not be resumed, so a new stream is established.
+        connectionInternal.handOver(module.prepareResume());
+        connectionInternal.receive(new Failed());
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandledOfSecondUser, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
+    @Test
+    public void stanzasOfPreviousSessionAreNotSentAgainForDifferentUserInline() throws Exception {
+        enableStreamManagementInline(SM_ID);
+        handOver(message("not-handled"));
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JidTestUtil.FULL_JID_2_RESOURCE_1, null));
+
+        // The server could not resume the stream. It bound a resource of a different user, for which it enabled
+        // stream management.
+        Bind2Elements.Bound bound = new Bind2Elements.Bound(null,
+                        Collections.singletonList(new Enabled("another-sm-id", true)));
+        hook.onSasl2Success(sasl2Result(JidTestUtil.FULL_JID_2_RESOURCE_1, new Failed(), bound), extensions);
+
+        assertTrue(module.isSmEnabled());
+        assertFalse(connectionInternal.hasPriorityElement());
+    }
+
     @Test
     public void streamErrorEndsSession() throws Exception {
         enableStreamManagement(true);
