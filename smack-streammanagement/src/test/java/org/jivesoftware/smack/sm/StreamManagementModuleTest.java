@@ -562,6 +562,26 @@ public class StreamManagementModuleTest extends SmackTestSuite {
     }
 
     @Test
+    public void throwingStanzaDroppedListenerDoesNotAffectOtherListenersAndStanzas() throws Exception {
+        List<Stanza> dropped = new ArrayList<>();
+        module.addStanzaDroppedListener(stanza -> {
+            throw new IllegalStateException("Thrown by test stanza dropped listener");
+        });
+        module.addStanzaDroppedListener(dropped::add);
+
+        enableStreamManagement(false);
+        Message first = message("first");
+        Message second = message("second");
+        handOver(first, second);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        module.prepareNewStream(true);
+        // The exception of the listener must not propagate, as this would abort the login.
+        module.handleStanzasOfPreviousSession();
+        assertEquals(Arrays.asList(first, second), dropped);
+    }
+
+    @Test
     public void streamErrorEndsSession() throws Exception {
         enableStreamManagement(true);
         handOver(message("first"));

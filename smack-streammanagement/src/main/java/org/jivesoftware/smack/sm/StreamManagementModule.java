@@ -697,6 +697,10 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             listener.processStanza(stanza);
         } catch (InterruptedException | NotConnectedException | NotLoggedInException e) {
             LOGGER.log(Level.FINER, "Received exception", e);
+        } catch (RuntimeException e) {
+            // The listeners are provided by the user. An exception of a listener must neither affect the other
+            // listeners nor the thread which invokes them, which may be the thread that performs the login.
+            LOGGER.log(Level.WARNING, "Stanza listener " + listener + " threw", e);
         }
     }
 
