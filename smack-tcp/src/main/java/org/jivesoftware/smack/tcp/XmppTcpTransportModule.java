@@ -375,7 +375,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
         long callbackBytesRead = 0;
         long callbackBytesWritten = 0;
-        RuntimeException runtimeException = null;
 
         try {
             if (!selectedSelectionKey.isValid()) {
@@ -687,22 +686,20 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 }
             }
         } catch (RuntimeException e) {
-            runtimeException = e;
+            // This callback is invoked by a reactor thread, which is shared by multiple connections, hence the
+            // exception must not propagate. The state of the stream is undefined at this point, so there is no way
+            // to carry on: report a connection error, which closes the connection. The error is reported while the
+            // lock of this callback is held, like the other connection errors of this callback, so that the callback
+            // is not finished before its error was handled. Note that we deliberately do not set the interest ops of
+            // the selection key again, as the next callback may throw as well.
+            LOGGER.log(Level.WARNING, "Runtime exception in the channel selected callback of " + this, e);
+            connectionInternal.notifyConnectionError(e);
+            return;
         } finally {
             totalBytesWritten += callbackBytesWritten;
             totalBytesRead += callbackBytesRead;
 
             channelSelectedCallbackLock.unlock();
-        }
-
-        if (runtimeException != null) {
-            // This callback is invoked by a reactor thread, which is shared by multiple connections, hence the
-            // exception must not propagate. The state of the stream is undefined at this point, so there is no way
-            // to carry on: report a connection error, which closes the connection. Note that we deliberately do not
-            // set the interest ops of the selection key again, as the next callback may throw as well.
-            LOGGER.log(Level.WARNING, "Runtime exception in the channel selected callback of " + this, runtimeException);
-            connectionInternal.notifyConnectionError(runtimeException);
-            return;
         }
 
         // Indicate that there is no reactor thread racing towards handling this selection key. Note that we use the
