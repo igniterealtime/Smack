@@ -173,11 +173,16 @@ public abstract class ModularXmppClientToServerConnectionInternal {
     public abstract void notifyDataReceived();
 
     /**
-     * Check if there are outgoing top-level stream elements which the transport should send. If this method returns
-     * <code>true</code>, then {@link #pollNextOutgoingElement()} returns an element, unless the connection got shut
-     * down in between.
+     * Check if there are outgoing top-level stream elements which the transport should send.
+     * <p>
+     * A result of <code>true</code> is only a hint: {@link #pollNextOutgoingElement()} may nevertheless return
+     * <code>null</code>, for example because an {@link OutgoingElementHook} put the outgoing queue on hold, or because
+     * the connection got shut down in between. Hence a transport must not rely on getting an element after this
+     * method returned <code>true</code>. If this method returned <code>false</code>, then the transport is notified
+     * once there are outgoing elements.
+     * </p>
      *
-     * @return <code>true</code> if there are outgoing elements.
+     * @return <code>true</code> if there are currently outgoing elements.
      */
     public abstract boolean hasPendingOutgoingElements();
 
@@ -186,6 +191,13 @@ public abstract class ModularXmppClientToServerConnectionInternal {
      * element of an {@link OutgoingElementHook} or the next element of the connection's outgoing queue. Transports
      * must retrieve the elements exclusively via this method, and they must send the elements in the order in which
      * this method returned them.
+     * <p>
+     * This method may return <code>null</code> at any time, even right after {@link #hasPendingOutgoingElements()}
+     * returned <code>true</code>, and even if the outgoing queue of the connection is not empty. Transports have to
+     * retrieve elements until this method returns <code>null</code>, as elements which become available while an
+     * element is retrieved are not necessarily announced. After this method returned <code>null</code>, the transport
+     * is notified once there are outgoing elements again.
+     * </p>
      *
      * @return the next element to send or <code>null</code> if there is currently none.
      */
