@@ -2080,12 +2080,23 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         long ackedStanzasCount = SMUtils.calculateDelta(handledCount, serverHandledStanzasCount);
         // The server can not acknowledge more stanzas than there are unacknowledged ones. But the delta is larger, up
         // to 2^32-1, if the server reports an invalid count, for example one which is lower than the previous one.
-        // Hence the delta must not be used as capacity (SMACK-721). The invalid count is reported below, once the
-        // unacknowledged stanzas are exhausted.
-        final List<Stanza> ackedStanzas = new ArrayList<>(
-                        (int) Math.min(ackedStanzasCount, unacknowledgedStanzas.size()));
+        // Hence the delta is compared with the number of unacknowledged stanzas before it is used as capacity
+        // (SMACK-721), and before the first stanza is removed: the error may be ignored, if the connection is shut
+        // down in the meantime, in which case the session and its unacknowledged stanzas are kept.
+        final BlockingQueue<Stanza> unackedStanzas = unacknowledgedStanzas;
+        final int unackedStanzasCount = unackedStanzas != null ? unackedStanzas.size() : 0;
+        if (ackedStanzasCount > unackedStanzasCount) {
+            List<Stanza> outstandingStanzas = new ArrayList<>(unackedStanzasCount);
+            if (unackedStanzas != null) {
+                outstandingStanzas.addAll(unackedStanzas);
+            }
+            throw new StreamManagementCounterError(handledCount, serverHandledStanzasCount, ackedStanzasCount,
+                            outstandingStanzas);
+        }
+
+        final List<Stanza> ackedStanzas = new ArrayList<>((int) ackedStanzasCount);
         for (long i = 0; i < ackedStanzasCount; i++) {
-            Stanza ackedStanza = unacknowledgedStanzas.poll();
+            Stanza ackedStanza = unackedStanzas.poll();
             // If the server ack'ed a stanza, then it must be in the
             // unacknowledged stanza queue. There can be no exception.
             if (ackedStanza == null) {

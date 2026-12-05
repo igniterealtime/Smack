@@ -18,8 +18,10 @@ package org.jivesoftware.smack.tcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -28,6 +30,7 @@ import java.io.Reader;
 import java.io.StringReader;
 import java.io.Writer;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +49,7 @@ import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.sm.StreamManagementException.StreamManagementCounterError;
 import org.jivesoftware.smack.tcp.XMPPTCPConnection.PacketWriter;
 import org.jivesoftware.smack.util.ExceptionUtil;
 
@@ -382,6 +386,43 @@ public class PacketWriterTest {
         }
         finally {
             c.output.unblockWrites();
+            c.packetWriter.shutdown(true);
+        }
+    }
+
+    /**
+     * An invalid handled count, that is, one which is lower than the previous one or which acknowledges more stanzas
+     * than there are unacknowledged ones, must be reported without removing unacknowledged stanzas: the error is not
+     * fatal in every case, and the stanzas of the session are then still required.
+     *
+     * @throws Exception in case of an exception.
+     */
+    @Test
+    public void shouldKeepUnacknowledgedStanzasOnInvalidHandledCountTest() throws Exception {
+        final SmConnection c = new SmConnection(3, true);
+        try {
+            c.processHandledCount(2);
+            assertEquals(1, c.unacknowledgedStanzas.size());
+
+            // A handled count which is lower than the previous one, and one which is too high.
+            for (long invalidHandledCount : new long[] { 1, 4 }) {
+                InvocationTargetException exception = assertThrows(InvocationTargetException.class,
+                                () -> c.processHandledCount(invalidHandledCount));
+                StreamManagementCounterError counterError = assertInstanceOf(StreamManagementCounterError.class,
+                                exception.getCause());
+                assertEquals(1, counterError.getOutstandingStanzasCount());
+                assertEquals(1, c.unacknowledgedStanzas.size());
+            }
+
+            // The invalid counts did not change the last known handled count either.
+            c.processHandledCount(3);
+            assertTrue(c.unacknowledgedStanzas.isEmpty());
+
+            // An acknowledgement which acknowledges nothing is fine even if there is no queue (any more).
+            setField(XMPPTCPConnection.class, c.connection, "unacknowledgedStanzas", null);
+            c.processHandledCount(3);
+        }
+        finally {
             c.packetWriter.shutdown(true);
         }
     }
