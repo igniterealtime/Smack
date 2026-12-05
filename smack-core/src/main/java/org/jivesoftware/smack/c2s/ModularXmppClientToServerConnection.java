@@ -1716,7 +1716,17 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             outgoingElementsQueue.drainTo(unsentElements);
             for (TopLevelStreamElement unsentElement : unsentElements) {
                 for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
-                    if (outgoingElementHook.offerWhileDisconnected(unsentElement)) {
+                    boolean accepted;
+                    try {
+                        accepted = outgoingElementHook.offerWhileDisconnected(unsentElement);
+                    } catch (RuntimeException e) {
+                        // A hook which throws must not replace the exception which let the attempt to connect fail,
+                        // and it must not keep the remaining elements from being offered.
+                        LOGGER.log(Level.WARNING, "Outgoing element hook " + outgoingElementHook.getClass().getName()
+                                        + " threw when it was offered an unsent element of " + this, e);
+                        accepted = false;
+                    }
+                    if (accepted) {
                         break;
                     }
                 }

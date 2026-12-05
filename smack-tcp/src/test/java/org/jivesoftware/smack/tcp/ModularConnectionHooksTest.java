@@ -62,6 +62,7 @@ import org.jivesoftware.smack.packet.AbstractStreamOpen;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.packet.StanzaBuilder;
+import org.jivesoftware.smack.packet.TlsProceed;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
@@ -599,7 +600,10 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
     public void unsentElementsAreOfferedToHookIfConnectFails() throws Exception {
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             ModularXmppClientToServerConnection connection = createConnection(serverSocket);
-            connection.setReplyTimeout(2000);
+            // The attempt to connect must not fail because of a timeout, as it would then depend on the timing whether
+            // the element below is sent while the connection still tries to connect. Hence use a reply timeout which
+            // is larger than the timeout of this test.
+            connection.setReplyTimeout(120_000);
             HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
             module.acceptElementsWhileDisconnected = true;
 
@@ -615,7 +619,9 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                     return e;
                 }
             });
-            new Thread(connect, "ModularConnectionHooksTest Connect").start();
+            Thread connectThread = new Thread(connect, "ModularConnectionHooksTest Connect");
+            connectThread.setDaemon(true);
+            connectThread.start();
 
             // Wait until the stream open was handed to the transport, then hold the outgoing queue, so that the
             // nonza below is not sent.
@@ -624,13 +630,65 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
             connection.sendNonza(Compressed.INSTANCE);
             assertTrue(module.offeredWhileDisconnected.isEmpty());
 
+            // The server closes the TCP connection, which lets the attempt to connect fail.
+            silentServer.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS).close();
             assertInstanceOf(SmackException.class, connect.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
-            silentServer.get().close();
 
             assertFalse(connection.isConnected());
             assertEquals(Collections.singletonList(Compressed.INSTANCE), module.offeredWhileDisconnected);
             // The hook is not notified about a disconnect, as the connection was never connected.
             assertTrue(module.afterDisconnects.isEmpty());
+        }
+    }
+
+    /**
+     * If a hook throws when it is offered an element which could not be sent because the attempt to connect failed,
+     * then the attempt still fails with its original exception, and the remaining elements are still offered.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectFailureIsKeptIfHookThrowsForUnsentElement() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            // See unsentElementsAreOfferedToHookIfConnectFails() for the reply timeout.
+            connection.setReplyTimeout(120_000);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+            module.acceptElementsWhileDisconnected = true;
+
+            // A server which accepts the TCP connection, but never opens the stream.
+            FutureTask<Socket> silentServer = new FutureTask<>(() -> serverSocket.accept());
+            new Thread(silentServer, "ModularConnectionHooksTest Silent Server").start();
+
+            FutureTask<Exception> connect = new FutureTask<>(() -> {
+                try {
+                    connection.connect();
+                    return null;
+                } catch (Exception e) {
+                    return e;
+                }
+            });
+            Thread connectThread = new Thread(connect, "ModularConnectionHooksTest Connect");
+            connectThread.setDaemon(true);
+            connectThread.start();
+
+            // Wait until the stream open was handed to the transport, then hold the outgoing queue, so that the
+            // elements below are not sent.
+            waitFor(() -> !module.getHandedToTransport().isEmpty(), "the stream open to be sent");
+            module.holdOutgoingQueue = true;
+            connection.sendNonza(Compressed.INSTANCE);
+            connection.sendNonza(TlsProceed.INSTANCE);
+            assertTrue(module.offeredWhileDisconnected.isEmpty());
+
+            // The hook throws once the first of the two elements is offered.
+            module.throwWhenOfferedWhileDisconnected = Compressed.INSTANCE;
+
+            // The server closes the TCP connection, which lets the attempt to connect fail.
+            silentServer.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS).close();
+            assertInstanceOf(SmackException.class, connect.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+
+            assertFalse(connection.isConnected());
+            assertEquals(Collections.singletonList(TlsProceed.INSTANCE), module.offeredWhileDisconnected);
         }
     }
 
@@ -759,6 +817,11 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         private final CountDownLatch handoverBlocked = new CountDownLatch(1);
         private final CountDownLatch continueHandover = new CountDownLatch(1);
 
+        /**
+         * If set, then the hook throws when this element is offered while the connection is disconnected.
+         */
+        private volatile TopLevelStreamElement throwWhenOfferedWhileDisconnected;
+
         private volatile boolean throwInBeforeStreamClose;
         private volatile int throwingBeforeStreamCloseCount;
         private volatile int beforeStreamCloseCount;
@@ -827,6 +890,9 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
 
                 @Override
                 public boolean offerWhileDisconnected(TopLevelStreamElement element) {
+                    if (element.equals(throwWhenOfferedWhileDisconnected)) {
+                        throw new IllegalStateException("Test exception thrown by an outgoing element hook");
+                    }
                     if (!acceptElementsWhileDisconnected) {
                         return false;
                     }
