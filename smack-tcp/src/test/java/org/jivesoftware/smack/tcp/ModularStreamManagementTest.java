@@ -500,9 +500,13 @@ public class ModularStreamManagementTest extends SmackTestSuite {
                 smModule.removeAllRequestAckPredicates();
 
                 // Note that this thread blocks once the outgoing queue of the connection is full.
+                CompletableFuture<Thread> stanzaAboveMaximumQueued = new CompletableFuture<>();
                 FutureTask<Void> sender = run(() -> {
                     for (int i = 1; i <= messageCount; i++) {
                         connection.sendStanza(message("message-" + i));
+                        if (i == maxUnacknowledgedStanzas + 1) {
+                            stanzaAboveMaximumQueued.complete(Thread.currentThread());
+                        }
                     }
                     return null;
                 });
@@ -513,8 +517,23 @@ public class ModularStreamManagementTest extends SmackTestSuite {
                 server.expect("<message [^>]*id='message-" + maxUnacknowledgedStanzas + "'.*?</message>");
                 server.expectString(ACK_REQUEST);
 
-                Thread.sleep(250);
+                // The first stanza above the maximum is now in the outgoing queue of the connection.
+                Thread senderThread = stanzaAboveMaximumQueued.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                // Let the client answer two acknowledgement requests, one after the other. The answers are sent even
+                // though no further stanzas are sent. And the client asks for the next element to send after it wrote
+                // the first answer, which is before it reads the second request. Hence a stanza which is not
+                // withheld would be sent ahead of the second answer.
+                final String ackAnswer = "<a xmlns='" + SM_NAMESPACE + "' h='0'/>";
+                server.send(ACK_REQUEST);
+                server.expectString(ackAnswer);
+                server.send(ACK_REQUEST);
+                server.expectString(ackAnswer);
                 assertFalse(server.hasReceived("id='message-" + (maxUnacknowledgedStanzas + 1) + "'"));
+
+                // The sender eventually blocks, because the outgoing queue is full.
+                waitFor(() -> senderThread.getState() == Thread.State.WAITING,
+                                "the sender to block on the full outgoing queue");
                 assertFalse(sender.isDone());
 
                 // The server acknowledges all stanzas it received.
