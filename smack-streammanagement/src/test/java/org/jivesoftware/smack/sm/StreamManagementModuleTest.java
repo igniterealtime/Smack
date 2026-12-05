@@ -855,6 +855,147 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertNull(connectionInternal.pollPriorityElement());
     }
 
+    /**
+     * The server can only have terminated the stream because of the request to resume the session if it potentially
+     * received the request. Hence the session is still resumable if the server terminates the stream before the
+     * request was handed to the transport.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorBeforeResumptionRequestWasHandedOverKeepsSession() throws Exception {
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new IOException("Connection reset"),
+                        Collections.emptyList());
+
+        // The resumption is requested, but the server terminates the stream while the request is still in the
+        // outgoing queue of the connection.
+        Resume resume = module.prepareResume();
+        module.resetResumeRequest();
+        StreamError streamError = new StreamError(StreamError.Condition.system_shutdown, null, null, null);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new StreamErrorException(streamError),
+                        Collections.singletonList(resume));
+        assertTrue(module.isDisconnectedButSmResumptionPossible());
+        assertTrue(connectionInternal.outgoingElementHook.acceptsElementsWhileDisconnected());
+
+        connectionInternal.handOver(module.prepareResume());
+        connectionInternal.receive(new Resumed(0, SM_ID));
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+    }
+
+    /**
+     * Like {@link #streamErrorBeforeResumptionRequestWasHandedOverKeepsSession()}, but the resumption is requested
+     * inline with SASL2.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorBeforeInlineResumptionRequestWasHandedOverKeepsSession() throws Exception {
+        enableStreamManagement(true);
+        handOver(message("not-handled"));
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new IOException("Connection reset"),
+                        Collections.emptyList());
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        assertTrue(getInlineResume(extensions) != null);
+        // The server terminates the stream before the authenticate element was handed to the transport.
+        module.resetInlineRequest();
+        StreamError streamError = new StreamError(StreamError.Condition.system_shutdown, null, null, null);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new StreamErrorException(streamError),
+                        Collections.emptyList());
+        assertTrue(module.isDisconnectedButSmResumptionPossible());
+    }
+
+    /**
+     * A request to resume the session which was given up, but which was handed to the transport nevertheless, was
+     * potentially received by the server. Hence a stream error ends the session in this case.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorAfterGivenUpResumptionRequestWasHandedOverEndsSession() throws Exception {
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new IOException("Connection reset"),
+                        Collections.emptyList());
+
+        Resume resume = module.prepareResume();
+        module.resetResumeRequest();
+        connectionInternal.handOver(resume);
+        StreamError streamError = new StreamError(StreamError.Condition.internal_server_error, null, null, null);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new StreamErrorException(streamError),
+                        Collections.emptyList());
+        assertFalse(module.isSmResumptionPossible());
+        assertFalse(module.isDisconnectedButSmResumptionPossible());
+    }
+
+    /**
+     * Like {@link #streamErrorAfterGivenUpResumptionRequestWasHandedOverEndsSession()}, but the resumption is requested
+     * inline with SASL2. The stanzas of the session are kept.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorAfterGivenUpInlineResumptionRequestWasHandedOverEndsSession() throws Exception {
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new IOException("Connection reset"),
+                        Collections.emptyList());
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        module.resetInlineRequest();
+        connectionInternal.handOver(new Sasl2Nonza.Authenticate("ANONYMOUS", null, null, extensions));
+        StreamError streamError = new StreamError(StreamError.Condition.internal_server_error, null, null, null);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new StreamErrorException(streamError),
+                        Collections.emptyList());
+        assertFalse(module.isSmResumptionPossible());
+        assertFalse(module.isDisconnectedButSmResumptionPossible());
+
+        // The stanzas are sent again via the next stream.
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+    }
+
+    /**
+     * An authenticate element of SASL2 which only requests to enable stream management, inline with the resource
+     * binding, is not a request to resume the session. Hence a stream error which follows it does not end the session.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorAfterInlineEnableRequestKeepsSession() throws Exception {
+        enableStreamManagement(true);
+        handOver(message("not-handled"));
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new IOException("Connection reset"),
+                        Collections.emptyList());
+
+        // The server announces that stream management can be enabled inline, but not that a stream can be resumed
+        // inline.
+        Bind2Elements.Bind bindFeature = new Bind2Elements.Bind(Collections.singleton(StreamManagement.NAMESPACE));
+        Sasl2Feature sasl2Feature = new Sasl2Feature(Collections.singletonList("ANONYMOUS"),
+                        Collections.singletonList(bindFeature));
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2Feature, null, extensions);
+        assertNull(getInlineResume(extensions));
+        assertTrue(getInlineEnable(extensions) != null);
+        connectionInternal.handOver(new Sasl2Nonza.Authenticate("ANONYMOUS", null, null, extensions));
+
+        StreamError streamError = new StreamError(StreamError.Condition.system_shutdown, null, null, null);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new StreamErrorException(streamError),
+                        Collections.emptyList());
+        assertTrue(module.isDisconnectedButSmResumptionPossible());
+    }
+
     @Test
     public void disconnectOfStreamWithoutStreamManagementKeepsSession() throws Exception {
         enableStreamManagement(true);

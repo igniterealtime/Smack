@@ -295,8 +295,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     private PendingRequest pendingRequest = PendingRequest.none;
 
     /**
-     * Whether the resumption of the stream management session was requested via the stream of the current connection.
-     * Unlike {@link #pendingRequest}, this is not reset if the state which issued the request is reset.
+     * Whether a request to resume the stream management session was handed to the transport of the current
+     * connection, that is, whether the server potentially received such a request via the current stream. Unlike
+     * {@link #pendingRequest}, this is not reset if the state which issued the request is reset.
      */
     private boolean resumptionRequestedOnCurrentStream;
 
@@ -827,6 +828,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     // stanzas have to be recorded from now on.
                     trackingOutgoingStanzas = true;
                 } else if (element instanceof Resume) {
+                    // The server potentially receives the request from now on, even if it was given up in the
+                    // meantime.
+                    resumptionRequestedOnCurrentStream = true;
                     // If the server resumes the stream, then it counts the stanzas it receives after 'resume'. Note
                     // that the request may no longer be pending, if it was given up before it was sent.
                     if (pendingRequest == PendingRequest.resume) {
@@ -836,6 +840,10 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     // The same is true if the stream is resumed, or if stream management is enabled, inline.
                     if (inlineRequestPending) {
                         resultOfRequestOnWirePending = true;
+                    }
+                    if (((Sasl2Nonza.Authenticate) element).hasExtension(Resume.QNAME)) {
+                        // The server potentially receives the inline request to resume the stream from now on.
+                        resumptionRequestedOnCurrentStream = true;
                     }
                 } else if (element instanceof AbstractStreamClose) {
                     closingStreamElementHandedOver = true;
@@ -1338,7 +1346,6 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         synchronized (smLock) {
             requestResponse = null;
             pendingRequest = PendingRequest.resume;
-            resumptionRequestedOnCurrentStream = true;
             return new Resume(clientHandledStanzasCount, smSessionId);
         }
     }
@@ -1704,7 +1711,6 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 if (useSmResumption && smSessionId != null && isResumptionTimeNotExceeded()
                                 && isInlineResumptionAnnounced(sasl2Feature)) {
                     extensions.add(new Resume(clientHandledStanzasCount, smSessionId));
-                    resumptionRequestedOnCurrentStream = true;
                     inlineRequest = true;
                 }
 
