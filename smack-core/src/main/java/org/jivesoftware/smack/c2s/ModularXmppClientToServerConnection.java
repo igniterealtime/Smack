@@ -361,9 +361,11 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             public void setTransport(XmppClientToServerTransport xmppTransport) {
                 ModularXmppClientToServerConnection.this.activeTransport = xmppTransport;
                 // This is not redundant with the reset performed by connect(): a transport may report the closing
-                // stream element of the previous connection after connect() reset the state. Everything reported
-                // from now on belongs to the connection which uses the given transport.
+                // stream element of the previous connection, or that it lost this connection, after connect() reset
+                // the state. Everything reported from now on belongs to the connection which uses the given
+                // transport.
                 ModularXmppClientToServerConnection.this.closingStreamReceived = false;
+                ModularXmppClientToServerConnection.this.connectionLostAfterStreamClosed = false;
                 ModularXmppClientToServerConnection.this.connected = true;
             }
 
@@ -1669,8 +1671,6 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
     @Override
     protected void connectInternal() throws SmackException, IOException, XMPPException, InterruptedException {
-        connectionLostAfterStreamClosed = false;
-
         WalkStateGraphContext walkStateGraphContext = buildNewWalkTo(
                         ConnectedButUnauthenticatedStateDescriptor.class).build();
         streamEstablishingThread = Thread.currentThread();

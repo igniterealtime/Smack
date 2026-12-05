@@ -107,12 +107,20 @@ public abstract class ModularXmppClientToServerConnectionInternal {
 
     public abstract String onStreamOpen(XmlPullParser parser);
 
+    /**
+     * Invoked by the transport if the server closed its stream. This refers to the connection which the transport
+     * announced by its most recent invocation of {@link #setTransport(XmppClientToServerTransport)}, see there.
+     */
     public abstract void onStreamClosed();
 
     /**
      * Invoked by the transport if it lost the connection to the server after the server closed its stream. This is not
      * a connection error, as the server is free to close the connection once it closed its stream. However, the
      * transport is no longer able to send elements, including our closing stream element.
+     * <p>
+     * This refers to the connection which the transport announced by its most recent invocation of
+     * {@link #setTransport(XmppClientToServerTransport)}, see there.
+     * </p>
      */
     public abstract void onConnectionLostAfterStreamClosed();
 
@@ -165,6 +173,12 @@ public abstract class ModularXmppClientToServerConnectionInternal {
     /**
      * Set the active transport (TCP, BOSH, WebSocket, …) to be used for the XMPP connection. Also marks the connection
      * as connected.
+     * <p>
+     * What a transport reports via {@link #onStreamClosed()} and {@link #onConnectionLostAfterStreamClosed()} refers
+     * to the connection which was announced by the most recent invocation of this method. Reports which were made
+     * before are discarded by this method. Hence a transport must not report something for a previous connection
+     * after it invoked this method for a new one.
+     * </p>
      *
      * @param xmppTransport the active transport.
      */
