@@ -18,6 +18,7 @@ package org.jivesoftware.smack;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -26,7 +27,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
+import org.jivesoftware.smack.SmackException.AlreadyConnectedException;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
 import org.junit.jupiter.api.Test;
@@ -68,11 +72,93 @@ public class AbstractXMPPConnectionTest extends SmackTestSuite {
         assertTrue(connection.isConnected());
     }
 
+    /**
+     * If the previous connection is still being processed, then connect() waits until this is finished, and it
+     * releases the monitor of the connection while it waits, as the processing thread may require it.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectWaitsUntilPreviousConnectionIsNoLongerProcessed() throws Exception {
+        final TestConnection connection = new TestConnection();
+        // The reply timeout bounds the wait, it must not elapse during this test.
+        connection.setReplyTimeout(120_000);
+        connection.previousConnectionStillProcessed = true;
+
+        FutureTask<Void> connect = new FutureTask<>(() -> {
+            connection.connect();
+            return null;
+        });
+        Thread connectThread = new Thread(connect);
+        connectThread.setDaemon(true);
+        connectThread.start();
+        awaitState(connectThread, Thread.State.TIMED_WAITING);
+        assertTrue(connection.events.isEmpty());
+
+        // The thread which finishes the processing is able to acquire the monitor of the connection.
+        FutureTask<Void> finishProcessing = new FutureTask<>(() -> {
+            synchronized (connection) {
+                connection.previousConnectionStillProcessed = false;
+            }
+            return null;
+        });
+        Thread processingThread = new Thread(finishProcessing);
+        processingThread.setDaemon(true);
+        processingThread.start();
+        finishProcessing.get(5, TimeUnit.SECONDS);
+
+        connect.get(5, TimeUnit.SECONDS);
+        assertEquals(Arrays.asList("connectInternal"), connection.events);
+        assertTrue(connection.isConnected());
+    }
+
+    /**
+     * connect() only waits for what is still being processed if the connection is not connected. Otherwise the
+     * caller is told right away that the connection is already connected.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectDoesNotWaitIfAlreadyConnected() throws Exception {
+        final TestConnection connection = new TestConnection();
+        connection.connect();
+        connection.setReplyTimeout(200);
+        connection.previousConnectionStillProcessed = true;
+
+        assertThrows(AlreadyConnectedException.class, () -> connection.connect());
+    }
+
+    /**
+     * If the previous connection is still being processed after the reply timeout, then connect() fails, without
+     * having changed anything, so that it is possible to connect later on.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectFailsIfPreviousConnectionIsStillProcessed() throws Exception {
+        final TestConnection connection = new TestConnection();
+        connection.setReplyTimeout(200);
+        connection.previousConnectionStillProcessed = true;
+
+        assertThrows(IOException.class, () -> connection.connect());
+        assertTrue(connection.events.isEmpty());
+        assertFalse(connection.isConnected());
+
+        connection.previousConnectionStillProcessed = false;
+        connection.connect();
+        assertEquals(Arrays.asList("connectInternal"), connection.events);
+        assertTrue(connection.isConnected());
+    }
+
     private static void awaitBlocked(Thread thread) throws InterruptedException {
+        awaitState(thread, Thread.State.BLOCKED);
+    }
+
+    private static void awaitState(Thread thread, Thread.State state) throws InterruptedException {
         final long deadline = System.currentTimeMillis() + 5000;
-        while (thread.getState() != Thread.State.BLOCKED) {
+        while (thread.getState() != state) {
             if (System.currentTimeMillis() > deadline) {
-                fail("Thread " + thread + " did not block");
+                fail("Thread " + thread + " did not reach the state " + state);
             }
             Thread.sleep(10);
         }
@@ -81,6 +167,13 @@ public class AbstractXMPPConnectionTest extends SmackTestSuite {
     private static final class TestConnection extends DummyConnection {
 
         private final List<String> events = Collections.synchronizedList(new ArrayList<>());
+
+        private volatile boolean previousConnectionStillProcessed;
+
+        @Override
+        protected boolean isPreviousConnectionStillProcessed() {
+            return previousConnectionStillProcessed;
+        }
 
         @Override
         protected void connectInternal() {
