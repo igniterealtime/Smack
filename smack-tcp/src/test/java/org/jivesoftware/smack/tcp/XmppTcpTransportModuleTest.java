@@ -1037,7 +1037,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
         return server;
     }
 
-    private static void startDraining(Socket socket) {
+    static void startDraining(Socket socket) {
         Thread drainThread = new Thread(() -> {
             byte[] buffer = new byte[64 * 1024];
             try {

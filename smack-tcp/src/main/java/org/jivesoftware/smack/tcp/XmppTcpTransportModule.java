@@ -189,6 +189,14 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     private boolean pendingWriteInterestAfterRead;
 
     /**
+     * Whether the most recent channel selected callback requested the write interest because the transport or its
+     * filters still hold outgoing data. This is written while the lock of the callback is held, and read without it
+     * by a callback which was overtaken by a callback of another thread: a reactor thread, or the thread of
+     * {@link #callChannelSelectedCallback(boolean, boolean)}.
+     */
+    private volatile boolean writeInterestRequestedByCallback;
+
+    /**
      * Whether the server closed its XMPP stream of the current connection.
      */
     private boolean incomingStreamClosed;
@@ -284,6 +292,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
             pendingInputFilterData = pendingOutputFilterData = false;
             pendingWriteInterestAfterRead = false;
+            writeInterestRequestedByCallback = false;
 
             incomingStreamClosed = outgoingStreamClosed = false;
             incomingChannelClosed = false;
@@ -708,6 +717,11 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     return;
                 }
             }
+
+            // Publish whether this callback requests the write interest for the final check below, which another
+            // callback may be about to perform. This has to happen after the read loop, as it may add the write
+            // interest as well.
+            writeInterestRequestedByCallback = (newInterestedOps & SelectionKey.OP_WRITE) != 0;
         } catch (RuntimeException e) {
             // This callback is invoked by a reactor thread, which is shared by multiple connections, hence the
             // exception must not propagate. The state of the stream is undefined at this point, so there is no way
@@ -761,7 +775,12 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         // revoked the write interest, and the element would not be sent until the channel is selected for another
         // reason. An element which becomes available from now on is not affected, as its request for the write
         // interest is processed after ours.
-        if (isWriteInterestRequired()) {
+        // Likewise, another thread may have performed a whole callback in the meantime, which requested the write
+        // interest for data which is no longer an outgoing element of the connection, because the transport or its
+        // filters hold it. We just revoked this request as well, which is why every callback publishes whether it
+        // requested the write interest. If a callback publishes this from now on, then its request is processed after
+        // ours.
+        if (isWriteInterestRequired() || writeInterestRequestedByCallback) {
             setWriteInterestAfterChannelSelectedCallback.increment();
             connectionInternal.setInterestOps(selectedSelectionKey, newInterestedOps | SelectionKey.OP_WRITE);
         }
@@ -1587,7 +1606,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         }
     }
 
-    private void callChannelSelectedCallback(boolean setPendingInputFilterData, boolean setPendingOutputFilterData) {
+    void callChannelSelectedCallback(boolean setPendingInputFilterData, boolean setPendingOutputFilterData) {
         final SocketChannel channel = socketChannel;
         final SelectionKey key = selectionKey;
         if (channel == null || key == null) {

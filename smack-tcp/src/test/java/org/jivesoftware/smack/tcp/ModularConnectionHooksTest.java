@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -56,11 +57,13 @@ import org.jivesoftware.smack.c2s.internal.ConnectionShutdownHook;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.c2s.internal.OutgoingElementHook;
 import org.jivesoftware.smack.compress.packet.Compressed;
+import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.fsm.StateDescriptor;
 import org.jivesoftware.smack.packet.AbstractStreamClose;
 import org.jivesoftware.smack.packet.AbstractStreamOpen;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Presence;
+import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.TlsProceed;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
@@ -174,6 +177,67 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                 write(socket, "<message from='example.org'><body>Hi</body></message>");
 
                 received.waitFor("id='queued'");
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A channel selected callback which has nothing to write must not revoke the write interest which was requested by
+     * a callback that was performed in the meantime, that is, after the first callback released its lock and before it
+     * requested its interest ops. If the callback in between could only write a part of an element, then the rest of
+     * the element would not be written until the channel is selected for another reason.
+     * <p>
+     * Note that this test can not fail if the transport behaves correctly. But it is conceivable that it passes even
+     * though the write interest got revoked, if the revoked write interest is still in effect when the server starts
+     * to read.
+     * </p>
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void writeInterestRequestedByCallbackInBetweenIsNotRevoked() throws Exception {
+        // A message which is too large to be written at once, since the server does not read from the socket.
+        char[] body = new char[XmppTcpTransportModule.CALLBACK_MAX_BYTES_WRITEN + 1024 * 1024];
+        Arrays.fill(body, 'a');
+        Message largeMessage = StanzaBuilder.buildMessage("large-message")
+                        .setBody(new String(body))
+                        .build();
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            // Use a small receive buffer, which is inherited by the accepted sockets, so that the client's write
+            // stalls reliably.
+            serverSocket.setReceiveBufferSize(8 * 1024);
+
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+            XmppTcpTransportModule tcpTransportModule = connection.getConnectionModuleFor(
+                            XmppTcpTransportModuleDescriptor.class);
+            CompletableFuture<Stanza> sent = new CompletableFuture<>();
+            connection.addStanzaSendingListener(sent::complete, StanzaTypeFilter.MESSAGE);
+
+            // Note that this server does not read after it opened the stream.
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                // The transport reads the stanza below. Once the callback which read it released its lock, and before
+                // it requests its interest ops, which do not include the write interest, another callback is
+                // performed, like another thread could do at this very moment. This callback starts to write the
+                // large message. It can only write a part of it, hence it requests the write interest.
+                module.runAfterCallbackOfNextIncomingStanza = () -> {
+                    module.priorityElements.add(largeMessage);
+                    tcpTransportModule.callChannelSelectedCallback(false, false);
+                };
+                write(socket, "<message from='example.org'><body>Hi</body></message>");
+                assertTrue(module.interestOpsRequestedAfterRun.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+                assertFalse(sent.isDone());
+
+                // The rest of the message is written once the server reads.
+                XmppTcpTransportModuleTest.startDraining(socket);
+                assertSame(largeMessage, sent.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
             } finally {
                 connection.instantShutdown();
                 socket.close();
@@ -805,6 +869,17 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         private volatile boolean releaseOutgoingQueueAfterNextIncomingStanza;
         private volatile Thread threadWhichProcessedIncomingStanza;
 
+        /**
+         * If set, then this is run by the thread which processes the next incoming stanza, when this thread asks the
+         * next time whether there is a priority element. The transport asks this after it finished the channel
+         * selected callback which read the stanza, and before it requests the interest ops of this callback. And it
+         * asks once more after it requested them, upon which {@link #interestOpsRequestedAfterRun} is released.
+         */
+        private volatile Runnable runAfterCallbackOfNextIncomingStanza;
+        private volatile Thread threadWhichRunsAfterCallback;
+        private volatile boolean ranAfterCallback;
+        private final CountDownLatch interestOpsRequestedAfterRun = new CountDownLatch(1);
+
         private volatile boolean acceptElementsWhileDisconnected;
         private final List<TopLevelStreamElement> offeredWhileDisconnected = Collections.synchronizedList(
                         new ArrayList<>());
@@ -838,12 +913,27 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                 if (releaseOutgoingQueueAfterNextIncomingStanza) {
                     threadWhichProcessedIncomingStanza = Thread.currentThread();
                 }
+                if (runAfterCallbackOfNextIncomingStanza != null) {
+                    threadWhichRunsAfterCallback = Thread.currentThread();
+                }
             });
             connectionInternal.addNonzaListener(Compressed.class, compressed -> incomingEvents.add("nonza"));
 
             connectionInternal.addOutgoingElementHook(new OutgoingElementHook() {
                 @Override
                 public boolean hasPriorityElement() {
+                    if (Thread.currentThread().equals(threadWhichRunsAfterCallback)) {
+                        final Runnable runnable = runAfterCallbackOfNextIncomingStanza;
+                        if (runnable != null) {
+                            // Note that the runnable may cause this method to be invoked again by this thread.
+                            runAfterCallbackOfNextIncomingStanza = null;
+                            runnable.run();
+                            ranAfterCallback = true;
+                        } else if (ranAfterCallback) {
+                            threadWhichRunsAfterCallback = null;
+                            interestOpsRequestedAfterRun.countDown();
+                        }
+                    }
                     return !priorityElements.isEmpty();
                 }
 
