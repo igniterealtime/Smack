@@ -17,20 +17,24 @@
 package org.jivesoftware.smack.tcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.SmackException;
@@ -41,7 +45,9 @@ import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
+import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.util.ArrayBlockingQueueWithShutdown;
 
 import org.junit.jupiter.api.Test;
 
@@ -172,6 +178,120 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 pingingServer.get();
                 respondingClient.get();
             } finally {
+                collector.cancel();
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A channel selected callback which has nothing to write must not revoke the write interest which was requested by
+     * a callback that another thread performed in the meantime, that is, after the first callback released its lock
+     * and before it requested its interest ops. If the callback in between could only write a part of an element, then
+     * the rest of the element would not be written until the channel is selected for another reason.
+     * <p>
+     * In order to perform a callback at this very moment, this test holds the lock of the outgoing queue of the
+     * connection, which the first callback requires when it checks, right before it requests its interest ops, if
+     * there are outgoing elements.
+     * </p>
+     * <p>
+     * Note that this test can not fail if the transport behaves correctly. But it is conceivable that it passes even
+     * though the write interest got revoked, if the revoked write interest is still in effect when the server starts
+     * to read.
+     * </p>
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void writeInterestRequestedByCallbackInBetweenIsNotRevoked() throws Exception {
+        // A message which is too large to be written at once, since the server does not read from the socket.
+        char[] body = new char[XmppTcpTransportModule.CALLBACK_MAX_BYTES_WRITEN + 1024 * 1024];
+        Arrays.fill(body, 'a');
+        Message largeMessage = StanzaBuilder.buildMessage("large-message")
+                        .setBody(new String(body))
+                        .build();
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            // Use a small receive buffer, which is inherited by the accepted sockets, so that the client's write
+            // stalls reliably.
+            serverSocket.setReceiveBufferSize(8 * 1024);
+
+            // Note that this server does not read after it opened the stream.
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            XmppTcpTransportModule tcpTransportModule = connection.getConnectionModuleFor(
+                            XmppTcpTransportModuleDescriptor.class);
+            connection.connect();
+            Socket socket = server.get();
+
+            Field outgoingElementsQueueField = ModularXmppClientToServerConnection.class.getDeclaredField(
+                            "outgoingElementsQueue");
+            outgoingElementsQueueField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            ArrayBlockingQueueWithShutdown<TopLevelStreamElement> outgoingElementsQueue = (ArrayBlockingQueueWithShutdown<TopLevelStreamElement>) outgoingElementsQueueField.get(
+                            connection);
+            Field queueLockField = ArrayBlockingQueueWithShutdown.class.getDeclaredField("lock");
+            queueLockField.setAccessible(true);
+            ReentrantLock queueLock = (ReentrantLock) queueLockField.get(outgoingElementsQueue);
+
+            CompletableFuture<Stanza> sentStanza = new CompletableFuture<>();
+            connection.addStanzaSendingListener(sentStanza::complete, StanzaTypeFilter.MESSAGE);
+
+            // Stanza filters are invoked by the thread which performs the channel selected callback, while it reads.
+            // This filter holds the thread until the lock of the outgoing queue is held by this test.
+            CompletableFuture<Thread> callbackThread = new CompletableFuture<>();
+            CountDownLatch queueLocked = new CountDownLatch(1);
+            StanzaCollector collector = connection.createStanzaCollector(stanza -> {
+                if (callbackThread.complete(Thread.currentThread())) {
+                    try {
+                        queueLocked.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return false;
+            });
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                final Thread firstCallbackThread = callbackThread.get(30, TimeUnit.SECONDS);
+
+                queueLock.lock();
+                try {
+                    queueLocked.countDown();
+                    // Wait until the first callback released its lock and is about to check if there are outgoing
+                    // elements, for which it requires the lock of the outgoing queue.
+                    final long deadline = System.currentTimeMillis() + 30_000;
+                    while (!queueLock.hasQueuedThread(firstCallbackThread)) {
+                        if (System.currentTimeMillis() > deadline) {
+                            throw new AssertionError("The callback did not check for outgoing elements");
+                        }
+                        Thread.sleep(10);
+                    }
+
+                    // Perform another callback, like another thread could do at this very moment. It starts to write
+                    // the large message, but it can only write a part of it, hence it requests the write interest.
+                    outgoingElementsQueue.put(largeMessage);
+                    tcpTransportModule.callChannelSelectedCallback(false, false);
+                    assertFalse(sentStanza.isDone());
+                } finally {
+                    // The first callback now finds the outgoing queue empty, and requests its interest ops, which do
+                    // not include the write interest.
+                    queueLock.unlock();
+                }
+
+                // Give the first callback the time to request its interest ops. This is not required for this test to
+                // pass, it only ensures that this test fails if the write interest gets revoked.
+                Thread.sleep(250);
+
+                // The rest of the message is written once the server reads.
+                startDraining(socket);
+                assertEquals(largeMessage.getStanzaId(), sentStanza.get(30, TimeUnit.SECONDS).getStanzaId());
+            } finally {
+                queueLocked.countDown();
                 collector.cancel();
                 connection.instantShutdown();
                 socket.close();
