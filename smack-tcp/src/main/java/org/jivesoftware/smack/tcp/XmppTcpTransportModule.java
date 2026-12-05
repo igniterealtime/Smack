@@ -110,9 +110,17 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
     private final XmppTcpNioTransport tcpNioTransport;
 
-    private SelectionKey selectionKey;
-    private SocketChannel socketChannel;
-    private InetSocketAddress remoteAddress;
+    /**
+     * The selection key, the socket channel and the remote address of the current connection. These fields are only
+     * written while the monitor of the connection is held, that is, by the threads which connect or disconnect. They
+     * are volatile as they are read by other threads. Note that the channel selected callback, which does not hold
+     * the monitor of the connection, must neither write these fields nor rely on them: the connection may be closed,
+     * and even be established again, while the callback is performed. The callback uses the selection key and the
+     * channel it was invoked with instead.
+     */
+    private volatile SelectionKey selectionKey;
+    private volatile SocketChannel socketChannel;
+    private volatile InetSocketAddress remoteAddress;
 
     /**
      * The TLS state of the current connection, if TLS is, or is about to be, established. This is volatile as the
@@ -432,7 +440,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     } catch (IOException e) {
                         // We have seen here so far
                         // - IOException "Broken pipe"
-                        handleReadWriteIoException(e);
+                        handleReadWriteIoException(e, selectedSocketChannel, selectedSelectionKey);
                         break;
                     }
 
@@ -609,7 +617,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 try {
                     bytesRead = selectedSocketChannel.read(incomingBuffer);
                 } catch (IOException e) {
-                    handleReadWriteIoException(e);
+                    handleReadWriteIoException(e, selectedSocketChannel, selectedSelectionKey);
                     return;
                 }
 
@@ -780,8 +788,17 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         pendingOutputFilterData = true;
     }
 
-    private void handleReadWriteIoException(IOException e) {
-        if (e instanceof ClosedChannelException && !tcpNioTransport.isConnected()) {
+    /**
+     * Handle an I/O exception which was thrown when the channel selected callback read from, or wrote to, the channel
+     * it was invoked with.
+     *
+     * @param e the I/O exception.
+     * @param selectedSocketChannel the channel the callback was invoked with.
+     * @param selectedSelectionKey the selection key the callback was invoked with.
+     */
+    private void handleReadWriteIoException(IOException e, SocketChannel selectedSocketChannel,
+                    SelectionKey selectedSelectionKey) {
+        if (e instanceof ClosedChannelException && !selectedSocketChannel.isOpen()) {
             // The connection is already closed.
             return;
         }
@@ -790,9 +807,14 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             // The server closed its XMPP stream, hence it may also have closed the TCP connection. We are about to
             // disconnect, so this is not a connection error. But there is no point in using the TCP connection any
             // longer, and the connection must not wait for elements, like our closing stream element, to be sent.
+            // Note that we only close the channel this callback was invoked with, and that the fields which refer to
+            // the TCP connection are left as they are: they are reset when the connection is shut down, by a thread
+            // which holds the monitor of the connection. Resetting them here would pull the rug out from under a
+            // thread which is still establishing the connection, and they may even already refer to the next
+            // connection.
             LOGGER.log(Level.FINE, "I/O exception after the server closed the XMPP stream of " + this
                             + ", closing the TCP connection", e);
-            closeSocketAndCleanup();
+            cancelAndClose(selectedSelectionKey, selectedSocketChannel);
             connectionInternal.onConnectionLostAfterStreamClosed();
             return;
         }
@@ -901,15 +923,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             }
 
             return tlsState.engine.getSession();
-        }
-
-        public boolean isConnected() {
-            SocketChannel socketChannel = XmppTcpTransportModule.this.socketChannel;
-            if (socketChannel == null) {
-                return false;
-            }
-
-            return socketChannel.isConnected();
         }
 
         @Override
@@ -1562,12 +1575,24 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         }
     }
 
+    /**
+     * Close the TCP connection of the current connection and reset the fields which refer to it. This must only be
+     * invoked by a thread which holds the monitor of the connection.
+     */
     private void closeSocketAndCleanup() {
-        final SelectionKey selectionKey = this.selectionKey;
+        assert Thread.holdsLock(connectionInternal.connection);
+
+        cancelAndClose(selectionKey, socketChannel);
+
+        selectionKey = null;
+        socketChannel = null;
+        remoteAddress = null;
+    }
+
+    private static void cancelAndClose(SelectionKey selectionKey, SocketChannel socketChannel) {
         if (selectionKey != null) {
             selectionKey.cancel();
         }
-        final SocketChannel socketChannel = this.socketChannel;
         if (socketChannel != null) {
             try {
                 socketChannel.close();
@@ -1575,11 +1600,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 LOGGER.log(Level.FINE, "Closing the socket channel failed", e);
             }
         }
-
-        this.selectionKey = null;
-        this.socketChannel = null;
-
-        remoteAddress = null;
     }
 
     private static List<? extends Buffer> pruneBufferList(Collection<? extends Buffer> buffers) {
