@@ -1213,7 +1213,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                         addAsPendingInputData(accumulatedData);
                         // Return here, as the async task created by handleHandshakeStatus will continue calling the
                         // channelSelectedCallback.
-                        return null;
+                        return unwrappedDataOrNull();
                     case NEED_UNWRAP:
                         continue;
                     case NEED_WRAP:
@@ -1227,7 +1227,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                         connectionInternal.asyncGo(() -> callChannelSelectedCallback(false, true));
                         // Do not break here, but instead return and let the asynchronously invoked
                         // callChannelSelectedCallback() do its work.
-                        return null;
+                        return unwrappedDataOrNull();
                     default:
                         break;
                     }
@@ -1242,20 +1242,38 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     }
                     return peerAppData;
                 case CLOSED:
-                    return null;
+                    return unwrappedDataOrNull();
                 case BUFFER_UNDERFLOW:
                     // There were not enough source bytes available to make a complete packet. Let it in
                     // pendingInputData. Note that we do not resize SSLEngine's source buffer - inputData in our case -
                     // as it is not possible.
                     addAsPendingInputData(accumulatedData);
-                    return null;
+                    return unwrappedDataOrNull();
                 case BUFFER_OVERFLOW:
                     int applicationBufferSize = engine.getSession().getApplicationBufferSize();
                     assert peerAppData.remaining() < applicationBufferSize;
-                    peerAppData = ByteBuffer.allocate(applicationBufferSize);
+                    // Provide more space, without losing what was unwrapped so far.
+                    ByteBuffer newPeerAppData = ByteBuffer.allocate(peerAppData.position() + applicationBufferSize);
+                    ((java.nio.Buffer) peerAppData).flip();
+                    newPeerAppData.put(peerAppData);
+                    peerAppData = newPeerAppData;
                     continue;
                 }
             }
+        }
+
+        /**
+         * Get the data which was unwrapped by the current invocation of {@link #input(ByteBuffer)} so far. The input
+         * may consist of multiple TLS records, of which the last one may be incomplete, or may require the handshake
+         * to continue. The data of the records which were unwrapped before must not get lost in this case.
+         *
+         * @return the unwrapped data, or <code>null</code> if there is none.
+         */
+        private ByteBuffer unwrappedDataOrNull() {
+            if (peerAppData.position() == 0) {
+                return null;
+            }
+            return peerAppData;
         }
 
         private void addAsPendingInputData(ByteBuffer byteBuffer) {
