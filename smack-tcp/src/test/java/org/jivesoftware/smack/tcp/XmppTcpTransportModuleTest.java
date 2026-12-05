@@ -325,7 +325,11 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 final long testThreadId = Thread.currentThread().getId();
                 long disconnectingThreadId = -1;
                 // Holding the monitor of the connection keeps the thread which is going to perform the asynchronous
-                // disconnect from proceeding, until the connection got disconnected and connected again.
+                // disconnect from proceeding, until the connection got disconnected and connected again. Note that
+                // connect() releases the monitor if a channel selected callback of the first connection is still
+                // being performed at this point. In this case the thread proceeds while the connection is
+                // disconnected. It must not disconnect the connection once more then, which is what the number of
+                // connectionClosed() invocations tells.
                 synchronized (connection) {
                     OutputStream outputStream = socket.getOutputStream();
                     outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
@@ -738,6 +742,188 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 // Note that the connection can not be shut down in case of a deadlock, as this requires its monitor.
                 if (connect.isDone()) {
                     connection.instantShutdown();
+                }
+            }
+        }
+    }
+
+    /**
+     * The thread which performs the channel selected callback waits for the stanza listeners, while it holds the lock
+     * of the callback. And such a listener may require the monitor of the connection. If the thread which holds this
+     * monitor shuts the connection down and connects again, then it must not wait for the lock of the callback, as
+     * the listener would never return. Instead, connect() releases the monitor until the listener returned and the
+     * callback finished.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectSucceedsIfListenerOfPreviousConnectionRequiresMonitor() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            // connect() waits at most for the reply timeout, which must not elapse during this test.
+            connection.setReplyTimeout(120_000);
+            CompletableFuture<Thread> listenerThread = new CompletableFuture<>();
+            CompletableFuture<Boolean> listenerGotMonitor = new CompletableFuture<>();
+            connection.addStanzaListener(stanza -> {
+                listenerThread.complete(Thread.currentThread());
+                synchronized (connection) {
+                    listenerGotMonitor.complete(true);
+                }
+            }, StanzaTypeFilter.MESSAGE);
+            connection.connect();
+            Socket socket = server.get();
+
+            FutureTask<String> reconnect = new FutureTask<>(() -> {
+                synchronized (connection) {
+                    OutputStream outputStream = socket.getOutputStream();
+                    String message = "<message from='example.org'><body>Hi</body></message>";
+                    outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                    outputStream.flush();
+                    // The listener waits for the monitor of the connection, and the thread which performs the
+                    // callback waits for the listener.
+                    awaitBlocked(listenerThread.get(30, TimeUnit.SECONDS), null);
+
+                    connection.instantShutdown();
+                    FutureTask<String> secondServer = acceptAndReturnStartOfStream(serverSocket);
+                    connection.connect();
+                    return secondServer.get(30, TimeUnit.SECONDS);
+                }
+            });
+            // This is a daemon thread, as it would never terminate in case of a deadlock.
+            Thread reconnectThread = new Thread(reconnect, "XmppTcpTransportModuleTest Reconnect");
+            reconnectThread.setDaemon(true);
+            reconnectThread.start();
+            try {
+                assertEquals("<stream", reconnect.get(60, TimeUnit.SECONDS));
+                assertTrue(listenerGotMonitor.isDone());
+                assertTrue(connection.isConnected());
+            } finally {
+                // See reconnectDoesNotDeadlockWithCallbackReportingConnectionError() regarding a deadlock.
+                if (reconnect.isDone()) {
+                    connection.instantShutdown();
+                }
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A stanza listener which connects the connection again waits for the thread which performs the channel selected
+     * callback, which in turn waits for the listener. connect() must give up after the reply timeout, without having
+     * changed anything, so that the listener returns and the connection can be connected afterwards.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectFailsWhileCallbackOfPreviousConnectionDoesNotFinish() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> listenerResult = new CompletableFuture<>();
+            connection.addStanzaListener(stanza -> {
+                connection.instantShutdown();
+                // The time connect() waits for the callback, which does not finish before this listener returned.
+                connection.setReplyTimeout(1000);
+                try {
+                    connection.connect();
+                    listenerResult.complete(null);
+                } catch (Exception e) {
+                    listenerResult.complete(e);
+                }
+            }, StanzaTypeFilter.MESSAGE);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = listenerResult.get(30, TimeUnit.SECONDS);
+                assertInstanceOf(IOException.class, exception);
+                assertTrue(exception.getMessage().contains("previous connection is still being processed"),
+                                exception.getMessage());
+                assertFalse(connection.isConnected());
+
+                // Once the listener returned, the callback finishes and the connection can be connected again.
+                connection.setReplyTimeout(30_000);
+                FutureTask<String> secondServer = acceptAndReturnStartOfStream(serverSocket);
+                connection.connect();
+                assertEquals("<stream", secondServer.get(30, TimeUnit.SECONDS));
+                assertTrue(connection.isConnected());
+            } finally {
+                // If the listener did not return, then it is caught in a deadlock while it holds the monitor of the
+                // connection. See reconnectDoesNotDeadlockWithCallbackReportingConnectionError() regarding this.
+                if (listenerResult.isDone()) {
+                    connection.instantShutdown();
+                }
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * If the connection is connected by the thread which performs the channel selected callback, for example by a
+     * stanza filter, then the attempt must fail: the state of the stream, which the callback is working with, can not
+     * be reset for the new connection. The TCP connection which was established by the attempt is closed again, and
+     * the connection can be connected once the callback finished.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectFailsIfInvokedByThreadPerformingTheCallback() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> filterResult = new CompletableFuture<>();
+            AtomicInteger filterInvocations = new AtomicInteger();
+            // Stanza filters are invoked by the thread which reads from the connection, within the channel selected
+            // callback.
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                if (filterInvocations.incrementAndGet() > 1) {
+                    return false;
+                }
+                connection.instantShutdown();
+                try {
+                    connection.connect();
+                    filterResult.complete(null);
+                } catch (Exception e) {
+                    filterResult.complete(e);
+                }
+                return false;
+            });
+            connection.connect();
+            Socket socket = server.get();
+            // The server side of the TCP connection which is established by the attempt of the filter.
+            FutureTask<Socket> secondServer = new FutureTask<>(() -> serverSocket.accept());
+            new Thread(secondServer, "XmppTcpTransportModuleTest Server").start();
+            Socket secondSocket = null;
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = filterResult.get(30, TimeUnit.SECONDS);
+                assertInstanceOf(IOException.class, exception);
+                assertTrue(exception.getMessage().contains("channel selected callback"), exception.getMessage());
+                assertFalse(connection.isConnected());
+
+                // The attempt got as far as establishing the TCP connection, which it closed again.
+                secondSocket = secondServer.get(30, TimeUnit.SECONDS);
+                secondSocket.setSoTimeout(30_000);
+                assertEquals(-1, secondSocket.getInputStream().read());
+
+                FutureTask<String> thirdServer = acceptAndReturnStartOfStream(serverSocket);
+                connection.connect();
+                assertEquals("<stream", thirdServer.get(30, TimeUnit.SECONDS));
+                assertTrue(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+                if (secondSocket != null) {
+                    secondSocket.close();
                 }
             }
         }

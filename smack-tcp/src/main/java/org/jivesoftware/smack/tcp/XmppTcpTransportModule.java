@@ -154,8 +154,13 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
      * connection, in order to shut the connection down. Hence a thread which holds the monitor of the connection, as
      * the threads which connect, log in or disconnect do, must not wait for this lock, as this may cause a deadlock.
      * What such a thread wants to be done while this lock is held has to be performed by the channel selected
-     * callback instead, see for example {@link #initiateTlsHandshakeIfRequired()}. The only exception is
-     * {@link #resetStreamState()}, see there.
+     * callback instead, see for example {@link #initiateTlsHandshakeIfRequired()}.
+     * </p>
+     * <p>
+     * This also applies to {@link #resetStreamState()}, which is invoked when the connection is established: it only
+     * tries to acquire this lock. That the lock is available is ensured beforehand: a connection does not connect,
+     * and releases its monitor while it waits, as long as a callback of its previous connection is performed, see
+     * {@link XmppTcpNioTransport#isStillProcessingPreviousConnection()}.
      * </p>
      */
     private final ReentrantLock channelSelectedCallbackLock = new ReentrantLock();
@@ -247,18 +252,22 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
      * Reset the state which belongs to the XMPP stream of a particular TCP connection. A connection may get
      * terminated while an element is only partially written or received. The remains of those elements must not leak
      * into the stream of the next connection.
+     *
+     * @throws IOException if a channel selected callback of the previous connection is still being performed.
      */
-    private void resetStreamState() {
-        // Taking the lock ensures that we wait for a potentially still running channel selected callback of the
-        // previous connection. A callback of the previous connection which is invoked later on will notice that its
-        // selection key is no longer valid.
-        // Note that we hold the monitor of the connection at this point, and that a thread which performs the
-        // callback acquires this monitor if it reports a connection error. This can nevertheless not cause a
-        // deadlock: the callback we wait for belongs to the previous connection, and the new connection is not
-        // considered connected until the transport is set, which happens after this method returned. Hence a
-        // connection error reported in the meantime is ignored, without acquiring the monitor. And connect() waited
-        // for the connection errors which were reported before.
-        channelSelectedCallbackLock.lock();
+    private void resetStreamState() throws IOException {
+        // We hold the monitor of the connection at this point, hence we must not wait for the lock of the channel
+        // selected callback, see there. There is usually no need to: connect() waited, with the monitor released,
+        // until the callback of the previous connection finished. And a callback of the previous connection which is
+        // invoked later on notices that its selection key is no longer valid, before it acquires the lock.
+        // The lock is therefore only unavailable if the connection is connected by the very thread which performs
+        // the callback, for example by a stanza filter, in which case we would reset the state the callback is
+        // working with. Or, for an instant, if a callback checked its selection key right before the previous
+        // connection was closed. Connecting fails in both cases.
+        if (channelSelectedCallbackLock.isHeldByCurrentThread() || !channelSelectedCallbackLock.tryLock()) {
+            throw new IOException("Can not connect " + connectionInternal.connection
+                            + " while a channel selected callback of its previous connection is still being performed");
+        }
         try {
             outgoingCharSequenceIterator = null;
             currentlyOutgoingTopLevelStreamElement = null;
@@ -374,6 +383,13 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         int newInterestedOps = SelectionKey.OP_READ;
         boolean newPendingOutputFilterData = false;
 
+        if (!selectedSelectionKey.isValid()) {
+            // This is a callback for the selection key of a previous connection, which was cancelled when the
+            // connection was closed. Such a callback has nothing to do, and it must not even acquire the lock, as a
+            // thread which establishes the next connection expects the lock to be available.
+            return;
+        }
+
         if (!channelSelectedCallbackLock.tryLock()) {
             rejectedChannelSelectedCallbacks.increment();
             return;
@@ -386,9 +402,8 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
         try {
             if (!selectedSelectionKey.isValid()) {
-                // This is a callback for the selection key of a previous connection, which was cancelled when the
-                // connection was closed. The state of this transport may already belong to a new connection, hence we
-                // must not touch it.
+                // The connection was closed right after the selection key was checked above. The state of this
+                // transport may already belong to a new connection, hence we must not touch it.
                 return;
             }
 
@@ -710,6 +725,13 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             channelSelectedCallbackLock.unlock();
         }
 
+        if (!selectedSelectionKey.isValid()) {
+            // The connection was closed while this callback was performed. There is nothing left to do for it: the
+            // interest ops of a cancelled selection key can not be set, and the outgoing elements, which are checked
+            // below, would already be the ones of the next connection.
+            return;
+        }
+
         // Indicate that there is no reactor thread racing towards handling this selection key. Note that we use the
         // selection key this callback was invoked with, and not the one of the field, here and below. The connection
         // may have been closed during this callback, in which case the field is null, or may even already belong to a
@@ -911,6 +933,19 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         }
 
         @Override
+        protected boolean isStillProcessingPreviousConnection() {
+            // The lock is held for as long as a channel selected callback is performed. This includes the time the
+            // performing thread waits for the monitor of the connection, in order to report a connection error, and
+            // the time it waits for the stanza listeners. Note that this is merely a snapshot, which tells the
+            // connection whether it should keep waiting before it connects. What guarantees that the state of the
+            // stream is not reset while a callback is performed is that resetStreamState() acquires the lock.
+            // The calling thread does not count: if it performs the callback itself, for example because a stanza
+            // filter connects the connection, then waiting would not change anything, and resetStreamState() lets
+            // the attempt to connect fail.
+            return channelSelectedCallbackLock.isLocked() && !channelSelectedCallbackLock.isHeldByCurrentThread();
+        }
+
+        @Override
         protected void notifyAboutNewOutgoingElements() {
             afterOutgoingElementsQueueModified();
         }
@@ -1030,7 +1065,8 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             remoteAddress = (InetSocketAddress) socketChannel.socket().getRemoteSocketAddress();
 
             // Discard what is left of the stream of a previous connection, before the new connection is able to
-            // read or write.
+            // read or write. Note that the socket channel is assigned to the field before, so that it is closed when
+            // this state is reset, which also happens if the following throws.
             resetStreamState();
 
             selectionKey = connectionInternal.registerWithSelector(socketChannel, SelectionKey.OP_READ,
@@ -1558,9 +1594,19 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             LOGGER.info("Not calling channel selected callback because the connection was eventually disconnected");
             return;
         }
+        if (!key.isValid()) {
+            // The connection was closed in the meantime, see also onChannelSelected().
+            return;
+        }
 
         channelSelectedCallbackLock.lock();
         try {
+            if (!key.isValid()) {
+                // The connection was closed right after the selection key was checked above. The flags below may
+                // already belong to a new connection, hence we must not touch them.
+                return;
+            }
+
             // Note that it is important that we send the pending(Input|Output)FilterData flags while holding the lock.
             if (setPendingInputFilterData) {
                 pendingInputFilterData = true;
