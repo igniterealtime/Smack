@@ -664,9 +664,11 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
      */
     @Test
     public void testTokenMechanismIsSkippedIfNoHookProvidesToken() throws Exception {
+        // Both mechanisms are enabled, so that the missing token is the only reason to skip the token mechanism.
         var config = ModularXmppClientToServerConnectionConfiguration.builder()
             .setXmppDomain("example.org")
-            .performSaslAnonymousAuthentication()
+            .allowEmptyOrNullUsernames()
+            .addEnabledSaslMechanism(Arrays.asList("ANONYMOUS", "HT-SHA-256-NONE"))
             .addModule(DummyTransportModuleDescriptor.class)
             .build();
 
@@ -683,6 +685,19 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             assertEquals("ANONYMOUS", auth.getMechanism());
             return new Sasl2Nonza.Success(null, "anonymous@example.org", null);
         });
+
+        // Ensure that the token mechanism would be selected if its token was available: it is preferred over
+        // ANONYMOUS and nothing else rules it out.
+        var registeredMechanismNames = new ArrayList<String>();
+        for (var registeredMechanism : SASLAuthentication.getRegisteredSASLMechanisms()) {
+            registeredMechanismNames.add(registeredMechanism.getName());
+        }
+        assertTrue(registeredMechanismNames.contains("HT-SHA-256-NONE"));
+        assertTrue(registeredMechanismNames.indexOf("HT-SHA-256-NONE") < registeredMechanismNames.indexOf("ANONYMOUS"));
+        var tokenMechanism = SASLAuthentication.getRegisteredSASLMechanism("HT-SHA-256-NONE");
+        org.junit.jupiter.api.Assertions.assertNull(SASLAuthentication.getSkipReason(tokenMechanism,
+                        config.getAuthzid(), config));
+        org.junit.jupiter.api.Assertions.assertFalse(tokenMechanism.requiresPassword());
 
         // A hook which, like most hooks, does not provide tokens.
         Sasl2AuthenticationHook hook = new Sasl2AuthenticationHook() {
