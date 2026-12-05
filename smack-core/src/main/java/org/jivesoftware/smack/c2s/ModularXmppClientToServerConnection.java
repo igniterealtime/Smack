@@ -1671,6 +1671,17 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     }
 
     @Override
+    protected boolean isPreviousConnectionStillProcessed() {
+        // Every transport is asked, as there is no active transport while the connection is not connected.
+        for (XmppClientToServerTransport transport : transports.values()) {
+            if (transport.isStillProcessingPreviousConnection()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     protected void connectInternal() throws SmackException, IOException, XMPPException, InterruptedException {
         WalkStateGraphContext walkStateGraphContext = buildNewWalkTo(
                         ConnectedButUnauthenticatedStateDescriptor.class).build();
