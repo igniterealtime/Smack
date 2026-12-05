@@ -188,7 +188,8 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
     /**
      * The closing stream element which is sent once all elements of the outgoing queue have been sent. It is not put
-     * into the outgoing queue, as the queue may be full.
+     * into the outgoing queue, as the queue may be full. This field is only accessed while the outgoing elements
+     * handover lock is held, and it is set together with the shutdown of the outgoing queue.
      */
     private volatile AbstractStreamClose pendingClosingStreamElement;
 
@@ -1533,9 +1534,16 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
             // No further elements are accepted from now on. The closing stream element is not put into the outgoing
             // queue, as the queue may be full. Instead it is sent once the elements which are left in the queue have
-            // been sent.
-            outgoingElementsQueue.shutdown();
-            pendingClosingStreamElement = closeStreamElement;
+            // been sent. Both, shutting down the queue and making the closing stream element available, happens
+            // while the handover lock is held. A thread which retrieves the next outgoing element therefore either
+            // does not see the closing stream element yet, or it sees a queue which no longer grows. Otherwise such
+            // a thread could hand out the closing stream element ahead of an element which was accepted before the
+            // queue got shut down. And it could clear the closing stream element right after it was set here, in
+            // which case the element would never be sent.
+            synchronized (outgoingElementsHandoverLock) {
+                outgoingElementsQueue.shutdown();
+                pendingClosingStreamElement = closeStreamElement;
+            }
             activeTransport.notifyAboutNewOutgoingElements();
 
             // First wait until our closing stream element was sent. Usually this is implied by the reception of the

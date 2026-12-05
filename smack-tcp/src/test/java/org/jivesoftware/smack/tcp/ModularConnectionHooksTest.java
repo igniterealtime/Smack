@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -277,6 +278,84 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                 assertFalse(afterDisconnect.instant);
                 assertTrue(afterDisconnect.unsentElements.isEmpty());
             } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A stanza which the connection accepted before its outgoing queue got shut down is sent ahead of the closing
+     * stream element. This is guaranteed because the queue is not shut down, and the closing stream element is not
+     * made available, while a thread retrieves an outgoing element. Note that this is what this test checks: the
+     * interleavings which would otherwise send an element after the closing stream element, or lose the closing stream
+     * element, can not be forced by a test.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzaAcceptedBeforeShutdownIsSentAheadOfClosingStreamElement() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                ReceivedFromClient received = new ReceivedFromClient(socket);
+
+                // The thread which retrieves the first message for the transport is held within the retrieval.
+                Message first = StanzaBuilder.buildMessage("first").build();
+                module.elementWhichBlocksHandover = first;
+                connection.sendStanza(first);
+                assertTrue(module.handoverBlocked.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+
+                Thread streamCloser = new Thread(() -> {
+                    try {
+                        received.waitFor("</stream:stream>");
+                        write(socket, "</stream:stream>");
+                    } catch (IOException | InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                });
+                streamCloser.setDaemon(true);
+                streamCloser.start();
+
+                FutureTask<Void> disconnect = new FutureTask<>(() -> {
+                    connection.disconnect();
+                    return null;
+                });
+                Thread disconnectThread = new Thread(disconnect, "ModularConnectionHooksTest Disconnect");
+                disconnectThread.setDaemon(true);
+                disconnectThread.start();
+
+                // Wait until the disconnecting thread is about to shut down the outgoing queue, which it must not do
+                // while an element is retrieved.
+                waitFor(() -> module.beforeStreamCloseCount == 1, "the stream to be about to be closed");
+                waitFor(() -> disconnectThread.getState() != Thread.State.RUNNABLE,
+                                "the disconnecting thread to wait");
+
+                // The outgoing queue is not shut down yet, hence this stanza is accepted.
+                Message second = StanzaBuilder.buildMessage("second").build();
+                connection.sendStanza(second);
+
+                module.continueHandover.countDown();
+                disconnect.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                streamCloser.join(TIMEOUT_MILLIS);
+
+                int firstIndex = received.indexOf("id='first'");
+                int secondIndex = received.indexOf("id='second'");
+                int streamCloseIndex = received.indexOf("</stream:stream>");
+                assertTrue(firstIndex >= 0);
+                assertTrue(firstIndex < secondIndex);
+                assertTrue(secondIndex < streamCloseIndex);
+
+                AfterDisconnect afterDisconnect = module.afterDisconnects.get(0);
+                assertFalse(afterDisconnect.instant);
+                assertTrue(afterDisconnect.unsentElements.isEmpty());
+            } finally {
+                module.continueHandover.countDown();
                 connection.instantShutdown();
                 socket.close();
             }
@@ -672,6 +751,14 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         private final List<TopLevelStreamElement> offeredWhileDisconnected = Collections.synchronizedList(
                         new ArrayList<>());
 
+        /**
+         * If set, then the thread which hands this element to the transport is blocked, while the hook is notified
+         * about the handover, until {@link #continueHandover} is released.
+         */
+        private volatile TopLevelStreamElement elementWhichBlocksHandover;
+        private final CountDownLatch handoverBlocked = new CountDownLatch(1);
+        private final CountDownLatch continueHandover = new CountDownLatch(1);
+
         private volatile boolean throwInBeforeStreamClose;
         private volatile int throwingBeforeStreamCloseCount;
         private volatile int beforeStreamCloseCount;
@@ -720,6 +807,17 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                         beforeStreamCloseCountWhenStreamCloseWasHandedToTransport = beforeStreamCloseCount;
                     }
                     handedToTransport.add(element);
+
+                    if (element.equals(elementWhichBlocksHandover)) {
+                        handoverBlocked.countDown();
+                        try {
+                            // The timeout ensures that the thread, which is shared by the connections, is not
+                            // blocked forever if the test fails.
+                            continueHandover.await(TIMEOUT_MILLIS / 2, TimeUnit.MILLISECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
                 }
 
                 @Override
