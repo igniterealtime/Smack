@@ -1001,6 +1001,30 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertTrue(module.isDisconnectedButSmResumptionPossible());
     }
 
+    /**
+     * Once the stream is about to be closed, the connection sends the elements which were withheld. Hence the timeout
+     * which limits the hold must not report a connection error for a connection which is disconnected orderly.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void timeoutIsCancelledWhenStreamIsAboutToBeClosed() throws Exception {
+        handOverMaxUnacknowledgedStanzas();
+        assertTrue(connectionInternal.outgoingElementHook.isOutgoingQueueOnHold());
+        assertEquals(1, connectionInternal.scheduledCount);
+
+        connectionInternal.connectionShutdownHook.beforeStreamClose();
+        verify(connectionInternal.scheduledAction).cancel();
+
+        // The timeout does nothing if it runs nevertheless.
+        connectionInternal.scheduledRunnable.run();
+        assertNull(connectionInternal.connectionError);
+
+        // And it is not scheduled again if the connection asks about the hold once more.
+        assertTrue(connectionInternal.outgoingElementHook.isOutgoingQueueOnHold());
+        assertEquals(1, connectionInternal.scheduledCount);
+    }
+
     @Test
     public void outgoingQueueIsNotOnHoldIfStreamManagementIsNotEnabledOnStream() throws Exception {
         handOverMaxUnacknowledgedStanzas();

@@ -863,8 +863,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
 
                 // The connection only asks us if there is an element in its outgoing queue, which is withheld from now
                 // on. Make sure that this does not last forever if the server does not acknowledge our stanzas. Note
-                // that an acknowledgement was requested when the maximum of unacknowledged stanzas was reached.
-                if (awaitingAcknowledgementsTimeout == null) {
+                // that an acknowledgement was requested when the maximum of unacknowledged stanzas was reached. This
+                // is not required once the stream is about to be closed, as the connection then ignores the hold.
+                if (awaitingAcknowledgementsTimeout == null && !orderlyShutdownStarted) {
                     final long timeoutMillis = UNACKNOWLEDGED_STANZAS_WAIT_TIMEOUT_MILLIS
                                     + connectionInternal.connection.getReplyTimeout();
                     final long generation = ++awaitingAcknowledgementsTimeoutGeneration;
@@ -988,6 +989,10 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         public void beforeStreamClose() {
             synchronized (smLock) {
                 orderlyShutdownStarted = true;
+                // From now on the connection sends the elements which are left in its outgoing queue, even if we hold
+                // the queue. Hence the timeout which limits the hold must not fire any more: it would report a
+                // connection error for a connection which is about to be disconnected orderly.
+                cancelAwaitingAcknowledgementsTimeout();
                 if (smEnabledOnCurrentStream) {
                     // Send a final acknowledgement prior closing the stream.
                     ackAnswerPending = true;
