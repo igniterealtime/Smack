@@ -60,8 +60,10 @@ public interface OutgoingElementHook {
      * holds the queue has to invoke
      * {@link ModularXmppClientToServerConnectionInternal#notifyAboutNewOutgoingElements()}.
      * <p>
-     * The connection ignores the hold once the stream is about to be closed by an orderly shutdown of the connection.
-     * The elements left in the outgoing queue are then sent ahead of the closing stream element.
+     * The connection ignores the hold once it is disconnected orderly, from the moment on it sends its unavailable
+     * presence, and at the latest once the stream is about to be closed. The elements in the outgoing queue are then
+     * sent ahead of the closing stream element. This includes the elements which other threads send until the
+     * connection no longer accepts elements, hence more elements may be sent than the hook wanted to allow.
      * </p>
      *
      * @return <code>true</code> if the outgoing queue should be put on hold.

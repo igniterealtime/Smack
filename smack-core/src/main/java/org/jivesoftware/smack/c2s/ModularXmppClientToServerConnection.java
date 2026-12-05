@@ -181,8 +181,11 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     private final Object outgoingElementsHandoverLock = new Object();
 
     /**
-     * Set while the connection is shut down orderly. In this case, the elements which are left in the outgoing queue
-     * are sent, together with the closing stream element, even if an outgoing element hook holds the queue.
+     * Set while the connection is disconnected orderly, from the moment on its unavailable presence is sent, and at
+     * the latest once the stream is about to be closed. In this case, the elements which are in the outgoing queue are
+     * sent, together with the unavailable presence and the closing stream element, even if an outgoing element hook
+     * holds the queue. Note that this includes the elements which other threads send until the queue is shut down.
+     * This field is only written while the monitor of the connection is held.
      */
     private volatile boolean outgoingQueueHoldIgnored;
 
@@ -861,6 +864,28 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     private void handleRuntimeExceptionOfOutgoingElementHook(RuntimeException e) {
         LOGGER.log(Level.WARNING, "Runtime exception while handling the outgoing elements of " + this, e);
         notifyConnectionError(e);
+    }
+
+    @Override
+    public synchronized void disconnect(Presence unavailablePresence) throws NotConnectedException {
+        final XmppClientToServerTransport transport = activeTransport;
+        if (unavailablePresence != null && transport != null) {
+            // The unavailable presence is put into the outgoing queue, behind the elements which are already in it.
+            // If an outgoing element hook holds the queue, then those elements are not sent, and if the queue is
+            // also full, then sending the presence blocks, while we hold the monitor of the connection. As the
+            // stream is about to be closed anyway, the hold is ignored from now on, and not only from the moment on
+            // the stream is closed. Note that the transport has to be notified, as it does not retrieve elements
+            // from a queue which is on hold.
+            outgoingQueueHoldIgnored = true;
+            transport.notifyAboutNewOutgoingElements();
+        }
+        try {
+            super.disconnect(unavailablePresence);
+        } finally {
+            // This was already reset if the connection got shut down. But not if sending the unavailable presence
+            // failed, in which case the connection is still connected and the hold applies again.
+            outgoingQueueHoldIgnored = false;
+        }
     }
 
     @Override

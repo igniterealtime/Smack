@@ -350,6 +350,131 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
     }
 
     /**
+     * The unavailable presence which is sent when the connection is disconnected must be sent even if the outgoing
+     * queue is full and on hold. Disconnecting must not block in this case, and the presence is sent after the
+     * elements in the queue and ahead of the closing stream element.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void unavailablePresenceIsSentIfOutgoingQueueIsFullAndOnHold() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                ReceivedFromClient received = new ReceivedFromClient(socket);
+
+                // Fill the outgoing queue.
+                module.holdOutgoingQueue = true;
+                int queuedMessages = 0;
+                while (true) {
+                    Message message = StanzaBuilder.buildMessage("queued-" + queuedMessages).build();
+                    try {
+                        connection.sendStanzaNonBlocking(message);
+                    } catch (OutgoingQueueFullException e) {
+                        break;
+                    }
+                    queuedMessages++;
+                }
+                assertTrue(queuedMessages > 0);
+                final String lastQueuedMessage = "id='queued-" + (queuedMessages - 1) + "'";
+                assertFalse(received.contains("id='queued-0'"));
+
+                Thread streamCloser = new Thread(() -> {
+                    try {
+                        received.waitFor("</stream:stream>");
+                        write(socket, "</stream:stream>");
+                    } catch (IOException | InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                });
+                streamCloser.setDaemon(true);
+                streamCloser.start();
+
+                Presence unavailablePresence = StanzaBuilder.buildPresence("unavailable-presence")
+                                .ofType(Presence.Type.unavailable)
+                                .build();
+                FutureTask<Void> disconnect = new FutureTask<>(() -> {
+                    connection.disconnect(unavailablePresence);
+                    return null;
+                });
+                // This is a daemon thread, as it would block if the hold of the outgoing queue is not ignored.
+                Thread disconnectThread = new Thread(disconnect, "ModularConnectionHooksTest Disconnect");
+                disconnectThread.setDaemon(true);
+                disconnectThread.start();
+                disconnect.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                streamCloser.join(TIMEOUT_MILLIS);
+
+                int lastQueuedMessageIndex = received.indexOf(lastQueuedMessage);
+                int unavailablePresenceIndex = received.indexOf("id='unavailable-presence'");
+                int streamCloseIndex = received.indexOf("</stream:stream>");
+                assertTrue(lastQueuedMessageIndex >= 0);
+                assertTrue(lastQueuedMessageIndex < unavailablePresenceIndex);
+                assertTrue(unavailablePresenceIndex < streamCloseIndex);
+
+                AfterDisconnect afterDisconnect = module.afterDisconnects.get(0);
+                assertFalse(afterDisconnect.instant);
+                assertTrue(afterDisconnect.unsentElements.isEmpty());
+                assertFalse(connection.isConnected());
+            } finally {
+                // Note that this also releases a thread which is blocked while it sends the presence.
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * If disconnecting fails because the unavailable presence could not be sent, then the connection is still
+     * connected, and a hook which holds the outgoing queue must be respected again.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void holdOfOutgoingQueueAppliesAgainIfDisconnectFails() throws Exception {
+        final IllegalStateException interceptorException = new IllegalStateException(
+                        "Thrown by test presence interceptor");
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+            connection.addPresenceInterceptor(presenceBuilder -> {
+                throw interceptorException;
+            }, presence -> true);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                ReceivedFromClient received = new ReceivedFromClient(socket);
+
+                module.holdOutgoingQueue = true;
+                Presence unavailablePresence = StanzaBuilder.buildPresence("unavailable-presence")
+                                .ofType(Presence.Type.unavailable)
+                                .build();
+                assertSame(interceptorException, assertThrows(IllegalStateException.class,
+                                () -> connection.disconnect(unavailablePresence)));
+                assertTrue(connection.isConnected());
+
+                connection.sendStanza(StanzaBuilder.buildMessage("queued").build());
+                // A priority element is sent, and once it arrived, the queued message would have arrived as well, if
+                // it was not withheld.
+                module.priorityElements.add(StanzaBuilder.buildMessage("priority").build());
+                module.notifyAboutNewOutgoingElements();
+                received.waitFor("id='priority'");
+                assertFalse(received.contains("id='queued'"));
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
      * A stanza which the connection accepted before its outgoing queue got shut down is sent ahead of the closing
      * stream element. This is guaranteed because the queue is not shut down, and the closing stream element is not
      * made available, while a thread retrieves an outgoing element. Note that this is what this test checks: the
