@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -33,15 +34,25 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.SmackException;
+import org.jivesoftware.smack.StanzaCollector;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
@@ -51,6 +62,7 @@ import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.util.TLSUtils;
 
 import org.junit.jupiter.api.Test;
 
@@ -927,6 +939,180 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 }
             }
         }
+    }
+
+    /**
+     * What the transport reads from the socket at once may consist of multiple TLS records, of which the last one may
+     * be incomplete. The data of the complete records must not get lost in this case.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void dataOfCompleteTlsRecordIsNotLostIfFollowedByIncompleteRecord() throws Exception {
+        final SSLContext serverSslContext = createServerSslContext();
+
+        // A message whose TLS record is larger than what the transport reads from the socket at once.
+        char[] body = new char[12 * 1024];
+        Arrays.fill(body, 'a');
+        final String largeMessage = "<message from='example.org' id='third'><body>" + new String(body) + "</body></message>";
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<SSLSocket> server = acceptAndEstablishTls(serverSocket, serverSslContext);
+
+            ModularXmppClientToServerConnectionConfiguration.Builder configurationBuilder = ModularXmppClientToServerConnectionConfiguration.builder()
+                            .setXmppAddressAndPassword("alice@example.org", "secret")
+                            .setHostAddress(serverSocket.getInetAddress())
+                            .setPort(serverSocket.getLocalPort())
+                            .setSecurityMode(SecurityMode.required);
+            TLSUtils.acceptAllCertificates(configurationBuilder);
+            TLSUtils.disableHostnameVerificationForTlsCertificates(configurationBuilder);
+            ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(
+                            configurationBuilder.build());
+
+            // Stanza filters are invoked by the thread which reads from the connection. This filter holds this thread
+            // while it processes the first message, so that the TLS records of the messages which the server sends
+            // in the meantime are available at once when the thread continues to read.
+            CountDownLatch firstMessageIsProcessed = new CountDownLatch(1);
+            CountDownLatch continueReading = new CountDownLatch(1);
+            StanzaCollector collector = connection.createStanzaCollector(stanza -> {
+                if (!"first".equals(stanza.getStanzaId())) {
+                    return true;
+                }
+                firstMessageIsProcessed.countDown();
+                try {
+                    continueReading.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return false;
+            });
+
+            connection.connect();
+            SSLSocket socket = server.get(30, TimeUnit.SECONDS);
+            try {
+                assertTrue(connection.isSecureConnection());
+
+                // Note that every write of the server results in a TLS record of its own.
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org' id='first'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                assertTrue(firstMessageIsProcessed.await(30, TimeUnit.SECONDS));
+
+                // When the transport continues to read, it gets the complete record of the second message, together
+                // with a part of the record of the third message.
+                message = "<message from='example.org' id='second'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                outputStream.write(largeMessage.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                continueReading.countDown();
+
+                Stanza second = collector.nextResult(30_000);
+                assertNotNull(second);
+                assertEquals("second", second.getStanzaId());
+                Stanza third = collector.nextResult(30_000);
+                assertNotNull(third);
+                assertEquals("third", third.getStanzaId());
+            } finally {
+                continueReading.countDown();
+                collector.cancel();
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * Create the SSL context of a test server, with a self-signed certificate which is created by the keytool of the
+     * JDK that runs the test. The test is skipped if there is no keytool.
+     *
+     * @return the SSL context.
+     * @throws Exception if an exception occurs.
+     */
+    private static SSLContext createServerSslContext() throws Exception {
+        final Path keytool = Paths.get(System.getProperty("java.home"), "bin", "keytool");
+        assumeTrue(Files.isExecutable(keytool), "The keytool of the JDK is required to create a certificate");
+
+        final String password = "password";
+        final Path directory = Files.createTempDirectory("smack-tcp-test");
+        final Path keyStoreFile = directory.resolve("keystore.p12");
+        try {
+            Process process = new ProcessBuilder(keytool.toString(), "-genkeypair", "-alias", "server", "-keyalg", "EC",
+                            "-dname", "CN=example.org", "-validity", "2", "-storetype", "PKCS12", "-keystore",
+                            keyStoreFile.toString(), "-storepass", password, "-keypass", password)
+                            .redirectErrorStream(true)
+                            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                            .start();
+            assertTrue(process.waitFor(60, TimeUnit.SECONDS), "keytool did not terminate");
+            assertEquals(0, process.exitValue(), "keytool failed");
+
+            KeyStore keyStore = KeyStore.getInstance("PKCS12");
+            try (InputStream inputStream = Files.newInputStream(keyStoreFile)) {
+                keyStore.load(inputStream, password.toCharArray());
+            }
+            KeyManagerFactory keyManagerFactory = KeyManagerFactory.getInstance(
+                            KeyManagerFactory.getDefaultAlgorithm());
+            keyManagerFactory.init(keyStore, password.toCharArray());
+            SSLContext sslContext = SSLContext.getInstance("TLS");
+            sslContext.init(keyManagerFactory.getKeyManagers(), null, null);
+            return sslContext;
+        } finally {
+            Files.deleteIfExists(keyStoreFile);
+            Files.deleteIfExists(directory);
+        }
+    }
+
+    /**
+     * Accept a connection, establish TLS via STARTTLS and open the stream.
+     *
+     * @param serverSocket the server socket.
+     * @param sslContext the SSL context of the server.
+     * @return a future task returning the socket of the connection.
+     */
+    private static FutureTask<SSLSocket> acceptAndEstablishTls(ServerSocket serverSocket, SSLContext sslContext) {
+        final String tlsNamespace = "urn:ietf:params:xml:ns:xmpp-tls";
+        final String streamOpen = "<stream:stream xmlns='jabber:client'"
+                        + " xmlns:stream='http://etherx.jabber.org/streams' from='example.org' id='test' version='1.0'>";
+
+        FutureTask<SSLSocket> server = new FutureTask<>(() -> {
+            Socket plainSocket = serverSocket.accept();
+            // Consume the stream open of the client, then the 'starttls' element. Both consist of a single tag.
+            consumeTag(plainSocket.getInputStream());
+            OutputStream plainOutputStream = plainSocket.getOutputStream();
+            String response = streamOpen + "<stream:features><starttls xmlns='" + tlsNamespace
+                            + "'><required/></starttls></stream:features>";
+            plainOutputStream.write(response.getBytes(StandardCharsets.UTF_8));
+            plainOutputStream.flush();
+            consumeTag(plainSocket.getInputStream());
+            response = "<proceed xmlns='" + tlsNamespace + "'/>";
+            plainOutputStream.write(response.getBytes(StandardCharsets.UTF_8));
+            plainOutputStream.flush();
+
+            SSLSocket socket = (SSLSocket) sslContext.getSocketFactory().createSocket(plainSocket,
+                            plainSocket.getInetAddress().getHostAddress(), plainSocket.getPort(), true);
+            socket.setUseClientMode(false);
+            socket.startHandshake();
+
+            // Consume the stream open of the client, which is the first thing it sends via TLS.
+            consumeTag(socket.getInputStream());
+            OutputStream outputStream = socket.getOutputStream();
+            outputStream.write(SERVER_STREAM_OPEN_AND_FEATURES.getBytes(StandardCharsets.UTF_8));
+            outputStream.flush();
+            return socket;
+        });
+        new Thread(server, "XmppTcpTransportModuleTest Server").start();
+        return server;
+    }
+
+    private static void consumeTag(InputStream inputStream) throws IOException {
+        int b;
+        do {
+            b = inputStream.read();
+            if (b < 0) {
+                throw new IOException("Unexpected end of stream");
+            }
+        } while (b != '>');
     }
 
     /**
