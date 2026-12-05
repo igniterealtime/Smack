@@ -41,15 +41,18 @@ public class SMUtils {
      * Calculates the delta of the last known stanza handled count and the new
      * reported stanza handled count while considering that the new value may be
      * wrapped after 2^32-1.
+     * <p>
+     * A reported count which is lower than the last known count, without the counter being wrapped, is
+     * indistinguishable from a wrapped counter. In this case, the delta is larger than the number of stanzas which
+     * can be acknowledged. Hence the caller has to compare the delta with the number of unacknowledged stanzas before
+     * using it, and report a {@link StreamManagementException.StreamManagementCounterError} if it is larger.
+     * </p>
      *
-     * @param reportedHandledCount TODO javadoc me please
-     * @param lastKnownHandledCount TODO javadoc me please
+     * @param reportedHandledCount the newly reported number of handled stanzas.
+     * @param lastKnownHandledCount the last known number of handled stanzas.
      * @return the delta
      */
     public static long calculateDelta(long reportedHandledCount, long lastKnownHandledCount) {
-        if (lastKnownHandledCount > reportedHandledCount) {
-            throw new IllegalStateException("Illegal Stream Management State: Last known handled count (" + lastKnownHandledCount + ") is greater than reported handled count (" + reportedHandledCount + ')');
-        }
         return (reportedHandledCount - lastKnownHandledCount) & MASK_32_BIT;
     }
 }

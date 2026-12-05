@@ -15,23 +15,26 @@ digraph {
   "ConnectedButUnauthenticated" -> "Sasl2Init (XEP-0388)" [xlabel="2"];
   "Sasl2Init (XEP-0388)" -> "Bind2 (XEP-0386)" [xlabel="1"];
   "Bind2 (XEP-0386)" -> "Fast (XEP-0484)" [xlabel="1"];
-  "Fast (XEP-0484)" -> "Sasl2Auth (XEP-0388)";
-  "Sasl2Auth (XEP-0388)" -> "AuthenticatedButUnbound" [xlabel="1"];
+  "Fast (XEP-0484)" -> "InlineStreamManagement (XEP-0198)" [xlabel="1"];
+  "InlineStreamManagement (XEP-0198)" -> "Sasl2Auth (XEP-0388)";
+  "Sasl2Auth (XEP-0388)" -> "EnableStreamManagement (XEP-0198)" [xlabel="1"];
+  "Sasl2Auth (XEP-0388)" -> "AuthenticatedButUnbound" [xlabel="3"];
   "AuthenticatedButUnbound" -> "Compression (XEP-0138)" [xlabel="1"];
   "Compression (XEP-0138)" -> "AuthenticatedButUnbound";
   "AuthenticatedButUnbound" -> "ResumeStream (XEP-0198)" [xlabel="2"];
   "ResumeStream (XEP-0198)" -> "AuthenticatedAndResourceBound";
-"ResumeStream (XEP-0198)" [ style=dashed ]
   "AuthenticatedButUnbound" -> "ResourceBinding (RFC 6120 § 7)" [xlabel="3"];
   "ResourceBinding (RFC 6120 § 7)" -> "EnableStreamManagement (XEP-0198)" [xlabel="1"];
   "EnableStreamManagement (XEP-0198)" -> "AuthenticatedAndResourceBound";
-"EnableStreamManagement (XEP-0198)" [ style=dashed ]
   "ResourceBinding (RFC 6120 § 7)" -> "AuthenticatedAndResourceBound" [xlabel="2"];
 "AuthenticatedButUnbound" [ style=bold ]
   "Sasl2Auth (XEP-0388)" -> "AuthenticatedAndResourceBound" [xlabel="2"];
-  "Bind2 (XEP-0386)" -> "Sasl2Auth (XEP-0388)" [xlabel="2"];
+  "Fast (XEP-0484)" -> "Sasl2Auth (XEP-0388)" [xlabel="2"];
+  "Bind2 (XEP-0386)" -> "InlineStreamManagement (XEP-0198)" [xlabel="2"];
+  "Bind2 (XEP-0386)" -> "Sasl2Auth (XEP-0388)" [xlabel="3"];
   "Sasl2Init (XEP-0388)" -> "Fast (XEP-0484)" [xlabel="2"];
-  "Sasl2Init (XEP-0388)" -> "Sasl2Auth (XEP-0388)" [xlabel="3"];
+  "Sasl2Init (XEP-0388)" -> "InlineStreamManagement (XEP-0198)" [xlabel="3"];
+  "Sasl2Init (XEP-0388)" -> "Sasl2Auth (XEP-0388)" [xlabel="4"];
   "ConnectedButUnauthenticated" -> "SaslAuthentication (RFC 6120 § 6)" [xlabel="3"];
   "SaslAuthentication (RFC 6120 § 6)" -> "AuthenticatedButUnbound";
   "ConnectedButUnauthenticated" -> "Shutdown" [xlabel="4"];

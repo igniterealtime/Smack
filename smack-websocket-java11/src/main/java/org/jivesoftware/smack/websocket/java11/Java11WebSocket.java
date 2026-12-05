@@ -27,9 +27,9 @@ import java.util.logging.Level;
 
 import javax.net.ssl.SSLSession;
 
-import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.util.LazyStringBuilder;
 import org.jivesoftware.smack.websocket.impl.AbstractWebSocket;
+import org.jivesoftware.smack.websocket.impl.WebSocketConnectionHandle;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 
 public final class Java11WebSocket extends AbstractWebSocket {
@@ -41,9 +41,8 @@ public final class Java11WebSocket extends AbstractWebSocket {
         pong,
     };
 
-    Java11WebSocket(WebSocketRemoteConnectionEndpoint endpoint,
-                    ModularXmppClientToServerConnectionInternal connectionInternal) {
-        super(endpoint, connectionInternal);
+    Java11WebSocket(WebSocketRemoteConnectionEndpoint endpoint, WebSocketConnectionHandle connectionHandle) {
+        super(endpoint, connectionHandle);
 
         final WebSocket.Listener listener = new WebSocket.Listener() {
             @Override
@@ -108,7 +107,7 @@ public final class Java11WebSocket extends AbstractWebSocket {
         };
 
         var httpClientBuilder = HttpClient.newBuilder();
-        var smackTlsContext = connectionInternal.getSmackTlsContext();
+        var smackTlsContext = getSmackTlsContext();
         if (smackTlsContext != null) {
             httpClientBuilder.sslContext(smackTlsContext.sslContext);
         }

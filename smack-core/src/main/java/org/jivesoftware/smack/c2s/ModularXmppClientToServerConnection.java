@@ -37,6 +37,8 @@ import java.util.logging.Logger;
 import javax.net.ssl.SSLSession;
 
 import org.jivesoftware.smack.AbstractXMPPConnection;
+import org.jivesoftware.smack.NonzaCallback.NonzaListener;
+import org.jivesoftware.smack.ScheduledAction;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
@@ -51,7 +53,10 @@ import org.jivesoftware.smack.XmppInputOutputFilter;
 import org.jivesoftware.smack.c2s.XmppClientToServerTransport.LookupConnectionEndpointsFailed;
 import org.jivesoftware.smack.c2s.XmppClientToServerTransport.LookupConnectionEndpointsResult;
 import org.jivesoftware.smack.c2s.XmppClientToServerTransport.LookupConnectionEndpointsSuccess;
+import org.jivesoftware.smack.c2s.internal.ConnectionShutdownHook;
+import org.jivesoftware.smack.c2s.internal.IncomingStanzaHook;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
+import org.jivesoftware.smack.c2s.internal.OutgoingElementHook;
 import org.jivesoftware.smack.c2s.internal.WalkStateGraphContext;
 import org.jivesoftware.smack.fsm.ConnectionStateEvent;
 import org.jivesoftware.smack.fsm.ConnectionStateMachineListener;
@@ -72,6 +77,7 @@ import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Nonza;
 import org.jivesoftware.smack.packet.Presence;
+import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StreamError;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
@@ -121,7 +127,8 @@ import org.jxmpp.util.XmppStringUtils;
  *   </ul></li>
  * <li>Instant Stream Resumption ([XEP-0397](https://xmpp.org/extensions/xep-0397.html)</li>
  * <li>Bind2</li>
- * <li>Stream Management</li>
+ * <li>Stream Management ([XEP-0198](https://xmpp.org/extensions/xep-0198.html)), provided by the
+ * <code>smack-streammanagement</code> artifact</li>
  * </ul>
  * Note that not all extensions work with every transport. For example compression only works with TCP-based transport
  * bindings.
@@ -149,13 +156,58 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
     private boolean featuresReceived;
 
-    private boolean streamResumed;
+    /**
+     * Whether the transport has sent our closing stream element.
+     */
+    private volatile boolean closingStreamSent;
+
+    /**
+     * Whether the transport lost the connection to the server after the server closed its stream. Our closing stream
+     * element is not going to be sent in this case.
+     */
+    private volatile boolean connectionLostAfterStreamClosed;
+
+    private final List<IncomingStanzaHook> incomingStanzaHooks = new CopyOnWriteArrayList<>();
+
+    private final List<OutgoingElementHook> outgoingElementHooks = new CopyOnWriteArrayList<>();
+
+    private final List<ConnectionShutdownHook> connectionShutdownHooks = new CopyOnWriteArrayList<>();
+
+    /**
+     * This lock is held while an outgoing element is retrieved for the transport and the outgoing element hooks are
+     * notified about it. It is also held when the elements which have not been sent are collected at shutdown. This
+     * guarantees that the hooks learn about the sent and the unsent elements in the order the elements were sent.
+     */
+    private final Object outgoingElementsHandoverLock = new Object();
+
+    /**
+     * Set while the connection is disconnected orderly, from the moment on its unavailable presence is sent, and at
+     * the latest once the stream is about to be closed. In this case, the elements which are in the outgoing queue are
+     * sent, together with the unavailable presence and the closing stream element, even if an outgoing element hook
+     * holds the queue. Note that this includes the elements which other threads send until the queue is shut down.
+     * This field is only written while the monitor of the connection is held.
+     */
+    private volatile boolean outgoingQueueHoldIgnored;
+
+    /**
+     * The closing stream element which is sent once all elements of the outgoing queue have been sent. It is not put
+     * into the outgoing queue, as the queue may be full. This field is only accessed while the outgoing elements
+     * handover lock is held, and it is set together with the shutdown of the outgoing queue.
+     */
+    private volatile AbstractStreamClose pendingClosingStreamElement;
 
     /**
      * Whether a resource has been bound on the current stream. Note that we can not use {@link #getUser()} for this,
      * as the user is not reset when the connection gets disconnected.
      */
-    private boolean resourceBound;
+    private volatile boolean resourceBound;
+
+    /**
+     * The thread which is currently establishing the stream of this connection, that is, the thread which performs
+     * connect() or login(), if any. The stanzas this thread sends, like the request to bind a resource, are part of
+     * establishing the stream.
+     */
+    private volatile Thread streamEstablishingThread;
 
     private GraphVertex<State> currentStateVertex;
 
@@ -182,8 +234,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         this.configuration = configuration;
 
         // Construct the internal connection API.
-        connectionInternal = new ModularXmppClientToServerConnectionInternal(this, getReactor(), debugger,
-                        outgoingElementsQueue) {
+        connectionInternal = new ModularXmppClientToServerConnectionInternal(this, getReactor(), debugger) {
 
             @Override
             public void parseAndProcessElement(String wrappedCompleteElement) {
@@ -202,12 +253,21 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
             @Override
             public void onStreamClosed() {
-                ModularXmppClientToServerConnection.this.closingStreamReceived = true;
+                ModularXmppClientToServerConnection.this.onStreamClosed();
+            }
+
+            @Override
+            public void onConnectionLostAfterStreamClosed() {
+                connectionLostAfterStreamClosed = true;
                 notifyWaitingThreads();
             }
 
             @Override
             public void fireFirstLevelElementSendListeners(TopLevelStreamElement element) {
+                if (element instanceof AbstractStreamClose) {
+                    closingStreamSent = true;
+                    notifyWaitingThreads();
+                }
                 ModularXmppClientToServerConnection.this.firePacketSendingListeners(element);
             }
 
@@ -303,12 +363,66 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             @Override
             public void setTransport(XmppClientToServerTransport xmppTransport) {
                 ModularXmppClientToServerConnection.this.activeTransport = xmppTransport;
+                // This is not redundant with the reset performed by connect(): a transport may report the closing
+                // stream element of the previous connection, or that it lost this connection, after connect() reset
+                // the state. Everything reported from now on belongs to the connection which uses the given
+                // transport.
+                ModularXmppClientToServerConnection.this.closingStreamReceived = false;
+                ModularXmppClientToServerConnection.this.connectionLostAfterStreamClosed = false;
                 ModularXmppClientToServerConnection.this.connected = true;
             }
 
             @Override
             public void notifyDataReceived() {
                 ModularXmppClientToServerConnection.this.notifyDataReceived();
+            }
+
+            @Override
+            public boolean hasPendingOutgoingElements() {
+                return ModularXmppClientToServerConnection.this.hasPendingOutgoingElements();
+            }
+
+            @Override
+            public TopLevelStreamElement pollNextOutgoingElement() {
+                return ModularXmppClientToServerConnection.this.pollNextOutgoingElement();
+            }
+
+            @Override
+            public void notifyAboutNewOutgoingElements() {
+                final XmppClientToServerTransport transport = activeTransport;
+                if (transport != null) {
+                    transport.notifyAboutNewOutgoingElements();
+                }
+            }
+
+            @Override
+            public void addIncomingStanzaHook(IncomingStanzaHook incomingStanzaHook) {
+                incomingStanzaHooks.add(Objects.requireNonNull(incomingStanzaHook));
+            }
+
+            @Override
+            public void addOutgoingElementHook(OutgoingElementHook outgoingElementHook) {
+                outgoingElementHooks.add(Objects.requireNonNull(outgoingElementHook));
+            }
+
+            @Override
+            public void addConnectionShutdownHook(ConnectionShutdownHook connectionShutdownHook) {
+                connectionShutdownHooks.add(Objects.requireNonNull(connectionShutdownHook));
+            }
+
+            @Override
+            public <N extends Nonza> void addNonzaListener(Class<N> nonzaClass, NonzaListener<N> nonzaListener) {
+                buildNonzaCallback().listenFor(nonzaClass, nonzaListener).install();
+            }
+
+            @Override
+            public ScheduledAction schedule(Runnable runnable, long delay, TimeUnit unit) {
+                return AbstractXMPPConnection.schedule(runnable, delay, unit);
+            }
+
+            @Override
+            public boolean isResourceBound() {
+                return resourceBound;
             }
 
             @Override
@@ -351,7 +465,12 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         WalkStateGraphContext walkStateGraphContext = buildNewWalkTo(
                         AuthenticatedAndResourceBoundStateDescriptor.class).withLoginContext(username, password,
                                         resource).build();
-        walkStateGraph(walkStateGraphContext);
+        streamEstablishingThread = Thread.currentThread();
+        try {
+            walkStateGraph(walkStateGraphContext);
+        } finally {
+            streamEstablishingThread = null;
+        }
     }
 
     private WalkStateGraphContext.Builder buildNewWalkTo(Class<? extends StateDescriptor> finalStateClass) {
@@ -374,13 +493,20 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                     throws XMPPException, IOException, SmackException, InterruptedException {
         // Save a copy of the current state
         GraphVertex<State> previousStateVertex = currentStateVertex;
+        // This method is invoked recursively for every state which is entered by a walk. If no state was recorded as
+        // walked yet, then the current state is the state where the walk starts.
+        final boolean isStartStateOfWalk = walkStateGraphContext.getWalkLength() == 0;
         try {
             walkStateGraphInternal(walkStateGraphContext);
         } catch (IOException | SmackException | InterruptedException | XMPPException e) {
             currentStateVertex = previousStateVertex;
-            // Unwind the state.
-            State revertedState = currentStateVertex.getElement();
-            unwindState(revertedState);
+            // Unwind the state. But only if it was entered by this walk, which is not the case for the state where the
+            // walk started. For example, a failed login must not revert the "connected but unauthenticated" state, as
+            // the connection is still connected.
+            if (!isStartStateOfWalk) {
+                State revertedState = currentStateVertex.getElement();
+                unwindState(revertedState);
+            }
             throw e;
         }
     }
@@ -536,37 +662,252 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     @Override
     protected void sendInternal(TopLevelStreamElement element) throws NotConnectedException, InterruptedException {
         final XmppClientToServerTransport transport = activeTransport;
-        if (transport == null) {
-            throw new NotConnectedException();
+        if (transport != null) {
+            if (offerToHooksIfStreamIsNotEstablished(element)) {
+                return;
+            }
+
+            // Note that this returns false, and does not throw, if the queue is shut down while we are waiting for
+            // free space in it. Hence an InterruptedException always means that this thread was interrupted.
+            boolean enqueued = outgoingElementsQueue.putIfNotShutdown(element);
+            if (enqueued) {
+                transport.notifyAboutNewOutgoingElements();
+                return;
+            }
         }
 
-        outgoingElementsQueue.put(element);
-        transport.notifyAboutNewOutgoingElements();
+        offerWhileDisconnectedOrThrow(element);
     }
 
     @Override
     protected void sendNonBlockingInternal(TopLevelStreamElement element) throws NotConnectedException, OutgoingQueueFullException {
         final XmppClientToServerTransport transport = activeTransport;
-        if (transport == null) {
-            throw new NotConnectedException();
+        if (transport != null) {
+            if (offerToHooksIfStreamIsNotEstablished(element)) {
+                return;
+            }
+
+            boolean enqueued = outgoingElementsQueue.offer(element);
+            if (enqueued) {
+                transport.notifyAboutNewOutgoingElements();
+                return;
+            }
+
+            if (!outgoingElementsQueue.isShutdown()) {
+                throw new OutgoingQueueFullException();
+            }
         }
 
-        boolean enqueued = outgoingElementsQueue.offer(element);
-        if (!enqueued) {
-            throw new OutgoingQueueFullException();
+        offerWhileDisconnectedOrThrow(element);
+    }
+
+    /**
+     * Offer a stanza which is sent while the stream of this connection is not established yet, that is, while no
+     * resource is bound, to the outgoing element hooks. If the stanza would be put into the outgoing queue, then it
+     * would be sent via a stream which is potentially not even authenticated, and hence it would be lost. A hook which
+     * accepts elements while the connection is disconnected, like stream management if there is a resumable stream,
+     * takes care of such a stanza instead.
+     * <p>
+     * If no hook is responsible for the stanza, then this method returns <code>false</code> and the stanza is sent as
+     * usual. This is, for example, required for stanzas which are deliberately sent prior the authentication, like the
+     * ones of in-band registration. Note that such a stanza is handed to a hook as well, if one is responsible, as the
+     * connection can not tell which stream a stanza is meant for. The stanzas of the thread which establishes the
+     * stream, like the request to bind a resource, are never offered to the hooks.
+     * </p>
+     *
+     * @param element the element which was sent.
+     * @return <code>true</code> if a hook accepted the element.
+     * @throws NotConnectedException if a hook is responsible for the element, but was not able to accept it.
+     */
+    private boolean offerToHooksIfStreamIsNotEstablished(TopLevelStreamElement element) throws NotConnectedException {
+        if (resourceBound || !(element instanceof Stanza)) {
+            return false;
         }
 
-        transport.notifyAboutNewOutgoingElements();
+        if (Thread.currentThread().equals(streamEstablishingThread)) {
+            return false;
+        }
+
+        for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+            if (outgoingElementHook.offerWhileDisconnected(element)) {
+                return true;
+            }
+        }
+
+        // No hook accepted the stanza. If there is nevertheless a hook which accepts elements, then it is responsible
+        // for the stanza, but was not able to accept it, for example because it reached its capacity. The sender is
+        // notified, just like if the stanza would have been sent while the connection is disconnected.
+        for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+            if (outgoingElementHook.acceptsElementsWhileDisconnected()) {
+                throw new NotConnectedException();
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Offer an element, which can not be sent because the connection is not connected or about to be disconnected, to
+     * the outgoing element hooks.
+     *
+     * @param element the element which was sent.
+     * @throws NotConnectedException if no hook accepted the element.
+     */
+    private void offerWhileDisconnectedOrThrow(TopLevelStreamElement element) throws NotConnectedException {
+        for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+            if (outgoingElementHook.offerWhileDisconnected(element)) {
+                return;
+            }
+        }
+
+        throw new NotConnectedException();
+    }
+
+    @Override
+    protected void throwNotConnectedExceptionIfAppropriate() throws NotConnectedException {
+        if (isConnected()) {
+            return;
+        }
+
+        // A connection module, for example stream management if the stream is resumable, may accept elements even
+        // though the connection is not connected.
+        for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+            if (outgoingElementHook.acceptsElementsWhileDisconnected()) {
+                return;
+            }
+        }
+
+        throw new NotConnectedException();
+    }
+
+    private boolean isOutgoingQueueOnHold() {
+        if (outgoingQueueHoldIgnored) {
+            // The stream is about to be closed, send what is left.
+            return false;
+        }
+
+        for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+            if (outgoingElementHook.isOutgoingQueueOnHold()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private boolean hasPendingOutgoingElements() {
+        try {
+            synchronized (outgoingElementsHandoverLock) {
+                for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+                    if (outgoingElementHook.hasPriorityElement()) {
+                        return true;
+                    }
+                }
+
+                if (outgoingElementsQueue.isEmpty()) {
+                    return pendingClosingStreamElement != null;
+                }
+
+                return !isOutgoingQueueOnHold();
+            }
+        } catch (RuntimeException e) {
+            handleRuntimeExceptionOfOutgoingElementHook(e);
+            return false;
+        }
+    }
+
+    private TopLevelStreamElement pollNextOutgoingElement() {
+        try {
+            synchronized (outgoingElementsHandoverLock) {
+                TopLevelStreamElement element = null;
+                for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+                    element = outgoingElementHook.pollPriorityElement();
+                    if (element != null) {
+                        break;
+                    }
+                }
+
+                if (element == null) {
+                    if (outgoingElementsQueue.isEmpty()) {
+                        // Everything was sent, so the stream can be closed, if this is requested.
+                        element = pendingClosingStreamElement;
+                        pendingClosingStreamElement = null;
+                    } else if (!isOutgoingQueueOnHold()) {
+                        // Note that we only ask the hooks if the queue is on hold if there is actually an element
+                        // which would be withheld.
+                        element = outgoingElementsQueue.poll();
+                    }
+
+                    if (element == null) {
+                        return null;
+                    }
+                }
+
+                for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+                    outgoingElementHook.onElementHandedToTransport(element);
+                }
+
+                return element;
+            }
+        } catch (RuntimeException e) {
+            handleRuntimeExceptionOfOutgoingElementHook(e);
+            return null;
+        }
+    }
+
+    /**
+     * Handle a runtime exception thrown by an outgoing element hook. The hooks are invoked by the thread of the
+     * transport which writes, which is typically a thread shared by multiple connections. Hence the exception must
+     * not propagate. Note that this method must not be invoked while the outgoing elements handover lock is held.
+     *
+     * @param e the runtime exception.
+     */
+    private void handleRuntimeExceptionOfOutgoingElementHook(RuntimeException e) {
+        LOGGER.log(Level.WARNING, "Runtime exception while handling the outgoing elements of " + this, e);
+        notifyConnectionError(e);
+    }
+
+    @Override
+    public synchronized void disconnect(Presence unavailablePresence) throws NotConnectedException {
+        final XmppClientToServerTransport transport = activeTransport;
+        if (unavailablePresence != null && transport != null) {
+            // The unavailable presence is put into the outgoing queue, behind the elements which are already in it.
+            // If an outgoing element hook holds the queue, then those elements are not sent, and if the queue is
+            // also full, then sending the presence blocks, while we hold the monitor of the connection. As the
+            // stream is about to be closed anyway, the hold is ignored from now on, and not only from the moment on
+            // the stream is closed. Note that the transport has to be notified, as it does not retrieve elements
+            // from a queue which is on hold.
+            outgoingQueueHoldIgnored = true;
+            transport.notifyAboutNewOutgoingElements();
+        }
+        try {
+            super.disconnect(unavailablePresence);
+        } finally {
+            // This was already reset if the connection got shut down. But not if sending the unavailable presence
+            // failed, in which case the connection is still connected and the hold applies again.
+            outgoingQueueHoldIgnored = false;
+        }
     }
 
     @Override
     protected void shutdown() {
-        shutdown(false);
+        shutdown(false, null);
     }
 
     @Override
-    public synchronized void instantShutdown() {
-        shutdown(true);
+    public void instantShutdown() {
+        instantShutdown(null);
+    }
+
+    @Override
+    protected void instantShutdown(Exception connectionError) {
+        // Shut down the outgoing elements queue before the connection is locked. This wakes up the threads which
+        // wait for free space in the queue, one of which may hold the lock of the connection.
+        outgoingElementsQueue.shutdown();
+
+        synchronized (this) {
+            shutdown(true, connectionError);
+        }
     }
 
     @Override
@@ -574,13 +915,16 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         return configuration;
     }
 
-    private void shutdown(boolean instant) {
+    private void shutdown(boolean instant, Exception cause) {
         Class<? extends StateDescriptor> mandatoryIntermediateState;
         if (instant) {
             mandatoryIntermediateState = InstantShutdownStateDescriptor.class;
         } else {
             mandatoryIntermediateState = ShutdownStateDescriptor.class;
         }
+
+        // If the connection is already disconnected, then the walk below will not do anything.
+        final boolean wasDisconnected = isCurrentStateDisconnected();
 
         WalkStateGraphContext context = buildNewWalkTo(
                         DisconnectedStateDescriptor.class).withMandatoryIntermediateState(
@@ -590,6 +934,65 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             walkStateGraph(context);
         } catch (IOException | SmackException | InterruptedException | XMPPException e) {
             throw new IllegalStateException("A walk to disconnected state should never throw", e);
+        } finally {
+            afterShutdown(instant, cause, wasDisconnected);
+        }
+    }
+
+    private boolean isCurrentStateDisconnected() {
+        return currentStateVertex.getElement().getStateDescriptor().getClass() == DisconnectedStateDescriptor.class;
+    }
+
+    /**
+     * Shut down and drain the outgoing elements queue, and notify the connection shutdown hooks. The queue must be
+     * empty when the connection is disconnected, as otherwise the elements left in it would be sent, ahead of the
+     * stream open, once the connection is connected again.
+     * <p>
+     * If the connection was already disconnected, then the hooks are only notified if an orderly shutdown was
+     * requested, see {@link ConnectionShutdownHook#disconnectRequestedWhileDisconnected()}.
+     * </p>
+     *
+     * @param instant if the connection was instantly shut down.
+     * @param cause the exception which caused the shutdown, or <code>null</code>.
+     * @param wasDisconnected if the connection was already disconnected prior this shutdown.
+     */
+    private void afterShutdown(boolean instant, Exception cause, boolean wasDisconnected) {
+        synchronized (outgoingElementsHandoverLock) {
+            // Note that the queue is usually already shut down at this point, as an orderly shutdown shuts it down
+            // when it makes the closing stream element available, and an instant shutdown does it right at its
+            // beginning.
+            outgoingElementsQueue.shutdown();
+
+            List<TopLevelStreamElement> unsentElements = new ArrayList<>(outgoingElementsQueue.size());
+            outgoingElementsQueue.drainTo(unsentElements);
+
+            outgoingQueueHoldIgnored = false;
+            pendingClosingStreamElement = null;
+
+            if (wasDisconnected) {
+                if (!instant) {
+                    // The user requested to disconnect a connection which is not connected. Note that an orderly
+                    // shutdown is only performed on behalf of the user: the connection itself only disconnects, in
+                    // response to the server closing the stream, while it is connected.
+                    for (ConnectionShutdownHook connectionShutdownHook : connectionShutdownHooks) {
+                        try {
+                            connectionShutdownHook.disconnectRequestedWhileDisconnected();
+                        } catch (RuntimeException e) {
+                            LOGGER.log(Level.WARNING, "Connection shutdown hook threw", e);
+                        }
+                    }
+                }
+                return;
+            }
+
+            unsentElements = Collections.unmodifiableList(unsentElements);
+            for (ConnectionShutdownHook connectionShutdownHook : connectionShutdownHooks) {
+                try {
+                    connectionShutdownHook.afterDisconnect(instant, cause, unsentElements);
+                } catch (RuntimeException e) {
+                    LOGGER.log(Level.WARNING, "Connection shutdown hook threw", e);
+                }
+            }
         }
     }
 
@@ -627,8 +1030,9 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                         try {
                             parseAndProcessStanza(parser);
                         } finally {
-                            // TODO: Here would be the following stream management code.
-                            // clientHandledStanzasCount = SMUtils.incrementHeight(clientHandledStanzasCount);
+                            for (IncomingStanzaHook incomingStanzaHook : incomingStanzaHooks) {
+                                incomingStanzaHook.onIncomingStanzaProcessed();
+                            }
                         }
                         break;
                     case "error":
@@ -654,7 +1058,56 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         } catch (XmlPullParserException | IOException | InterruptedException | StreamErrorException
                         | SmackParsingException e) {
             notifyConnectionError(e);
+        } catch (RuntimeException e) {
+            // This method is invoked by the thread which reads from the transport, which is typically a thread shared
+            // by multiple connections, like a reactor thread. Hence a runtime exception, for example thrown by a
+            // provider, must not propagate. It would terminate the thread and leave this connection in limbo.
+            LOGGER.log(Level.WARNING, "Runtime exception while processing an incoming element of " + this, e);
+            notifyConnectionError(e);
         }
+    }
+
+    private void onStreamClosed() {
+        closingStreamReceived = true;
+        notifyWaitingThreads();
+
+        if (outgoingElementsQueue.isShutdown()) {
+            // We initiated the termination of the stream, and this is the server's closing stream element.
+            return;
+        }
+
+        // We received a closing stream element from the server without us sending a closing stream element first.
+        // This means that the server wants to terminate the stream, therefore disconnect the connection. Note that
+        // this method is invoked by the thread which reads from the transport, hence the disconnect has to be
+        // performed by another thread.
+        asyncGo(() -> {
+            // The connection may get disconnected, and even connected again, before this is performed. Hence decide
+            // while holding the monitor of the connection, which is held while the connection gets connected or
+            // disconnected, and only disconnect if the server closed the stream which is established right now.
+            synchronized (this) {
+                if (!isConnected() || !closingStreamReceived) {
+                    return;
+                }
+                LOGGER.info(this + " received closing </stream> element. Server wants to terminate the connection, calling disconnect()");
+                disconnect();
+            }
+        });
+    }
+
+    /**
+     * Wait until our closing stream element was sent, or until it is known that it can not be sent any more.
+     *
+     * @return <code>true</code> if our closing stream element was sent.
+     */
+    private boolean waitForClosingStreamElementSent() {
+        try {
+            waitForConditionOrThrowConnectionException(() -> closingStreamSent || connectionLostAfterStreamClosed,
+                            "closing stream element to be sent");
+        } catch (InterruptedException | SmackException.SmackWrappedException | NoResponseException e) {
+            LOGGER.log(Level.INFO, "Exception while waiting for the closing stream element to be sent " + this, e);
+            return false;
+        }
+        return closingStreamSent;
     }
 
     private synchronized void prepareToWaitForFeaturesReceived() {
@@ -703,6 +1156,18 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         }
     }
 
+    private void clearInputOutputFilters() {
+        synchronized (this) {
+            if (inputOutputFilters.isEmpty()) {
+                previousInputOutputFilters = null;
+            } else {
+                previousInputOutputFilters = new ArrayList<>(inputOutputFilters.size());
+                previousInputOutputFilters.addAll(inputOutputFilters);
+                inputOutputFilters.clear();
+            }
+        }
+    }
+
     private final class DisconnectedState extends State {
         // Invoked via reflection.
         @SuppressWarnings("UnusedMethod")
@@ -713,15 +1178,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
         @Override
         public StateTransitionResult.AttemptResult transitionInto(WalkStateGraphContext walkStateGraphContext) {
-            synchronized (ModularXmppClientToServerConnection.this) {
-                if (inputOutputFilters.isEmpty()) {
-                    previousInputOutputFilters = null;
-                } else {
-                    previousInputOutputFilters = new ArrayList<>(inputOutputFilters.size());
-                    previousInputOutputFilters.addAll(inputOutputFilters);
-                    inputOutputFilters.clear();
-                }
-            }
+            clearInputOutputFilters();
 
             // Reset all states we have visited when transitioning from disconnected to authenticated. This assumes that
             // every state after authenticated does not need to be reset.
@@ -744,8 +1201,6 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     }
 
     private final class LookupRemoteConnectionEndpointsState extends State {
-        boolean outgoingElementsQueueWasShutdown;
-
         // Invoked via reflection.
         @SuppressWarnings("UnusedMethod")
         private LookupRemoteConnectionEndpointsState(StateDescriptor stateDescriptor,
@@ -828,9 +1283,9 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             }
 
             // Even though the outgoing elements queue is unrelated to the lookup remote connection endpoints state, we
-            // do start the queue at this point. The transports will need it available, and we use the state's reset()
-            // function to close the queue again on failure.
-            outgoingElementsQueueWasShutdown = outgoingElementsQueue.start();
+            // do start the queue at this point. The transports will need it available. The queue is shut down, and
+            // drained, when the connection is shut down or if the attempt to connect fails.
+            outgoingElementsQueue.start();
 
             return StateTransitionResult.Success.EMPTY_INSTANCE;
         }
@@ -839,11 +1294,6 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         public void resetState() {
             for (XmppClientToServerTransport transport : transports.values()) {
                 transport.resetDiscoveredConnectionEndpoints();
-            }
-
-            if (outgoingElementsQueueWasShutdown) {
-                // Reset the outgoing elements queue in this state, since we also start it in this state.
-                outgoingElementsQueue.shutdown();
             }
         }
     }
@@ -992,10 +1442,6 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             Resourcepart resource = bindResourceAndEstablishSession(loginContext.resource);
             resourceBound = true;
 
-            // TODO: This should be a field in the Stream Management (SM) module. Here should be hook which the SM
-            // module can use to set the field instead.
-            streamResumed = false;
-
             return new ResourceBoundResult(resource, loginContext.resource);
         }
     }
@@ -1060,7 +1506,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             }
             walkFromDisconnectToAuthenticated.add(this);
 
-            afterSuccessfulLogin(streamResumed);
+            afterSuccessfulLogin(walkStateGraphContext.isStreamResumed());
 
             return StateTransitionResult.Success.EMPTY_INSTANCE;
         }
@@ -1095,39 +1541,76 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
         @Override
         public StateTransitionResult.AttemptResult transitionInto(WalkStateGraphContext walkStateGraphContext) {
-            closingStreamReceived = false;
+            // Note that we do not reset closingStreamReceived here. It is reset when the connection is established and
+            // it may already be set if it was the server who initiated the termination of the stream.
+
+            closingStreamSent = false;
+
+            for (ConnectionShutdownHook connectionShutdownHook : connectionShutdownHooks) {
+                try {
+                    connectionShutdownHook.beforeStreamClose();
+                } catch (RuntimeException e) {
+                    // A hook which throws must not abort the shutdown, as the connection would stay connected.
+                    LOGGER.log(Level.WARNING, "Connection shutdown hook threw", e);
+                }
+            }
+
+            // From now on, the elements in the outgoing queue are sent even if the queue is on hold.
+            outgoingQueueHoldIgnored = true;
 
             StreamOpenAndCloseFactory openAndCloseFactory = activeTransport.getStreamOpenAndCloseFactory();
             AbstractStreamClose closeStreamElement = openAndCloseFactory.createStreamClose();
-            boolean streamCloseIssued = outgoingElementsQueue.offerAndShutdown(closeStreamElement);
 
-            if (streamCloseIssued) {
-                activeTransport.notifyAboutNewOutgoingElements();
+            // No further elements are accepted from now on. The closing stream element is not put into the outgoing
+            // queue, as the queue may be full. Instead it is sent once the elements which are left in the queue have
+            // been sent. Both, shutting down the queue and making the closing stream element available, happens
+            // while the handover lock is held. A thread which retrieves the next outgoing element therefore either
+            // does not see the closing stream element yet, or it sees a queue which no longer grows. Otherwise such
+            // a thread could hand out the closing stream element ahead of an element which was accepted before the
+            // queue got shut down. And it could clear the closing stream element right after it was set here, in
+            // which case the element would never be sent.
+            synchronized (outgoingElementsHandoverLock) {
+                outgoingElementsQueue.shutdown();
+                pendingClosingStreamElement = closeStreamElement;
+            }
+            activeTransport.notifyAboutNewOutgoingElements();
 
-                boolean successfullyReceivedStreamClose = waitForClosingStreamTagFromServer();
+            // First wait until our closing stream element was sent. Usually this is implied by the reception of the
+            // server's closing stream element. But not if it was the server who initiated the termination of the
+            // stream, in which case we already received its closing stream element and would otherwise close the
+            // connection before our closing stream element was sent.
+            boolean closingStreamSent = waitForClosingStreamElementSent();
 
-                if (successfullyReceivedStreamClose) {
-                    for (Iterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
-                        XmppInputOutputFilter filter = it.next();
-                        filter.closeInputOutput();
-                    }
+            boolean successfullyReceivedStreamClose;
+            if (closingStreamSent) {
+                successfullyReceivedStreamClose = waitForClosingStreamTagFromServer();
+            } else {
+                // If our closing stream element could not be sent, then there is no point in waiting for the one of
+                // the server.
+                successfullyReceivedStreamClose = closingStreamReceived;
+            }
 
-                    // Closing the filters may produced new outgoing data. Notify the transport about it.
-                    activeTransport.afterFiltersClosed();
-
-                    for (Iterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
-                        XmppInputOutputFilter filter = it.next();
-                        try {
-                            filter.waitUntilInputOutputClosed();
-                        } catch (IOException | CertificateException | InterruptedException | SmackException | XMPPException  e) {
-                            LOGGER.log(Level.WARNING, "waitUntilInputOutputClosed() threw", e);
-                        }
-                    }
-
-                    // For correctness we set authenticated to false here, even though we will later again set it to
-                    // false in the disconnected state.
-                    authenticated = false;
+            if (successfullyReceivedStreamClose) {
+                for (Iterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
+                    XmppInputOutputFilter filter = it.next();
+                    filter.closeInputOutput();
                 }
+
+                // Closing the filters may produced new outgoing data. Notify the transport about it.
+                activeTransport.afterFiltersClosed();
+
+                for (Iterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
+                    XmppInputOutputFilter filter = it.next();
+                    try {
+                        filter.waitUntilInputOutputClosed();
+                    } catch (IOException | CertificateException | InterruptedException | SmackException | XMPPException  e) {
+                        LOGGER.log(Level.WARNING, "waitUntilInputOutputClosed() threw", e);
+                    }
+                }
+
+                // For correctness we set authenticated to false here, even though we will later again set it to
+                // false in the disconnected state.
+                authenticated = false;
             }
 
             return StateTransitionResult.Success.EMPTY_INSTANCE;
@@ -1178,6 +1661,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             activeTransport = null;
 
             authenticated = connected = false;
+            resourceBound = false;
 
             return StateTransitionResult.Success.EMPTY_INSTANCE;
         }
@@ -1213,10 +1697,79 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     }
 
     @Override
+    protected boolean isPreviousConnectionStillProcessed() {
+        // Every transport is asked, as there is no active transport while the connection is not connected.
+        for (XmppClientToServerTransport transport : transports.values()) {
+            if (transport.isStillProcessingPreviousConnection()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     protected void connectInternal() throws SmackException, IOException, XMPPException, InterruptedException {
         WalkStateGraphContext walkStateGraphContext = buildNewWalkTo(
                         ConnectedButUnauthenticatedStateDescriptor.class).build();
-        walkStateGraph(walkStateGraphContext);
+        streamEstablishingThread = Thread.currentThread();
+        try {
+            walkStateGraph(walkStateGraphContext);
+        } catch (IOException | SmackException | InterruptedException | XMPPException e) {
+            if (isCurrentStateDisconnected()) {
+                afterFailedWalkFromDisconnected();
+            }
+            throw e;
+        } finally {
+            streamEstablishingThread = null;
+        }
+    }
+
+    /**
+     * Clean up after a walk which started in the disconnected state failed. The states which were entered by the walk
+     * have been reset at this point, and the connection is again in the disconnected state. However, this state was
+     * not reached by a walk over the states which close the connection. Hence we have to perform what those states
+     * do, so that the connection is in the same condition as after a regular shutdown.
+     */
+    private void afterFailedWalkFromDisconnected() {
+        final XmppClientToServerTransport transport = activeTransport;
+        if (transport != null) {
+            // The transport may already have been disconnected when its states were reset.
+            transport.disconnect();
+            activeTransport = null;
+        }
+
+        authenticated = connected = false;
+        resourceBound = false;
+
+        clearInputOutputFilters();
+
+        // The elements which were put into the queue but have not been sent, for example the stream open, must not
+        // stay in the queue. But another thread may have sent elements while we tried to connect, which the sender
+        // considers as sent. Hence offer them to the outgoing element hooks, like elements which are sent while the
+        // connection is disconnected.
+        synchronized (outgoingElementsHandoverLock) {
+            outgoingElementsQueue.shutdown();
+
+            List<TopLevelStreamElement> unsentElements = new ArrayList<>(outgoingElementsQueue.size());
+            outgoingElementsQueue.drainTo(unsentElements);
+            for (TopLevelStreamElement unsentElement : unsentElements) {
+                for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+                    boolean accepted;
+                    try {
+                        accepted = outgoingElementHook.offerWhileDisconnected(unsentElement);
+                    } catch (RuntimeException e) {
+                        // A hook which throws must not replace the exception which let the attempt to connect fail,
+                        // and it must not keep the remaining elements from being offered.
+                        LOGGER.log(Level.WARNING, "Outgoing element hook " + outgoingElementHook.getClass().getName()
+                                        + " threw when it was offered an unsent element of " + this, e);
+                        accepted = false;
+                    }
+                    if (accepted) {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     @Override

@@ -17,33 +17,58 @@
 package org.jivesoftware.smack.tcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.ConnectionListener;
+import org.jivesoftware.smack.SmackException;
+import org.jivesoftware.smack.StanzaCollector;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.Nonza;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
+import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.util.TLSUtils;
 
 import org.junit.jupiter.api.Test;
 
 public class XmppTcpTransportModuleTest extends SmackTestSuite {
 
-    private static final String SERVER_STREAM_OPEN_AND_FEATURES = "<stream:stream xmlns='jabber:client'"
+    static final String SERVER_STREAM_OPEN_AND_FEATURES = "<stream:stream xmlns='jabber:client'"
                     + " xmlns:stream='http://etherx.jabber.org/streams' from='example.org' id='test' version='1.0'>"
                     + "<stream:features>"
                     + "<mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><mechanism>PLAIN</mechanism></mechanisms>"
@@ -98,7 +123,1074 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
         }
     }
 
-    private static ModularXmppClientToServerConnection createConnection(ServerSocket serverSocket) throws IOException {
+    /**
+     * If the connection is instantly shut down while an element is only partially written and while an incoming
+     * element is only partially received, then the remains of those elements must not affect the stream of the next
+     * connection.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void staleStreamStateIsDiscardedOnReconnect() throws Exception {
+        // A message which is too large to be written at once, since the server does not read from the socket.
+        char[] body = new char[XmppTcpTransportModule.CALLBACK_MAX_BYTES_WRITEN + 1024 * 1024];
+        Arrays.fill(body, 'a');
+        Message message = StanzaBuilder.buildMessage("large-message")
+                        .setBody(new String(body))
+                        .build();
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            // Use a small receive buffer, which is inherited by the accepted sockets, so that the client's write
+            // stalls reliably.
+            serverSocket.setReceiveBufferSize(8 * 1024);
+
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            XmppTcpTransportModule tcpTransportModule = connection.getConnectionModuleFor(
+                            XmppTcpTransportModuleDescriptor.class);
+
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket firstSocket = server.get();
+            try {
+                // Send the start of an element to the client, which never gets completed.
+                OutputStream outputStream = firstSocket.getOutputStream();
+                outputStream.write("<message from='example.org'><body>partial".getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                // Wait until the partial element was received.
+                final long deadline = System.currentTimeMillis() + 30_000;
+                while (tcpTransportModule.getStats().totalBytesRead <= SERVER_STREAM_OPEN_AND_FEATURES.length()) {
+                    if (System.currentTimeMillis() > deadline) {
+                        throw new AssertionError("The partial element was not received");
+                    }
+                    Thread.sleep(10);
+                }
+
+                long bytesWrittenBeforeMessage = tcpTransportModule.getStats().totalBytesWritten;
+                connection.sendStanza(message);
+                long bytesWritten = waitUntilWriteStalled(tcpTransportModule, bytesWrittenBeforeMessage);
+                assertTrue(bytesWritten - bytesWrittenBeforeMessage < body.length,
+                                "The message was written completely, hence this test can not test what it should");
+            } finally {
+                connection.instantShutdown();
+                firstSocket.close();
+            }
+
+            FutureTask<String> secondServer = acceptAndReturnStartOfStream(serverSocket);
+            try {
+                connection.connect();
+                assertEquals("<stream", secondServer.get(30, TimeUnit.SECONDS));
+                assertTrue(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * A thread which reports a connection error from within the channel selected callback holds the lock of the
+     * callback while it waits for the monitor of the connection, in order to shut the connection down. If the thread
+     * which holds this monitor shuts the connection down itself and connects again, then this must not cause a
+     * deadlock, even though connecting requires the state which is guarded by the lock of the callback.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void reconnectDoesNotDeadlockWithCallbackReportingConnectionError() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            // Stanza filters are invoked by the thread which reads from the connection, within the channel selected
+            // callback. This thread also reports the exception thrown by the filter as connection error.
+            CompletableFuture<Thread> reportingThread = new CompletableFuture<>();
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                reportingThread.complete(Thread.currentThread());
+                throw new IllegalStateException("Thrown by test stanza filter");
+            });
+            connection.connect();
+            Socket socket = server.get();
+
+            FutureTask<String> reconnect = new FutureTask<>(() -> {
+                // Holding the monitor of the connection keeps the reporting thread from shutting the connection down.
+                synchronized (connection) {
+                    OutputStream outputStream = socket.getOutputStream();
+                    String message = "<message from='example.org'><body>Hi</body></message>";
+                    outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                    outputStream.flush();
+                    awaitBlocked(reportingThread.get(30, TimeUnit.SECONDS), "instantShutdown");
+
+                    connection.instantShutdown();
+                    FutureTask<String> secondServer = acceptAndReturnStartOfStream(serverSocket);
+                    // Note that connect() releases the monitor of the connection while it waits for the thread which
+                    // reports the connection error.
+                    connection.connect();
+                    return secondServer.get(30, TimeUnit.SECONDS);
+                }
+            });
+            // This is a daemon thread, as it would never terminate in case of a deadlock.
+            Thread reconnectThread = new Thread(reconnect, "XmppTcpTransportModuleTest Reconnect");
+            reconnectThread.setDaemon(true);
+            reconnectThread.start();
+            try {
+                assertEquals("<stream", reconnect.get(60, TimeUnit.SECONDS));
+                assertTrue(connection.isConnected());
+            } finally {
+                // Shutting the connection down requires its monitor, which is held by the reconnecting thread if this
+                // test failed because of a deadlock. Note that such a deadlock also involves a reactor thread, which
+                // is shared by all connections, hence tests which are run afterwards may fail too.
+                if (reconnect.isDone()) {
+                    connection.instantShutdown();
+                }
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * Wait until the given thread waits for a monitor.
+     *
+     * @param thread the thread.
+     * @param methodName the name of the method the thread has to be within, or <code>null</code> for any.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private static void awaitBlocked(Thread thread, String methodName) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + 30_000;
+        while (true) {
+            if (thread.getState() == Thread.State.BLOCKED) {
+                if (methodName == null) {
+                    return;
+                }
+                for (StackTraceElement stackTraceElement : thread.getStackTrace()) {
+                    if (stackTraceElement.getMethodName().equals(methodName)) {
+                        return;
+                    }
+                }
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("Thread " + thread + " does not wait for a monitor");
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    /**
+     * If the server closes the TCP connection without closing the XMPP stream first, then the connection must notice
+     * this and report it as connection error.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void closedTcpConnectionIsReportedAsConnectionError() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            CompletableFuture<Boolean> connectionClosed = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosed.complete(true);
+                }
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                socket.close();
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertNotNull(exception);
+                assertFalse(connection.isConnected());
+                assertFalse(connectionClosed.isDone());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * The disconnect which follows a closing stream element of the server is performed asynchronously. If the
+     * connection got disconnected and connected again before it is performed, then it must not disconnect the new
+     * connection.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void staleStreamCloseDoesNotDisconnectNewConnection() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            AtomicInteger connectionClosedCount = new AtomicInteger();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosedCount.incrementAndGet();
+                }
+            });
+            connection.connect();
+            Socket socket = server.get();
+            Socket secondSocket = null;
+            try {
+                final long testThreadId = Thread.currentThread().getId();
+                long disconnectingThreadId = -1;
+                // Holding the monitor of the connection keeps the thread which is going to perform the asynchronous
+                // disconnect from proceeding, until the connection got disconnected and connected again. Note that
+                // connect() releases the monitor if a channel selected callback of the first connection is still
+                // being performed at this point. In this case the thread proceeds while the connection is
+                // disconnected. It must not disconnect the connection once more then, which is what the number of
+                // connectionClosed() invocations tells.
+                synchronized (connection) {
+                    OutputStream outputStream = socket.getOutputStream();
+                    outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
+                    outputStream.flush();
+
+                    // Wait until the thread which performs the asynchronous disconnect waits for the monitor.
+                    final long deadline = System.currentTimeMillis() + 30_000;
+                    while (disconnectingThreadId < 0) {
+                        for (ThreadInfo threadInfo : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
+                            if (threadInfo != null && threadInfo.getThreadState() == Thread.State.BLOCKED
+                                            && threadInfo.getLockOwnerId() == testThreadId) {
+                                disconnectingThreadId = threadInfo.getThreadId();
+                                break;
+                            }
+                        }
+                        if (disconnectingThreadId < 0) {
+                            if (System.currentTimeMillis() > deadline) {
+                                throw new AssertionError("No thread is waiting to disconnect the connection");
+                            }
+                            Thread.sleep(10);
+                        }
+                    }
+
+                    connection.disconnect();
+                    assertFalse(connection.isConnected());
+
+                    FutureTask<Socket> secondServer = acceptAndOpenStream(serverSocket);
+                    connection.connect();
+                    secondSocket = secondServer.get(30, TimeUnit.SECONDS);
+                }
+
+                // Wait until the thread got the monitor.
+                final long deadline = System.currentTimeMillis() + 30_000;
+                while (true) {
+                    ThreadInfo threadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(disconnectingThreadId);
+                    if (threadInfo == null || threadInfo.getThreadState() != Thread.State.BLOCKED) {
+                        break;
+                    }
+                    if (System.currentTimeMillis() > deadline) {
+                        throw new AssertionError("The thread which wanted to disconnect the connection is still blocked");
+                    }
+                    Thread.sleep(10);
+                }
+
+                // Acquiring the monitor ensures that the thread is done with whatever it did while holding it.
+                synchronized (connection) {
+                    assertTrue(connection.isConnected());
+                }
+                assertEquals(1, connectionClosedCount.get());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+                if (secondSocket != null) {
+                    secondSocket.close();
+                }
+            }
+        }
+    }
+
+    /**
+     * If the server closes the XMPP stream on its own, then the connection is disconnected, without this being a
+     * connection error.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamClosedByServerDisconnectsConnection() throws Exception {
+        streamClosedByServerDisconnectsConnection(false);
+    }
+
+    /**
+     * Like {@link #streamClosedByServerDisconnectsConnection()}, but the server additionally closes its direction of
+     * the TCP connection right after it closed the XMPP stream. The connection must still close its stream.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamAndOutputClosedByServerDisconnectsConnection() throws Exception {
+        streamClosedByServerDisconnectsConnection(true);
+    }
+
+    private static void streamClosedByServerDisconnectsConnection(boolean shutdownOutput) throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            CompletableFuture<Boolean> connectionClosed = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosed.complete(true);
+                }
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            // Use a reply timeout which is larger than the timeouts used below, so that this test fails if the
+            // connection only proceeds because it ran into a timeout.
+            connection.setReplyTimeout(120_000);
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                if (shutdownOutput) {
+                    socket.shutdownOutput();
+                }
+
+                // The client is expected to close its stream too.
+                String clientStreamClose = "</stream:stream>";
+                byte[] received = new byte[clientStreamClose.length()];
+                InputStream inputStream = socket.getInputStream();
+                socket.setSoTimeout(30_000);
+                int read = 0;
+                while (read < received.length) {
+                    int res = inputStream.read(received, read, received.length - read);
+                    if (res < 0) {
+                        break;
+                    }
+                    read += res;
+                }
+                assertEquals(clientStreamClose, new String(received, 0, read, StandardCharsets.UTF_8));
+                socket.close();
+
+                assertTrue(connectionClosed.get(30, TimeUnit.SECONDS));
+                assertFalse(connection.isConnected());
+                assertFalse(connectionClosedOnError.isDone());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * If the server resets the TCP connection right after it closed the XMPP stream, then the connection is not able to
+     * send its closing stream element. The connection must not wait for the element to be sent, and this is not a
+     * connection error either.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamClosedAndConnectionResetByServerDisconnectsConnection() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            CompletableFuture<Boolean> connectionClosed = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosed.complete(true);
+                }
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            // Use a reply timeout which is larger than the timeout used below, so that this test fails if the
+            // connection only proceeds because it ran into a timeout.
+            connection.setReplyTimeout(120_000);
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                // Closing a socket with a linger timeout of zero resets the TCP connection.
+                socket.setSoLinger(true, 0);
+                socket.close();
+
+                assertTrue(connectionClosed.get(30, TimeUnit.SECONDS));
+                assertFalse(connection.isConnected());
+                assertFalse(connectionClosedOnError.isDone());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A failed attempt to connect must leave the connection disconnected, so that it is possible to connect again.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectionIsDisconnectedAfterFailedConnect() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            connection.setReplyTimeout(500);
+
+            // A server which accepts the TCP connection, but never opens the stream.
+            FutureTask<Socket> silentServer = new FutureTask<>(() -> serverSocket.accept());
+            new Thread(silentServer, "XmppTcpTransportModuleTest Silent Server").start();
+            assertThrows(SmackException.class, () -> connection.connect());
+            silentServer.get().close();
+
+            assertFalse(connection.isConnected());
+
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            connection.setReplyTimeout(30_000);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                assertTrue(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A failed login must not change the fact that the connection is still connected.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectionIsStillConnectedAfterFailedLogin() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                startDraining(socket);
+
+                // The server never responds to the authentication request.
+                connection.setReplyTimeout(500);
+                assertThrows(Exception.class, () -> connection.login());
+
+                assertTrue(connection.isConnected());
+                assertFalse(connection.isAuthenticated());
+
+                connection.disconnect();
+                assertFalse(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A runtime exception which is thrown within the channel selected callback, but not while an incoming element is
+     * processed, must be reported as connection error too. Otherwise the connection would no longer read or write,
+     * without anyone noticing. An example is an outgoing element which throws when it is serialized.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void runtimeExceptionInChannelSelectedCallbackIsReportedAsConnectionError() throws Exception {
+        final IllegalStateException toXmlException = new IllegalStateException("Thrown by test nonza");
+        final Nonza throwingNonza = new Nonza() {
+            @Override
+            public String getElementName() {
+                return "throwing";
+            }
+
+            @Override
+            public String getNamespace() {
+                return "https://igniterealtime.org/projects/smack/test";
+            }
+
+            @Override
+            public CharSequence toXML(XmlEnvironment xmlEnvironment) {
+                throw toXmlException;
+            }
+        };
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                // The nonza is serialized by the thread which writes to the connection.
+                connection.sendNonza(throwingNonza);
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertSame(toXmlException, exception);
+                assertFalse(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A runtime exception which is thrown while an incoming element is processed, for example by a stanza filter, must
+     * be reported as connection error. And it especially must not terminate the reactor thread.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void runtimeExceptionWhileProcessingElementIsReportedAsConnectionError() throws Exception {
+        final IllegalStateException filterException = new IllegalStateException("Thrown by test stanza filter");
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            // Stanza filters are invoked by the thread which reads from the connection.
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                throw filterException;
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertSame(filterException, exception);
+                assertFalse(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * The thread which establishes TLS, and which holds the monitor of the connection while doing so, must not wait
+     * for the lock of the channel selected callback. A reactor thread which reports a connection error holds this lock
+     * while it waits for the monitor of the connection, in order to shut the connection down. This was, for example,
+     * a deadlock if the server closed the connection right after it sent the 'proceed' element: the reactor thread
+     * which processed the element also noticed the closed connection, while the connecting thread was about to
+     * initiate the TLS handshake.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectionLossAfterTlsProceedDoesNotDeadlock() throws Exception {
+        final String tlsNamespace = "urn:ietf:params:xml:ns:xmpp-tls";
+        final String streamOpenAndFeatures = "<stream:stream xmlns='jabber:client'"
+                        + " xmlns:stream='http://etherx.jabber.org/streams' from='example.org' id='test' version='1.0'>"
+                        + "<stream:features><starttls xmlns='" + tlsNamespace + "'><required/></starttls></stream:features>";
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Void> server = new FutureTask<>(() -> {
+                try (Socket socket = serverSocket.accept()) {
+                    InputStream inputStream = socket.getInputStream();
+                    OutputStream outputStream = socket.getOutputStream();
+                    // Consume the stream open of the client, then the 'starttls' element. Both consist of a single tag.
+                    for (int tag = 0; tag < 2; tag++) {
+                        int b;
+                        do {
+                            b = inputStream.read();
+                            if (b < 0) {
+                                throw new IOException("Unexpected end of stream");
+                            }
+                        } while (b != '>');
+
+                        String response = tag == 0 ? streamOpenAndFeatures : "<proceed xmlns='" + tlsNamespace + "'/>";
+                        outputStream.write(response.getBytes(StandardCharsets.UTF_8));
+                        outputStream.flush();
+                    }
+                    // The connection is closed right after 'proceed' was sent.
+                }
+                return null;
+            });
+            new Thread(server, "XmppTcpTransportModuleTest Server").start();
+
+            ModularXmppClientToServerConnectionConfiguration configuration = ModularXmppClientToServerConnectionConfiguration.builder()
+                            .setXmppAddressAndPassword("alice@example.org", "secret")
+                            .setHostAddress(serverSocket.getInetAddress())
+                            .setPort(serverSocket.getLocalPort())
+                            .setSecurityMode(SecurityMode.required)
+                            .build();
+            ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(configuration);
+            FutureTask<Exception> connect = new FutureTask<>(() -> {
+                try {
+                    connection.connect();
+                    return null;
+                } catch (Exception e) {
+                    return e;
+                }
+            });
+            Thread connectThread = new Thread(connect, "XmppTcpTransportModuleTest Connect");
+            // The thread would never terminate in case of a deadlock.
+            connectThread.setDaemon(true);
+            connectThread.start();
+            try {
+                server.get(30, TimeUnit.SECONDS);
+                // The attempt to connect fails, but it returns.
+                Exception exception = connect.get(30, TimeUnit.SECONDS);
+                assertInstanceOf(SmackException.class, exception);
+                assertFalse(connection.isConnected());
+            } finally {
+                // Note that the connection can not be shut down in case of a deadlock, as this requires its monitor.
+                if (connect.isDone()) {
+                    connection.instantShutdown();
+                }
+            }
+        }
+    }
+
+    /**
+     * The thread which performs the channel selected callback waits for the stanza listeners, while it holds the lock
+     * of the callback. And such a listener may require the monitor of the connection. If the thread which holds this
+     * monitor shuts the connection down and connects again, then it must not wait for the lock of the callback, as
+     * the listener would never return. Instead, connect() releases the monitor until the listener returned and the
+     * callback finished.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectSucceedsIfListenerOfPreviousConnectionRequiresMonitor() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            // connect() waits at most for the reply timeout, which must not elapse during this test.
+            connection.setReplyTimeout(120_000);
+            CompletableFuture<Thread> listenerThread = new CompletableFuture<>();
+            CompletableFuture<Boolean> listenerGotMonitor = new CompletableFuture<>();
+            connection.addStanzaListener(stanza -> {
+                listenerThread.complete(Thread.currentThread());
+                synchronized (connection) {
+                    listenerGotMonitor.complete(true);
+                }
+            }, StanzaTypeFilter.MESSAGE);
+            connection.connect();
+            Socket socket = server.get();
+
+            FutureTask<String> reconnect = new FutureTask<>(() -> {
+                synchronized (connection) {
+                    OutputStream outputStream = socket.getOutputStream();
+                    String message = "<message from='example.org'><body>Hi</body></message>";
+                    outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                    outputStream.flush();
+                    // The listener waits for the monitor of the connection, and the thread which performs the
+                    // callback waits for the listener.
+                    awaitBlocked(listenerThread.get(30, TimeUnit.SECONDS), null);
+
+                    connection.instantShutdown();
+                    FutureTask<String> secondServer = acceptAndReturnStartOfStream(serverSocket);
+                    connection.connect();
+                    return secondServer.get(30, TimeUnit.SECONDS);
+                }
+            });
+            // This is a daemon thread, as it would never terminate in case of a deadlock.
+            Thread reconnectThread = new Thread(reconnect, "XmppTcpTransportModuleTest Reconnect");
+            reconnectThread.setDaemon(true);
+            reconnectThread.start();
+            try {
+                assertEquals("<stream", reconnect.get(60, TimeUnit.SECONDS));
+                assertTrue(listenerGotMonitor.isDone());
+                assertTrue(connection.isConnected());
+            } finally {
+                // See reconnectDoesNotDeadlockWithCallbackReportingConnectionError() regarding a deadlock.
+                if (reconnect.isDone()) {
+                    connection.instantShutdown();
+                }
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A stanza listener which connects the connection again waits for the thread which performs the channel selected
+     * callback, which in turn waits for the listener. connect() must give up after the reply timeout, without having
+     * changed anything, so that the listener returns and the connection can be connected afterwards.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectFailsWhileCallbackOfPreviousConnectionDoesNotFinish() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> listenerResult = new CompletableFuture<>();
+            connection.addStanzaListener(stanza -> {
+                connection.instantShutdown();
+                // The time connect() waits for the callback, which does not finish before this listener returned.
+                connection.setReplyTimeout(1000);
+                try {
+                    connection.connect();
+                    listenerResult.complete(null);
+                } catch (Exception e) {
+                    listenerResult.complete(e);
+                }
+            }, StanzaTypeFilter.MESSAGE);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = listenerResult.get(30, TimeUnit.SECONDS);
+                assertInstanceOf(IOException.class, exception);
+                assertTrue(exception.getMessage().contains("previous connection is still being processed"),
+                                exception.getMessage());
+                assertFalse(connection.isConnected());
+
+                // Once the listener returned, the callback finishes and the connection can be connected again.
+                connection.setReplyTimeout(30_000);
+                FutureTask<String> secondServer = acceptAndReturnStartOfStream(serverSocket);
+                connection.connect();
+                assertEquals("<stream", secondServer.get(30, TimeUnit.SECONDS));
+                assertTrue(connection.isConnected());
+            } finally {
+                // If the listener did not return, then it is caught in a deadlock while it holds the monitor of the
+                // connection. See reconnectDoesNotDeadlockWithCallbackReportingConnectionError() regarding this.
+                if (listenerResult.isDone()) {
+                    connection.instantShutdown();
+                }
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * If the connection is connected by the thread which performs the channel selected callback, for example by a
+     * stanza filter, then the attempt must fail: the state of the stream, which the callback is working with, can not
+     * be reset for the new connection. The TCP connection which was established by the attempt is closed again, and
+     * the connection can be connected once the callback finished.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectFailsIfInvokedByThreadPerformingTheCallback() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> filterResult = new CompletableFuture<>();
+            AtomicInteger filterInvocations = new AtomicInteger();
+            // Stanza filters are invoked by the thread which reads from the connection, within the channel selected
+            // callback.
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                if (filterInvocations.incrementAndGet() > 1) {
+                    return false;
+                }
+                connection.instantShutdown();
+                try {
+                    connection.connect();
+                    filterResult.complete(null);
+                } catch (Exception e) {
+                    filterResult.complete(e);
+                }
+                return false;
+            });
+            connection.connect();
+            Socket socket = server.get();
+            // The server side of the TCP connection which is established by the attempt of the filter.
+            FutureTask<Socket> secondServer = new FutureTask<>(() -> serverSocket.accept());
+            new Thread(secondServer, "XmppTcpTransportModuleTest Server").start();
+            Socket secondSocket = null;
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = filterResult.get(30, TimeUnit.SECONDS);
+                assertInstanceOf(IOException.class, exception);
+                assertTrue(exception.getMessage().contains("channel selected callback"), exception.getMessage());
+                assertFalse(connection.isConnected());
+
+                // The attempt got as far as establishing the TCP connection, which it closed again.
+                secondSocket = secondServer.get(30, TimeUnit.SECONDS);
+                secondSocket.setSoTimeout(30_000);
+                assertEquals(-1, secondSocket.getInputStream().read());
+
+                FutureTask<String> thirdServer = acceptAndReturnStartOfStream(serverSocket);
+                connection.connect();
+                assertEquals("<stream", thirdServer.get(30, TimeUnit.SECONDS));
+                assertTrue(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+                if (secondSocket != null) {
+                    secondSocket.close();
+                }
+            }
+        }
+    }
+
+    /**
+     * What the transport reads from the socket at once may consist of multiple TLS records, of which the last one may
+     * be incomplete. The data of the complete records must not get lost in this case.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void dataOfCompleteTlsRecordIsNotLostIfFollowedByIncompleteRecord() throws Exception {
+        final SSLContext serverSslContext = createServerSslContext();
+
+        // A message whose TLS record is larger than what the transport reads from the socket at once.
+        char[] body = new char[12 * 1024];
+        Arrays.fill(body, 'a');
+        final String largeMessage = "<message from='example.org' id='third'><body>" + new String(body) + "</body></message>";
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<SSLSocket> server = acceptAndEstablishTls(serverSocket, serverSslContext);
+
+            ModularXmppClientToServerConnectionConfiguration.Builder configurationBuilder = ModularXmppClientToServerConnectionConfiguration.builder()
+                            .setXmppAddressAndPassword("alice@example.org", "secret")
+                            .setHostAddress(serverSocket.getInetAddress())
+                            .setPort(serverSocket.getLocalPort())
+                            .setSecurityMode(SecurityMode.required);
+            TLSUtils.acceptAllCertificates(configurationBuilder);
+            TLSUtils.disableHostnameVerificationForTlsCertificates(configurationBuilder);
+            ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(
+                            configurationBuilder.build());
+
+            // Stanza filters are invoked by the thread which reads from the connection. This filter holds this thread
+            // while it processes the first message, so that the TLS records of the messages which the server sends
+            // in the meantime are available at once when the thread continues to read.
+            CountDownLatch firstMessageIsProcessed = new CountDownLatch(1);
+            CountDownLatch continueReading = new CountDownLatch(1);
+            StanzaCollector collector = connection.createStanzaCollector(stanza -> {
+                if (!"first".equals(stanza.getStanzaId())) {
+                    return true;
+                }
+                firstMessageIsProcessed.countDown();
+                try {
+                    continueReading.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return false;
+            });
+
+            connection.connect();
+            SSLSocket socket = server.get(30, TimeUnit.SECONDS);
+            try {
+                assertTrue(connection.isSecureConnection());
+
+                // Note that every write of the server results in a TLS record of its own.
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org' id='first'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                assertTrue(firstMessageIsProcessed.await(30, TimeUnit.SECONDS));
+
+                // When the transport continues to read, it gets the complete record of the second message, together
+                // with a part of the record of the third message.
+                message = "<message from='example.org' id='second'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                outputStream.write(largeMessage.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                continueReading.countDown();
+
+                Stanza second = collector.nextResult(30_000);
+                assertNotNull(second);
+                assertEquals("second", second.getStanzaId());
+                Stanza third = collector.nextResult(30_000);
+                assertNotNull(third);
+                assertEquals("third", third.getStanzaId());
+            } finally {
+                continueReading.countDown();
+                collector.cancel();
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * Create the SSL context of a test server, with a self-signed certificate which is created by the keytool of the
+     * JDK that runs the test. The test is skipped if there is no keytool.
+     *
+     * @return the SSL context.
+     * @throws Exception if an exception occurs.
+     */
+    private static SSLContext createServerSslContext() throws Exception {
+        final Path keytool = Paths.get(System.getProperty("java.home"), "bin", "keytool");
+        assumeTrue(Files.isExecutable(keytool), "The keytool of the JDK is required to create a certificate");
+
+        final String password = "password";
+        final Path directory = Files.createTempDirectory("smack-tcp-test");
+        final Path keyStoreFile = directory.resolve("keystore.p12");
+        try {
+            Process process = new ProcessBuilder(keytool.toString(), "-genkeypair", "-alias", "server", "-keyalg", "EC",
+                            "-dname", "CN=example.org", "-validity", "2", "-storetype", "PKCS12", "-keystore",
+                            keyStoreFile.toString(), "-storepass", password, "-keypass", password)
+                            .redirectErrorStream(true)
+                            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                            .start();
+            assertTrue(process.waitFor(60, TimeUnit.SECONDS), "keytool did not terminate");
+            assertEquals(0, process.exitValue(), "keytool failed");
+
+            KeyStore keyStore = KeyStore.getInstance("PKCS12");
+            try (InputStream inputStream = Files.newInputStream(keyStoreFile)) {
+                keyStore.load(inputStream, password.toCharArray());
+            }
+            KeyManagerFactory keyManagerFactory = KeyManagerFactory.getInstance(
+                            KeyManagerFactory.getDefaultAlgorithm());
+            keyManagerFactory.init(keyStore, password.toCharArray());
+            SSLContext sslContext = SSLContext.getInstance("TLS");
+            sslContext.init(keyManagerFactory.getKeyManagers(), null, null);
+            return sslContext;
+        } finally {
+            Files.deleteIfExists(keyStoreFile);
+            Files.deleteIfExists(directory);
+        }
+    }
+
+    /**
+     * Accept a connection, establish TLS via STARTTLS and open the stream.
+     *
+     * @param serverSocket the server socket.
+     * @param sslContext the SSL context of the server.
+     * @return a future task returning the socket of the connection.
+     */
+    private static FutureTask<SSLSocket> acceptAndEstablishTls(ServerSocket serverSocket, SSLContext sslContext) {
+        final String tlsNamespace = "urn:ietf:params:xml:ns:xmpp-tls";
+        final String streamOpen = "<stream:stream xmlns='jabber:client'"
+                        + " xmlns:stream='http://etherx.jabber.org/streams' from='example.org' id='test' version='1.0'>";
+
+        FutureTask<SSLSocket> server = new FutureTask<>(() -> {
+            Socket plainSocket = serverSocket.accept();
+            // Consume the stream open of the client, then the 'starttls' element. Both consist of a single tag.
+            consumeTag(plainSocket.getInputStream());
+            OutputStream plainOutputStream = plainSocket.getOutputStream();
+            String response = streamOpen + "<stream:features><starttls xmlns='" + tlsNamespace
+                            + "'><required/></starttls></stream:features>";
+            plainOutputStream.write(response.getBytes(StandardCharsets.UTF_8));
+            plainOutputStream.flush();
+            consumeTag(plainSocket.getInputStream());
+            response = "<proceed xmlns='" + tlsNamespace + "'/>";
+            plainOutputStream.write(response.getBytes(StandardCharsets.UTF_8));
+            plainOutputStream.flush();
+
+            SSLSocket socket = (SSLSocket) sslContext.getSocketFactory().createSocket(plainSocket,
+                            plainSocket.getInetAddress().getHostAddress(), plainSocket.getPort(), true);
+            socket.setUseClientMode(false);
+            socket.startHandshake();
+
+            // Consume the stream open of the client, which is the first thing it sends via TLS.
+            consumeTag(socket.getInputStream());
+            OutputStream outputStream = socket.getOutputStream();
+            outputStream.write(SERVER_STREAM_OPEN_AND_FEATURES.getBytes(StandardCharsets.UTF_8));
+            outputStream.flush();
+            return socket;
+        });
+        new Thread(server, "XmppTcpTransportModuleTest Server").start();
+        return server;
+    }
+
+    private static void consumeTag(InputStream inputStream) throws IOException {
+        int b;
+        do {
+            b = inputStream.read();
+            if (b < 0) {
+                throw new IOException("Unexpected end of stream");
+            }
+        } while (b != '>');
+    }
+
+    /**
+     * Wait until the transport started to write, but is no longer able to write because the server does not read.
+     *
+     * @param tcpTransportModule the TCP transport module.
+     * @param initialBytesWritten the number of bytes the transport had written before the write of interest.
+     * @return the total number of bytes written by the transport.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private static long waitUntilWriteStalled(XmppTcpTransportModule tcpTransportModule, long initialBytesWritten)
+                    throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + 30_000;
+        long bytesWritten = initialBytesWritten;
+        int unchangedCount = 0;
+        while (bytesWritten == initialBytesWritten || unchangedCount < 10) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("The write did not start or did not stall");
+            }
+            Thread.sleep(50);
+            long newBytesWritten = tcpTransportModule.getStats().totalBytesWritten;
+            if (newBytesWritten == bytesWritten) {
+                unchangedCount++;
+            } else {
+                unchangedCount = 0;
+                bytesWritten = newBytesWritten;
+            }
+        }
+        return bytesWritten;
+    }
+
+    /**
+     * Accept a connection and return the first bytes send by the client. If those are the begin of a stream open tag,
+     * then the stream is opened, otherwise the socket is closed.
+     *
+     * @param serverSocket the server socket.
+     * @return a future task returning the first bytes send by the client.
+     */
+    static FutureTask<String> acceptAndReturnStartOfStream(ServerSocket serverSocket) {
+        final String expectedStartOfStream = "<stream";
+        FutureTask<String> server = new FutureTask<>(() -> {
+            Socket socket = serverSocket.accept();
+            InputStream inputStream = socket.getInputStream();
+
+            byte[] startOfStreamBytes = new byte[expectedStartOfStream.length()];
+            int read = 0;
+            while (read < startOfStreamBytes.length) {
+                int res = inputStream.read(startOfStreamBytes, read, startOfStreamBytes.length - read);
+                if (res < 0) {
+                    throw new IOException("Unexpected end of stream");
+                }
+                read += res;
+            }
+            String startOfStream = new String(startOfStreamBytes, StandardCharsets.UTF_8);
+            if (!startOfStream.equals(expectedStartOfStream)) {
+                socket.close();
+                return startOfStream;
+            }
+
+            int b;
+            do {
+                b = inputStream.read();
+                if (b < 0) {
+                    throw new IOException("Unexpected end of stream");
+                }
+            } while (b != '>');
+
+            OutputStream outputStream = socket.getOutputStream();
+            outputStream.write(SERVER_STREAM_OPEN_AND_FEATURES.getBytes(StandardCharsets.UTF_8));
+            outputStream.flush();
+            startDraining(socket);
+            return startOfStream;
+        });
+        new Thread(server, "XmppTcpTransportModuleTest Server").start();
+        return server;
+    }
+
+    static ModularXmppClientToServerConnection createConnection(ServerSocket serverSocket) throws IOException {
         ModularXmppClientToServerConnectionConfiguration configuration = ModularXmppClientToServerConnectionConfiguration.builder()
                         .setXmppAddressAndPassword("alice@example.org", "secret")
                         .setHostAddress(serverSocket.getInetAddress())
@@ -108,7 +1200,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
         return new ModularXmppClientToServerConnection(configuration);
     }
 
-    private static FutureTask<Socket> acceptAndOpenStream(ServerSocket serverSocket) {
+    static FutureTask<Socket> acceptAndOpenStream(ServerSocket serverSocket) {
         FutureTask<Socket> server = new FutureTask<>(() -> {
             Socket socket = serverSocket.accept();
 
@@ -131,7 +1223,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
         return server;
     }
 
-    private static void startDraining(Socket socket) {
+    static void startDraining(Socket socket) {
         Thread drainThread = new Thread(() -> {
             byte[] buffer = new byte[64 * 1024];
             try {

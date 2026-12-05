@@ -16,7 +16,7 @@
  */
 package org.jivesoftware.smack.websocket.java11;
 
-import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
+import org.jivesoftware.smack.websocket.impl.WebSocketConnectionHandle;
 import org.jivesoftware.smack.websocket.impl.WebSocketFactory;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 
@@ -26,8 +26,8 @@ public class Java11WebSocketFactory implements WebSocketFactory {
 
     @Override
     public Java11WebSocket create(WebSocketRemoteConnectionEndpoint endpoint,
-                    ModularXmppClientToServerConnectionInternal connectionInternal) {
-        return new Java11WebSocket(endpoint, connectionInternal);
+                    WebSocketConnectionHandle connectionHandle) {
+        return new Java11WebSocket(endpoint, connectionHandle);
     }
 
 }

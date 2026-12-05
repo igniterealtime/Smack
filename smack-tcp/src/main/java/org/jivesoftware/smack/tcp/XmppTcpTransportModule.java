@@ -16,6 +16,7 @@
  */
 package org.jivesoftware.smack.tcp;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.Buffer;
@@ -68,6 +69,7 @@ import org.jivesoftware.smack.fsm.State;
 import org.jivesoftware.smack.fsm.StateDescriptor;
 import org.jivesoftware.smack.fsm.StateTransitionResult;
 import org.jivesoftware.smack.internal.SmackTlsContext;
+import org.jivesoftware.smack.packet.AbstractStreamClose;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StartTls;
 import org.jivesoftware.smack.packet.StreamClose;
@@ -108,12 +110,24 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
     private final XmppTcpNioTransport tcpNioTransport;
 
-    private SelectionKey selectionKey;
-    private SelectionKeyAttachment selectionKeyAttachment;
-    private SocketChannel socketChannel;
-    private InetSocketAddress remoteAddress;
+    /**
+     * The selection key, the socket channel and the remote address of the current connection. These fields are only
+     * written while the monitor of the connection is held, that is, by the threads which connect or disconnect. They
+     * are volatile as they are read by other threads. Note that the channel selected callback, which does not hold
+     * the monitor of the connection, must neither write these fields nor rely on them: the connection may be closed,
+     * and even be established again, while the callback is performed. The callback uses the selection key and the
+     * channel it was invoked with instead.
+     */
+    private volatile SelectionKey selectionKey;
+    private volatile SocketChannel socketChannel;
+    private volatile InetSocketAddress remoteAddress;
 
-    private TlsState tlsState;
+    /**
+     * The TLS state of the current connection, if TLS is, or is about to be, established. This is volatile as the
+     * state is published to the thread performing the channel selected callback, which initiates the TLS handshake,
+     * see {@link #initiateTlsHandshakeIfRequired()}.
+     */
+    private volatile TlsState tlsState;
 
     // The state of the currently outgoing element is kept in fields, as writing an element may span multiple channel
     // selected callbacks.
@@ -132,6 +146,23 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     // TODO: Make the size of the incomingBuffer configurable.
     private final ByteBuffer incomingBuffer = ByteBuffer.allocateDirect(2 * 4096);
 
+    /**
+     * The lock which is held while the channel selected callback is performed. It guards the state of the stream,
+     * which is the state reset by {@link #resetStreamState()}.
+     * <p>
+     * A reactor thread which reports a connection error holds this lock while it acquires the monitor of the
+     * connection, in order to shut the connection down. Hence a thread which holds the monitor of the connection, as
+     * the threads which connect, log in or disconnect do, must not wait for this lock, as this may cause a deadlock.
+     * What such a thread wants to be done while this lock is held has to be performed by the channel selected
+     * callback instead, see for example {@link #initiateTlsHandshakeIfRequired()}.
+     * </p>
+     * <p>
+     * This also applies to {@link #resetStreamState()}, which is invoked when the connection is established: it only
+     * tries to acquire this lock. That the lock is available is ensured beforehand: a connection does not connect,
+     * and releases its monitor while it waits, as long as a callback of its previous connection is performed, see
+     * {@link XmppTcpNioTransport#isStillProcessingPreviousConnection()}.
+     * </p>
+     */
     private final ReentrantLock channelSelectedCallbackLock = new ReentrantLock();
 
     private long totalBytesRead;
@@ -158,12 +189,39 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     private boolean pendingWriteInterestAfterRead;
 
     /**
-     * Note that this field is effective final, but due to https://stackoverflow.com/q/30360824/194894 we have to declare it non-final.
+     * Whether the most recent channel selected callback requested the write interest because the transport or its
+     * filters still hold outgoing data. This is written while the lock of the callback is held, and read without it
+     * by a callback which was overtaken by a callback of another thread: a reactor thread, or the thread of
+     * {@link #callChannelSelectedCallback(boolean, boolean)}.
+     */
+    private volatile boolean writeInterestRequestedByCallback;
+
+    /**
+     * Whether the server closed its XMPP stream of the current connection.
+     */
+    private boolean incomingStreamClosed;
+
+    /**
+     * Whether we started to close our XMPP stream of the current connection.
+     */
+    private boolean outgoingStreamClosed;
+
+    /**
+     * Whether the server closed the TCP connection, or at least its direction of the connection, after the XMPP stream
+     * was closed. There is nothing more to read from the channel if this is set, but there may be still something to
+     * write. Marked volatile as it is also read by threads which notify us about new outgoing elements.
+     */
+    private volatile boolean incomingChannelClosed;
+
+    /**
+     * The splitter of the incoming stream. A new splitter is created for every connection, see
+     * {@link #resetStreamState()}.
      */
     private Utf8ByteXmppXmlSplitter splitter;
 
     /**
-     * Note that this field is effective final, but due to https://stackoverflow.com/q/30360824/194894 we have to declare it non-final.
+     * The splitter of the outgoing stream, only used if a debugger is installed. A new splitter is created for every
+     * connection, see {@link #resetStreamState()}.
      */
     private XmppXmlSplitter outputDebugSplitter;
 
@@ -174,6 +232,10 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
         tcpNioTransport = new XmppTcpNioTransport(connectionInternal);
 
+        createSplitters();
+    }
+
+    private void createSplitters() {
         XmlPrinter incomingDebugPrettyPrinter = null;
         final SmackDebugger debugger = connectionInternal.smackDebugger;
         if (debugger != null) {
@@ -192,6 +254,53 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         XmppXmlSplitter xmppXmlSplitter = new XmppXmlSplitter(MAX_ELEMENT_SIZE, xmppElementCallback,
                 incomingDebugPrettyPrinter);
         splitter = new Utf8ByteXmppXmlSplitter(xmppXmlSplitter);
+    }
+
+    /**
+     * Reset the state which belongs to the XMPP stream of a particular TCP connection. A connection may get
+     * terminated while an element is only partially written or received. The remains of those elements must not leak
+     * into the stream of the next connection.
+     *
+     * @throws IOException if a channel selected callback of the previous connection is still being performed.
+     */
+    private void resetStreamState() throws IOException {
+        // We hold the monitor of the connection at this point, hence we must not wait for the lock of the channel
+        // selected callback, see there. There is usually no need to: connect() waited, with the monitor released,
+        // until the callback of the previous connection finished. And a callback of the previous connection which is
+        // invoked later on notices that its selection key is no longer valid, before it acquires the lock.
+        // The lock is therefore only unavailable if the connection is connected by the very thread which performs
+        // the callback, for example by a stanza filter, in which case we would reset the state the callback is
+        // working with. Or, for an instant, if a callback checked its selection key right before the previous
+        // connection was closed. Connecting fails in both cases.
+        if (channelSelectedCallbackLock.isHeldByCurrentThread() || !channelSelectedCallbackLock.tryLock()) {
+            throw new IOException("Can not connect " + connectionInternal.connection
+                            + " while a channel selected callback of its previous connection is still being performed");
+        }
+        try {
+            outgoingCharSequenceIterator = null;
+            currentlyOutgoingTopLevelStreamElement = null;
+            outgoingStreamForDebugger = null;
+            currentlyOutgoingElements.clear();
+            bufferToElementMap.clear();
+
+            outgoingBuffer = null;
+            filteredOutgoingBuffer = null;
+            networkOutgoingBuffers.clear();
+            networkOutgoingBuffersBytes = 0;
+
+            lastDestinationAddress = null;
+
+            pendingInputFilterData = pendingOutputFilterData = false;
+            pendingWriteInterestAfterRead = false;
+            writeInterestRequestedByCallback = false;
+
+            incomingStreamClosed = outgoingStreamClosed = false;
+            incomingChannelClosed = false;
+
+            createSplitters();
+        } finally {
+            channelSelectedCallbackLock.unlock();
+        }
     }
 
     private final XmppElementCallback xmppElementCallback = new XmppElementCallback() {
@@ -269,17 +378,26 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 LOGGER.log(STREAM_OPEN_CLOSE_DEBUG_LOG_LEVEL, "Stream of " + this + " closed");
             }
 
-           connectionInternal.onStreamClosed();
+            // Note that this callback is invoked while the channel selected callback lock is held.
+            incomingStreamClosed = true;
+
+            connectionInternal.onStreamClosed();
         }
     };
 
     @SuppressWarnings("ReferenceEquality")
     private void onChannelSelected(SelectableChannel selectedChannel, SelectionKey selectedSelectionKey) {
-        assert selectionKey == null || selectionKey == selectedSelectionKey;
         SocketChannel selectedSocketChannel = (SocketChannel) selectedChannel;
         // We are *always* interested in OP_READ.
         int newInterestedOps = SelectionKey.OP_READ;
         boolean newPendingOutputFilterData = false;
+
+        if (!selectedSelectionKey.isValid()) {
+            // This is a callback for the selection key of a previous connection, which was cancelled when the
+            // connection was closed. Such a callback has nothing to do, and it must not even acquire the lock, as a
+            // thread which establishes the next connection expects the lock to be available.
+            return;
+        }
 
         if (!channelSelectedCallbackLock.tryLock()) {
             rejectedChannelSelectedCallbacks.increment();
@@ -292,12 +410,30 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         long callbackBytesWritten = 0;
 
         try {
+            if (!selectedSelectionKey.isValid()) {
+                // The connection was closed right after the selection key was checked above. The state of this
+                // transport may already belong to a new connection, hence we must not touch it.
+                return;
+            }
+
+            initiateTlsHandshakeIfRequired();
+
+            if (incomingChannelClosed) {
+                // There is nothing more to read, and we would be selected over and over again if we would be still
+                // interested in reads.
+                newInterestedOps = 0;
+            }
+
             boolean destinationAddressChanged = false;
             boolean isLastPartOfElement = false;
+            // Set if there was no further outgoing element, even though we assumed that there is one.
+            boolean noFurtherOutgoingElement = false;
+            // Whether we announced to the filters that more data is available, when we handed them data the last time.
+            boolean moreDataAnnouncedToFilters = false;
 
             writeLoop: while (true) {
                 final boolean moreDataAvailable = outgoingCharSequenceIterator != null
-                                || !connectionInternal.outgoingElementsQueue.isEmpty();
+                                || (!noFurtherOutgoingElement && connectionInternal.hasPendingOutgoingElements());
 
                 if (filteredOutgoingBuffer != null) {
                     networkOutgoingBuffers.add(filteredOutgoingBuffer);
@@ -328,7 +464,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     } catch (IOException e) {
                         // We have seen here so far
                         // - IOException "Broken pipe"
-                        handleReadWriteIoException(e);
+                        handleReadWriteIoException(e, selectedSocketChannel, selectedSelectionKey);
                         break;
                     }
 
@@ -376,6 +512,8 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     ByteBuffer outputFilterInputData = outgoingBuffer;
                     // We can now null the outgoingBuffer since the filter step will take care of it from now on.
                     outgoingBuffer = null;
+
+                    moreDataAnnouncedToFilters = moreDataAvailable;
 
                     for (ListIterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
                         XmppInputOutputFilter inputOutputFilter = it.next();
@@ -443,8 +581,30 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                             outgoingStreamForDebugger = null;
                         }
                     }
-                } else if (!connectionInternal.outgoingElementsQueue.isEmpty()) {
-                    currentlyOutgoingTopLevelStreamElement = connectionInternal.outgoingElementsQueue.poll();
+                } else {
+                    currentlyOutgoingTopLevelStreamElement = connectionInternal.pollNextOutgoingElement();
+                    if (currentlyOutgoingTopLevelStreamElement == null) {
+                        // There are no further outgoing elements. Usually this means that everything was written. But
+                        // it is possible that we assumed that more data is available, when there was none. This is,
+                        // for example, the case if the connection is shut down concurrently. In this case, the
+                        // gathered outgoing data may not have been written, and the filters may hold back data, as we
+                        // announced that more data is available. Hence perform another round, in which no more data
+                        // is announced.
+                        boolean outgoingDataPending = !networkOutgoingBuffers.isEmpty() || moreDataAnnouncedToFilters;
+                        if (outgoingDataPending && !noFurtherOutgoingElement) {
+                            noFurtherOutgoingElement = true;
+                            pendingOutputFilterData |= moreDataAnnouncedToFilters;
+                            continue;
+                        }
+
+                        // There is nothing more to write.
+                        break;
+                    }
+                    noFurtherOutgoingElement = false;
+
+                    if (currentlyOutgoingTopLevelStreamElement instanceof AbstractStreamClose) {
+                        outgoingStreamClosed = true;
+                    }
                     if (currentlyOutgoingTopLevelStreamElement instanceof Stanza) {
                         Stanza currentlyOutgoingStanza = (Stanza) currentlyOutgoingTopLevelStreamElement;
                         Jid currentDestinationAddress = currentlyOutgoingStanza.getTo();
@@ -460,10 +620,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                         outgoingCharSequenceIterator = Collections.singletonList(nextCharSequence).iterator();
                     }
                     assert outgoingCharSequenceIterator != null;
-                } else {
-                    // There is nothing more to write.
-                    assert networkOutgoingBuffers.isEmpty();
-                    break;
                 }
             }
 
@@ -472,7 +628,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 newInterestedOps |= SelectionKey.OP_WRITE;
             }
 
-            readLoop: while (true) {
+            readLoop: while (!incomingChannelClosed) {
                 // Prevent one callback from dominating the reactor thread. Break out of the read-loop if we have
                 // read a certain amount.
                 if (callbackBytesRead > CALLBACK_MAX_BYTES_READ) {
@@ -485,23 +641,29 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 try {
                     bytesRead = selectedSocketChannel.read(incomingBuffer);
                 } catch (IOException e) {
-                    handleReadWriteIoException(e);
+                    handleReadWriteIoException(e, selectedSocketChannel, selectedSelectionKey);
                     return;
                 }
 
                 if (bytesRead < 0) {
-                    LOGGER.finer("NIO read() returned " + bytesRead
-                            + " for " + this + ". This probably means that the TCP connection was terminated.");
                     // According to the socket channel javadoc section about "asynchronous reads" a socket channel's
-                    // read() may return -1 if the input side of a socket is shut down.
-                     // Note that we do not call notifyConnectionError() here because the connection may be
-                    // cleanly shutdown which would also cause read() to return '-1. I assume that this socket
-                    // will be selected again, on which read() would throw an IOException, which will be caught
-                    // and invoke notifyConnectionError() (see a few lines above).
-                    /*
-                    IOException exception = new IOException("NIO read() returned " + bytesRead);
-                    notifyConnectionError(exception);
-                    */
+                    // read() may return -1 if the input side of a socket is shut down, i.e., the server closed the
+                    // TCP connection.
+                    if (incomingStreamClosed || outgoingStreamClosed) {
+                        // This is expected if the XMPP stream is, or is about to be, closed. Note that we must not
+                        // simply return here, as there may be still something to write, for example our closing
+                        // stream element if it was the server who closed the stream.
+                        LOGGER.finer("NIO read() returned " + bytesRead + " for " + this
+                                        + " after the XMPP stream was closed");
+                        incomingChannelClosed = true;
+                        newInterestedOps &= ~SelectionKey.OP_READ;
+                        break;
+                    }
+
+                    // The server closed the TCP connection without closing the XMPP stream.
+                    IOException exception = new EOFException(
+                                    "The TCP connection was closed by the remote host, without closing the XMPP stream first");
+                    connectionInternal.notifyConnectionError(exception);
                     return;
                 }
 
@@ -555,6 +717,21 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     return;
                 }
             }
+
+            // Publish whether this callback requests the write interest for the final check below, which another
+            // callback may be about to perform. This has to happen after the read loop, as it may add the write
+            // interest as well.
+            writeInterestRequestedByCallback = (newInterestedOps & SelectionKey.OP_WRITE) != 0;
+        } catch (RuntimeException e) {
+            // This callback is invoked by a reactor thread, which is shared by multiple connections, hence the
+            // exception must not propagate. The state of the stream is undefined at this point, so there is no way
+            // to carry on: report a connection error, which closes the connection. The error is reported while the
+            // lock of this callback is held, like the other connection errors of this callback, so that the callback
+            // is not finished before its error was handled. Note that we deliberately do not set the interest ops of
+            // the selection key again, as the next callback may throw as well.
+            LOGGER.log(Level.WARNING, "Runtime exception in the channel selected callback of " + this, e);
+            connectionInternal.notifyConnectionError(e);
+            return;
         } finally {
             totalBytesWritten += callbackBytesWritten;
             totalBytesRead += callbackBytesRead;
@@ -562,25 +739,124 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             channelSelectedCallbackLock.unlock();
         }
 
-        // Indicate that there is no reactor thread racing towards handling this selection key.
-        final SelectionKeyAttachment selectionKeyAttachment = this.selectionKeyAttachment;
+        if (!selectedSelectionKey.isValid()) {
+            // The connection was closed while this callback was performed. There is nothing left to do for it: the
+            // interest ops of a cancelled selection key can not be set, and the outgoing elements, which are checked
+            // below, would already be the ones of the next connection.
+            return;
+        }
+
+        // Indicate that there is no reactor thread racing towards handling this selection key. Note that we use the
+        // selection key this callback was invoked with, and not the one of the field, here and below. The connection
+        // may have been closed during this callback, in which case the field is null, or may even already belong to a
+        // new connection.
+        final SelectionKeyAttachment selectionKeyAttachment = (SelectionKeyAttachment) selectedSelectionKey.attachment();
         if (selectionKeyAttachment != null) {
             selectionKeyAttachment.resetReactorThreadRacing();
         }
 
-        // Check the queue again to prevent lost wakeups caused by elements inserted before we
-        // called resetReactorThreadRacing() a few lines above.
-        if (!connectionInternal.outgoingElementsQueue.isEmpty()) {
+        // Check for outgoing elements again to prevent lost wakeups caused by elements which became available before
+        // we called resetReactorThreadRacing() a few lines above. The same applies to a TLS handshake which has to be
+        // initiated.
+        if (isWriteInterestRequired()) {
             setWriteInterestAfterChannelSelectedCallback.increment();
             newInterestedOps |= SelectionKey.OP_WRITE;
         }
 
-        connectionInternal.setInterestOps(selectionKey, newInterestedOps);
+        connectionInternal.setInterestOps(selectedSelectionKey, newInterestedOps);
+
+        if ((newInterestedOps & SelectionKey.OP_WRITE) != 0) {
+            return;
+        }
+
+        // Check for outgoing elements one last time. An element may have become available after the check above. In
+        // this case, the thread which made the element available already requested the write interest, as no reactor
+        // thread was racing any more. But if it did so before we set the interest ops right above, then we just
+        // revoked the write interest, and the element would not be sent until the channel is selected for another
+        // reason. An element which becomes available from now on is not affected, as its request for the write
+        // interest is processed after ours.
+        // Likewise, another thread may have performed a whole callback in the meantime, which requested the write
+        // interest for data which is no longer an outgoing element of the connection, because the transport or its
+        // filters hold it. We just revoked this request as well, which is why every callback publishes whether it
+        // requested the write interest. If a callback publishes this from now on, then its request is processed after
+        // ours.
+        if (isWriteInterestRequired() || writeInterestRequestedByCallback) {
+            setWriteInterestAfterChannelSelectedCallback.increment();
+            connectionInternal.setInterestOps(selectedSelectionKey, newInterestedOps | SelectionKey.OP_WRITE);
+        }
     }
 
-    private void handleReadWriteIoException(IOException e) {
-        if (e instanceof ClosedChannelException && !tcpNioTransport.isConnected()) {
+    /**
+     * Check if the channel selected callback has to be performed again, even if the channel does not become readable,
+     * because there is something to do with regard to the outgoing direction of the connection.
+     *
+     * @return <code>true</code> if the write interest is required.
+     */
+    private boolean isWriteInterestRequired() {
+        return connectionInternal.hasPendingOutgoingElements() || isTlsHandshakeToBeInitiated();
+    }
+
+    private boolean isTlsHandshakeToBeInitiated() {
+        final TlsState tlsState = this.tlsState;
+        return tlsState != null && tlsState.handshakeStatus == TlsHandshakeStatus.initial;
+    }
+
+    /**
+     * Initiate the TLS handshake, if the thread which establishes TLS requested this by publishing the TLS state, see
+     * {@link EstablishTlsState}. This is done by the channel selected callback, as it requires the lock of the
+     * callback, for which the requesting thread must not wait.
+     */
+    private void initiateTlsHandshakeIfRequired() {
+        assert channelSelectedCallbackLock.isHeldByCurrentThread();
+
+        final TlsState tlsState = this.tlsState;
+        if (tlsState == null || tlsState.handshakeStatus != TlsHandshakeStatus.initial) {
+            return;
+        }
+
+        try {
+            // The beginHandshake() is possibly not really required here, but it does not hurt either.
+            tlsState.engine.beginHandshake();
+        } catch (SSLException e) {
+            // This marks the handshake as failed and notifies the thread which waits for the handshake to finish.
+            tlsState.handleSslException(e);
+            return;
+        }
+        tlsState.handshakeStatus = TlsHandshakeStatus.initiated;
+
+        // Make the callback invoke the filters, even though there is no outgoing data. The TLS state, which is a
+        // filter, then produces the first message of the handshake.
+        pendingOutputFilterData = true;
+    }
+
+    /**
+     * Handle an I/O exception which was thrown when the channel selected callback read from, or wrote to, the channel
+     * it was invoked with.
+     *
+     * @param e the I/O exception.
+     * @param selectedSocketChannel the channel the callback was invoked with.
+     * @param selectedSelectionKey the selection key the callback was invoked with.
+     */
+    private void handleReadWriteIoException(IOException e, SocketChannel selectedSocketChannel,
+                    SelectionKey selectedSelectionKey) {
+        if (e instanceof ClosedChannelException && !selectedSocketChannel.isOpen()) {
             // The connection is already closed.
+            return;
+        }
+
+        if (incomingStreamClosed) {
+            // The server closed its XMPP stream, hence it may also have closed the TCP connection. We are about to
+            // disconnect, so this is not a connection error. But there is no point in using the TCP connection any
+            // longer, and the connection must not wait for elements, like our closing stream element, to be sent.
+            // Note that we only close the channel this callback was invoked with, and that the fields which refer to
+            // the TCP connection are left as they are: they are reset when the connection is shut down, by a thread
+            // which holds the monitor of the connection. Resetting them here would pull the rug out from under a
+            // thread which is still establishing the connection, and they may even already refer to the next
+            // connection.
+            LOGGER.log(Level.FINE, "I/O exception after the server closed the XMPP stream of " + this
+                            + ", closing the TCP connection", e);
+            cancelAndClose(selectedSelectionKey, selectedSocketChannel);
+            connectionInternal.onConnectionLostAfterStreamClosed();
             return;
         }
 
@@ -676,6 +952,19 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         }
 
         @Override
+        protected boolean isStillProcessingPreviousConnection() {
+            // The lock is held for as long as a channel selected callback is performed. This includes the time the
+            // performing thread waits for the monitor of the connection, in order to report a connection error, and
+            // the time it waits for the stanza listeners. Note that this is merely a snapshot, which tells the
+            // connection whether it should keep waiting before it connects. What guarantees that the state of the
+            // stream is not reset while a callback is performed is that resetStreamState() acquires the lock.
+            // The calling thread does not count: if it performs the callback itself, for example because a stanza
+            // filter connects the connection, then waiting would not change anything, and resetStreamState() lets
+            // the attempt to connect fail.
+            return channelSelectedCallbackLock.isLocked() && !channelSelectedCallbackLock.isHeldByCurrentThread();
+        }
+
+        @Override
         protected void notifyAboutNewOutgoingElements() {
             afterOutgoingElementsQueueModified();
         }
@@ -688,15 +977,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             }
 
             return tlsState.engine.getSession();
-        }
-
-        public boolean isConnected() {
-            SocketChannel socketChannel = XmppTcpTransportModule.this.socketChannel;
-            if (socketChannel == null) {
-                return false;
-            }
-
-            return socketChannel.isConnected();
         }
 
         @Override
@@ -726,7 +1006,13 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     }
 
     private void afterOutgoingElementsQueueModified() {
-        final SelectionKeyAttachment selectionKeyAttachment = this.selectionKeyAttachment;
+        final SelectionKey selectionKey = this.selectionKey;
+        if (selectionKey == null) {
+            // The connection was closed in the meantime.
+            return;
+        }
+
+        final SelectionKeyAttachment selectionKeyAttachment = (SelectionKeyAttachment) selectionKey.attachment();
         if (selectionKeyAttachment != null && selectionKeyAttachment.isReactorThreadRacing()) {
             // A reactor thread is already racing to the channel selected callback and will take care of this.
             reactorThreadAlreadyRacing.increment();
@@ -743,7 +1029,11 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         // Note that we need to perform setInterestedOps() *without* holding the channelSelectedCallbackLock, as
         // otherwise the reactor thread racing to the channel selected callback may found the lock still locked, which
         // would result in the outgoingElementsQueue not being handled.
-        connectionInternal.setInterestOps(selectionKey, SelectionKey.OP_WRITE | SelectionKey.OP_READ);
+        int interestOps = SelectionKey.OP_WRITE;
+        if (!incomingChannelClosed) {
+            interestOps |= SelectionKey.OP_READ;
+        }
+        connectionInternal.setInterestOps(selectionKey, interestOps);
     }
 
     @Override
@@ -793,9 +1083,13 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             socketChannel = connectionAttemptState.socketChannel;
             remoteAddress = (InetSocketAddress) socketChannel.socket().getRemoteSocketAddress();
 
+            // Discard what is left of the stream of a previous connection, before the new connection is able to
+            // read or write. Note that the socket channel is assigned to the field before, so that it is closed when
+            // this state is reset, which also happens if the following throws.
+            resetStreamState();
+
             selectionKey = connectionInternal.registerWithSelector(socketChannel, SelectionKey.OP_READ,
                             XmppTcpTransportModule.this::onChannelSelected);
-            selectionKeyAttachment = (SelectionKeyAttachment) selectionKey.attachment();
 
             connectionInternal.setTransport(tcpNioTransport);
 
@@ -894,29 +1188,28 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
             SmackTlsContext smackTlsContext = connectionInternal.getSmackTlsContext();
 
-            tlsState = new TlsState(smackTlsContext);
-            connectionInternal.addXmppInputOutputFilter(tlsState);
+            // Note that the TLS handshake is not initiated by this thread, but by the thread which performs the next
+            // channel selected callback, see initiateTlsHandshakeIfRequired(). Initiating the handshake requires the
+            // lock of the callback. And this thread holds the monitor of the connection, hence it must not wait for
+            // this lock: a reactor thread which reports a connection error, for example because the server closed the
+            // connection right after it sent 'proceed', holds the lock while it waits for the monitor.
+            final TlsState newTlsState = new TlsState(smackTlsContext);
+            // The TLS state has to be installed as filter before it is published, since the callback initiates the
+            // handshake as soon as it sees the TLS state, which makes it invoke the filters.
+            connectionInternal.addXmppInputOutputFilter(newTlsState);
+            tlsState = newTlsState;
+            // Request the write interest, so that the callback is performed.
+            afterOutgoingElementsQueueModified();
 
-            channelSelectedCallbackLock.lock();
             try {
-                pendingOutputFilterData = true;
-                // The beginHandshake() is possibly not really required here, but it does not hurt either.
-                tlsState.engine.beginHandshake();
-                tlsState.handshakeStatus = TlsHandshakeStatus.initiated;
-            } finally {
-                channelSelectedCallbackLock.unlock();
-            }
-            connectionInternal.setInterestOps(selectionKey, SelectionKey.OP_WRITE | SelectionKey.OP_READ);
-
-            try {
-                tlsState.waitForHandshakeFinished();
+                newTlsState.waitForHandshakeFinished();
             } catch (CertificateException e) {
                 throw new SmackCertificateException(e);
             }
 
             connectionInternal.newStreamOpenWaitForFeaturesSequence("stream features after TLS established");
 
-            return new TlsEstablishedResult(tlsState.engine);
+            return new TlsEstablishedResult(newTlsState.engine);
         }
 
         @Override
@@ -949,7 +1242,11 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         private final SmackTlsContext smackTlsContext;
         private final SSLEngine engine;
 
-        private TlsHandshakeStatus handshakeStatus = TlsHandshakeStatus.initial;
+        /**
+         * The status of the TLS handshake. This is volatile as it is also read by threads which do not hold the lock
+         * of the channel selected callback.
+         */
+        private volatile TlsHandshakeStatus handshakeStatus = TlsHandshakeStatus.initial;
         private SSLException handshakeException;
 
         private ByteBuffer myNetData;
@@ -1117,7 +1414,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                         addAsPendingInputData(accumulatedData);
                         // Return here, as the async task created by handleHandshakeStatus will continue calling the
                         // channelSelectedCallback.
-                        return null;
+                        return unwrappedDataOrNull();
                     case NEED_UNWRAP:
                         continue;
                     case NEED_WRAP:
@@ -1131,7 +1428,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                         connectionInternal.asyncGo(() -> callChannelSelectedCallback(false, true));
                         // Do not break here, but instead return and let the asynchronously invoked
                         // callChannelSelectedCallback() do its work.
-                        return null;
+                        return unwrappedDataOrNull();
                     default:
                         break;
                     }
@@ -1146,20 +1443,38 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     }
                     return peerAppData;
                 case CLOSED:
-                    return null;
+                    return unwrappedDataOrNull();
                 case BUFFER_UNDERFLOW:
                     // There were not enough source bytes available to make a complete packet. Let it in
                     // pendingInputData. Note that we do not resize SSLEngine's source buffer - inputData in our case -
                     // as it is not possible.
                     addAsPendingInputData(accumulatedData);
-                    return null;
+                    return unwrappedDataOrNull();
                 case BUFFER_OVERFLOW:
                     int applicationBufferSize = engine.getSession().getApplicationBufferSize();
                     assert peerAppData.remaining() < applicationBufferSize;
-                    peerAppData = ByteBuffer.allocate(applicationBufferSize);
+                    // Provide more space, without losing what was unwrapped so far.
+                    ByteBuffer newPeerAppData = ByteBuffer.allocate(peerAppData.position() + applicationBufferSize);
+                    ((java.nio.Buffer) peerAppData).flip();
+                    newPeerAppData.put(peerAppData);
+                    peerAppData = newPeerAppData;
                     continue;
                 }
             }
+        }
+
+        /**
+         * Get the data which was unwrapped by the current invocation of {@link #input(ByteBuffer)} so far. The input
+         * may consist of multiple TLS records, of which the last one may be incomplete, or may require the handshake
+         * to continue. The data of the records which were unwrapped before must not get lost in this case.
+         *
+         * @return the unwrapped data, or <code>null</code> if there is none.
+         */
+        private ByteBuffer unwrappedDataOrNull() {
+            if (peerAppData.position() == 0) {
+                return null;
+            }
+            return peerAppData;
         }
 
         private void addAsPendingInputData(ByteBuffer byteBuffer) {
@@ -1309,16 +1624,26 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         }
     }
 
-    private void callChannelSelectedCallback(boolean setPendingInputFilterData, boolean setPendingOutputFilterData) {
+    void callChannelSelectedCallback(boolean setPendingInputFilterData, boolean setPendingOutputFilterData) {
         final SocketChannel channel = socketChannel;
         final SelectionKey key = selectionKey;
         if (channel == null || key == null) {
             LOGGER.info("Not calling channel selected callback because the connection was eventually disconnected");
             return;
         }
+        if (!key.isValid()) {
+            // The connection was closed in the meantime, see also onChannelSelected().
+            return;
+        }
 
         channelSelectedCallbackLock.lock();
         try {
+            if (!key.isValid()) {
+                // The connection was closed right after the selection key was checked above. The flags below may
+                // already belong to a new connection, hence we must not touch them.
+                return;
+            }
+
             // Note that it is important that we send the pending(Input|Output)FilterData flags while holding the lock.
             if (setPendingInputFilterData) {
                 pendingInputFilterData = true;
@@ -1333,12 +1658,24 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         }
     }
 
+    /**
+     * Close the TCP connection of the current connection and reset the fields which refer to it. This must only be
+     * invoked by a thread which holds the monitor of the connection.
+     */
     private void closeSocketAndCleanup() {
-        final SelectionKey selectionKey = this.selectionKey;
+        assert Thread.holdsLock(connectionInternal.connection);
+
+        cancelAndClose(selectionKey, socketChannel);
+
+        selectionKey = null;
+        socketChannel = null;
+        remoteAddress = null;
+    }
+
+    private static void cancelAndClose(SelectionKey selectionKey, SocketChannel socketChannel) {
         if (selectionKey != null) {
             selectionKey.cancel();
         }
-        final SocketChannel socketChannel = this.socketChannel;
         if (socketChannel != null) {
             try {
                 socketChannel.close();
@@ -1346,12 +1683,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 LOGGER.log(Level.FINE, "Closing the socket channel failed", e);
             }
         }
-
-        this.selectionKey = null;
-        this.socketChannel = null;
-
-        selectionKeyAttachment = null;
-        remoteAddress = null;
     }
 
     private static List<? extends Buffer> pruneBufferList(Collection<? extends Buffer> buffers) {

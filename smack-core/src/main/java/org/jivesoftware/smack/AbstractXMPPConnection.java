@@ -299,7 +299,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
      * A synchronization point which is successful if this connection has received the closing
      * stream element from the remote end-point, i.e. the server.
      */
-    protected boolean closingStreamReceived;
+    protected volatile boolean closingStreamReceived;
 
     /**
      * The SASLAuthentication manager that is responsible for authenticating with the server.
@@ -523,14 +523,27 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
      * <p>
      * Listeners will be preserved from a previous connection.
      * </p>
+     * <p>
+     * If the previous connection of this instance is still being processed, for example because a thread is about to
+     * shut it down due to a connection error, or because a thread still processes what was received via it, then this
+     * method first waits until this is finished, for at most the reply timeout. Note that the monitor of this
+     * connection is released while this method waits.
+     * </p>
      *
      * @throws XMPPException if an error occurs on the XMPP protocol level.
      * @throws SmackException if an error occurs somewhere else besides XMPP protocol level.
-     * @throws IOException if an I/O error occurred.
+     * @throws IOException if an I/O error occurred, or if what was received via the previous connection is still being
+     *         processed after the reply timeout. The latter is, for example, the case if a stanza listener which was
+     *         invoked for the previous connection waits for this method.
      * @return a reference to this object, to chain <code>connect()</code> with <code>login()</code>.
      * @throws InterruptedException if the calling thread was interrupted.
      */
     public synchronized AbstractXMPPConnection connect() throws SmackException, IOException, XMPPException, InterruptedException {
+        // Let the threads which are still busy with the previous connection finish first: a thread which is about to
+        // shut the previous connection down because of a connection error, and the threads which still process what
+        // was received via it.
+        waitUntilPreviousConnectionIsNoLongerProcessed();
+
         // Check if not already connected
         throwAlreadyConnectedExceptionIfAppropriate();
 
@@ -987,12 +1000,123 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
     private final Object notifyConnectionErrorMonitor = new Object();
 
     /**
+     * Guards {@link #pendingConnectionErrorNotifications}. This is a leaf lock, nothing else is locked while it is
+     * held.
+     */
+    private final Object pendingConnectionErrorNotificationsLock = new Object();
+
+    /**
+     * The number of threads which are currently within {@link #notifyConnectionError(Exception)}. Such a thread is
+     * potentially about to shut down the connection, for which it requires the monitor of the connection.
+     */
+    private int pendingConnectionErrorNotifications;
+
+    /**
      * Sends out a notification that there was an error with the connection
      * and closes the connection.
      *
      * @param exception the exception that causes the connection close event.
      */
     protected final void notifyConnectionError(final Exception exception) {
+        // Note that the notification is recorded as pending before it is checked if the connection is connected. This
+        // guarantees that connect() either sees the pending notification, or that the notification sees the
+        // connection which connect() established.
+        synchronized (pendingConnectionErrorNotificationsLock) {
+            pendingConnectionErrorNotifications++;
+        }
+        try {
+            handleConnectionError(exception);
+        } finally {
+            synchronized (pendingConnectionErrorNotificationsLock) {
+                pendingConnectionErrorNotifications--;
+            }
+        }
+    }
+
+    private boolean hasPendingConnectionErrorNotifications() {
+        synchronized (pendingConnectionErrorNotificationsLock) {
+            return pendingConnectionErrorNotifications > 0;
+        }
+    }
+
+    /**
+     * Wait until the previous connection is no longer processed, or until the reply timeout elapsed. This means that
+     * no thread is within {@link #notifyConnectionError(Exception)} any more, and that
+     * {@link #isPreviousConnectionStillProcessed()} returns <code>false</code>.
+     * <p>
+     * A thread which reports a connection error shuts down the connection, which requires the monitor of the
+     * connection. If this monitor is held by a thread which connects or logs in, then the reporting thread has to
+     * wait, typically until the attempt failed because of the very same connection error. If the connection is then
+     * connected again right away, by a thread which acquires the monitor before the reporting thread does, then the
+     * reporting thread would shut down the new connection once it gets the monitor. And it would still hold the locks
+     * it acquired while it processed the previous connection, for example the one a transport holds while it reads
+     * from the connection. This causes a deadlock if the thread which connects requires such a lock.
+     * </p>
+     * <p>
+     * The same applies to a thread which still processes what was received via the previous connection, without
+     * reporting a connection error: it may hold such a lock too, and it may require the monitor of the connection
+     * itself, for example because it waits for a stanza listener which invokes a method of the connection. And what
+     * it processes must not be mixed up with what is received via the new connection.
+     * </p>
+     * <p>
+     * Note that this method releases the monitor of the connection while it waits, which allows those threads to
+     * proceed. They do not notify us once they are finished, as this would require the monitor of the connection,
+     * which they may not get for the very same reason. Hence we wait in short slices.
+     * </p>
+     * <p>
+     * If a connection error is still being handled when the reply timeout elapsed, then the connection is connected
+     * nevertheless. But not if the previous connection is still processed otherwise: connecting would reset state
+     * which the processing thread still uses, hence this method throws in this case. Nothing has been changed at this
+     * point, so the caller may simply try again later.
+     * </p>
+     *
+     * @throws IOException if the previous connection is still being processed after the reply timeout.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private void waitUntilPreviousConnectionIsNoLongerProcessed() throws IOException, InterruptedException {
+        assert Thread.holdsLock(this);
+
+        final long deadline = System.currentTimeMillis() + getReplyTimeout();
+        while (true) {
+            final boolean connectionErrorPending = hasPendingConnectionErrorNotifications();
+            // If the connection is connected, then the caller is about to get an AlreadyConnectedException, and what
+            // is being processed belongs to the current connection. Hence there is nothing to wait for.
+            final boolean previousConnectionStillProcessed = !connected && isPreviousConnectionStillProcessed();
+            if (!connectionErrorPending && !previousConnectionStillProcessed) {
+                return;
+            }
+
+            final long remainingMillis = deadline - System.currentTimeMillis();
+            if (remainingMillis <= 0) {
+                if (previousConnectionStillProcessed) {
+                    throw new IOException("Can not connect " + this + ": its previous connection is still being"
+                                    + " processed after " + getReplyTimeout() + "ms, for example by a stanza listener"
+                                    + " which did not return yet");
+                }
+                LOGGER.warning("Connecting " + this + " even though a connection error is still being handled");
+                return;
+            }
+            wait(Math.min(remainingMillis, 20));
+        }
+    }
+
+    /**
+     * Check if the previous connection is still being processed, for example because a thread still processes what
+     * was received via it. {@link #connect()} asks this while the connection is not connected, and it does not
+     * connect as long as this is the case, as such processing would otherwise interfere with the new connection.
+     * <p>
+     * This method is invoked while the monitor of the connection is held, repeatedly, every few milliseconds, as long
+     * as it returns <code>true</code>. It must not block, and it has to return <code>false</code> once the processing
+     * finished. The default implementation returns <code>false</code>.
+     * </p>
+     *
+     * @return <code>true</code> if the previous connection is still being processed.
+     */
+    protected boolean isPreviousConnectionStillProcessed() {
+        return false;
+    }
+
+    private void handleConnectionError(final Exception exception) {
         synchronized (notifyConnectionErrorMonitor) {
             if (!isConnected()) {
                 LOGGER.log(Level.INFO, "Connection was already disconnected when attempting to handle " + exception,
@@ -1007,7 +1131,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
             // Closes the connection temporary. A if the connection supports stream management, then a reconnection is
             // possible. Note that a connection listener of e.g. XMPPTCPConnection will drop the SM state in
             // case the Exception is a StreamErrorException.
-            instantShutdown();
+            instantShutdown(exception);
 
             for (StanzaCollector collector : collectors) {
                 collector.notifyConnectionError(exception);
@@ -1024,6 +1148,16 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
      * Performs an unclean disconnect and shutdown of the connection. Does not send a closing stream stanza.
      */
     public abstract void instantShutdown();
+
+    /**
+     * Performs an unclean disconnect and shutdown of the connection because of a connection error. Connections which
+     * need to know the reason of the shutdown override this method.
+     *
+     * @param connectionError the exception which caused the shutdown.
+     */
+    protected void instantShutdown(Exception connectionError) {
+        instantShutdown();
+    }
 
     /**
      * Shuts the current connection down.

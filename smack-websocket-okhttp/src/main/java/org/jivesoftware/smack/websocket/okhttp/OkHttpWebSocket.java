@@ -20,8 +20,8 @@ import java.util.logging.Level;
 
 import javax.net.ssl.SSLSession;
 
-import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.websocket.impl.AbstractWebSocket;
+import org.jivesoftware.smack.websocket.impl.WebSocketConnectionHandle;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 
 import okhttp3.OkHttpClient;
@@ -34,12 +34,11 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
 
     private final WebSocket okHttpWebSocket;
 
-    OkHttpWebSocket(WebSocketRemoteConnectionEndpoint endpoint,
-                    ModularXmppClientToServerConnectionInternal connectionInternal) {
-        super(endpoint, connectionInternal);
+    OkHttpWebSocket(WebSocketRemoteConnectionEndpoint endpoint, WebSocketConnectionHandle connectionHandle) {
+        super(endpoint, connectionHandle);
 
         var okHttpClientBuilder = new OkHttpClient.Builder();
-        var tlsContext = connectionInternal.getSmackTlsContext();
+        var tlsContext = getSmackTlsContext();
         if (tlsContext != null) {
             var customTrustManager = tlsContext.customTrustManager;
             if (customTrustManager != null) {
@@ -48,8 +47,9 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
         }
         // Checking if connection is not null is only necessary since we use mocked objects where it may be null in test
         // cases. Otherwise, the 'connection' field will always be non-null.
-        if (connectionInternal.connection != null) {
-            var customHostnameVerifier = connectionInternal.connection.getConfiguration().getHostnameVerifier();
+        var connection = getConnection();
+        if (connection != null) {
+            var customHostnameVerifier = connection.getConfiguration().getHostnameVerifier();
             if (customHostnameVerifier != null) {
                 okHttpClientBuilder.hostnameVerifier(customHostnameVerifier);
             }

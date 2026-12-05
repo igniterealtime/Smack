@@ -163,8 +163,11 @@ public class Sasl2Module extends ModularXmppClientToServerConnectionModule<Sasl2
 
             authContext.forEachSuccessCallback(result);
 
-            // XXX: is this possible? is this required?
-            if (!result.isResourceBound() && !result.isStreamResumed()) {
+            // The <success/> element is immediately followed by the stream features of the authenticated stream (see
+            // XEP-0388 § 2.6.1). This is also the case if a resource was bound via Bind 2. The exception is if a
+            // stream was resumed, in which case no stream features are sent (see XEP-0198 § 9.2). Note that it is
+            // the module which requested the resumption inline that marks the walk as having resumed a stream.
+            if (!walkStateGraphContext.isStreamResumed()) {
                 connectionInternal.waitForFeaturesReceived("server stream features after SASL2 authentication");
             }
 

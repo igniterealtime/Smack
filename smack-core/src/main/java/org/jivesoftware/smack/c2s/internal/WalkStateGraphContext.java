@@ -67,6 +67,25 @@ public final class WalkStateGraphContext {
 
     boolean mandatoryIntermediateStateHandled;
 
+    private boolean streamResumed;
+
+    /**
+     * Mark that this walk resumed a previous stream, instead of establishing a new one. As a result, the connection
+     * will not perform the actions which are only appropriate for a new stream, like sending the initial presence.
+     */
+    public void markStreamResumed() {
+        streamResumed = true;
+    }
+
+    /**
+     * Check if this walk resumed a previous stream.
+     *
+     * @return <code>true</code> if this walk resumed a previous stream.
+     */
+    public boolean isStreamResumed() {
+        return streamResumed;
+    }
+
     WalkStateGraphContext(Builder builder) {
         initialStateClass = builder.initialStateClass;
         finalStateClass = builder.finalStateClass;
@@ -122,7 +141,7 @@ public final class WalkStateGraphContext {
     }
 
     public Map<State, StateTransitionResult> getFailedStates() {
-        return new HashMap<>(failedStates);
+        return new LinkedHashMap<>(failedStates);
     }
 
     /**

@@ -129,7 +129,7 @@ public abstract class StateDescriptor {
         addAndCheckNonExistent(successors, successor);
     }
 
-    public void addPredeccessor(Class<? extends StateDescriptor> predeccessor) {
+    protected void addPredeccessor(Class<? extends StateDescriptor> predeccessor) {
         addAndCheckNonExistent(predecessors, predeccessor);
     }
 

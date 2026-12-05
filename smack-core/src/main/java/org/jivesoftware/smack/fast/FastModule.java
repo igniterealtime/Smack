@@ -252,6 +252,12 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
         }
 
         @Override
+        public boolean providesTokenFor(SASLMechanism mechanism, Sasl2Feature sasl2Feature) {
+            // See prepareSelectedMechanism() below.
+            return enabled && mechanism instanceof SaslTokenMechanism && fastToken != null;
+        }
+
+        @Override
         public void prepareSelectedMechanism(SASLMechanism mechanism, Sasl2Feature sasl2Feature) throws SmackException {
             if (!enabled) {
                 return;
@@ -371,6 +377,10 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
             addPredeccessor(Bind2StateDescriptor.class);
             addSuccessor(Sasl2AuthStateDescriptor.class);
             declarePrecedenceOver(Sasl2AuthStateDescriptor.class);
+            // The state of inline stream management can be reached from Sasl2Init, Bind2 and from this state. As the
+            // walk does not backtrack, this state would be skipped if the state of inline stream management was
+            // entered first. Its descriptor is referenced by name, as it is part of smack-streammanagement.
+            declarePrecedenceOver("org.jivesoftware.smack.sm.StreamManagementModule$InlineStreamManagementStateDescriptor");
         }
 
         @Override

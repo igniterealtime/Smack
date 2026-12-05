@@ -16,8 +16,8 @@
  */
 package org.jivesoftware.smack.websocket.okhttp;
 
-import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.websocket.impl.AbstractWebSocket;
+import org.jivesoftware.smack.websocket.impl.WebSocketConnectionHandle;
 import org.jivesoftware.smack.websocket.impl.WebSocketFactory;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 
@@ -26,8 +26,8 @@ public class OkHttpWebSocketFactory implements WebSocketFactory {
     public static final OkHttpWebSocketFactory INSTANCE = new OkHttpWebSocketFactory();
 
     @Override
-    public AbstractWebSocket create(WebSocketRemoteConnectionEndpoint endpoint, ModularXmppClientToServerConnectionInternal connectionInternal) {
-        return new OkHttpWebSocket(endpoint, connectionInternal);
+    public AbstractWebSocket create(WebSocketRemoteConnectionEndpoint endpoint, WebSocketConnectionHandle connectionHandle) {
+        return new OkHttpWebSocket(endpoint, connectionHandle);
     }
 
 }

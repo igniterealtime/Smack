@@ -125,8 +125,19 @@ public class Sasl2Authentication {
 
             if (mech instanceof SaslTokenMechanism) {
                 SaslTokenMechanism tokenMech = (SaslTokenMechanism) mech;
-                if (tokenMech.getToken() == null && hooks.isEmpty()) {
-                    return "No token available and no SASL2 authentication hook present to provide a token for " + mech.getName();
+                if (tokenMech.getToken() == null) {
+                    // Note that it is not sufficient that there is a hook, as hooks are also used for other purposes
+                    // than providing tokens.
+                    boolean tokenProvidedByHook = false;
+                    for (Sasl2AuthenticationHook hook : hooks) {
+                        if (hook.providesTokenFor(mech, sasl2Feature)) {
+                            tokenProvidedByHook = true;
+                            break;
+                        }
+                    }
+                    if (!tokenProvidedByHook) {
+                        return "No token available and no SASL2 authentication hook provides a token for " + mech.getName();
+                    }
                 }
             }
 
@@ -304,11 +315,6 @@ public class Sasl2Authentication {
 
         public Resourcepart getBoundResource() {
             return boundResource;
-        }
-
-        // XXX: This appears to be violate layering, sasl2 should be unaware of sm:3
-        public boolean isStreamResumed() {
-            return getSuccessExtension("resumed", "urn:xmpp:sm:3") != null;
         }
 
         public boolean isResourceBound() {

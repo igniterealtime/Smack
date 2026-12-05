@@ -77,7 +77,7 @@ public class InstantStreamResumptionModule extends ModularXmppClientToServerConn
         this.useIsr = useIsr;
     }
 
-    public InstantStreamResumptionState constructInstantStreamResumptionState(
+    private InstantStreamResumptionState constructInstantStreamResumptionState(
                     InstantStreamResumptionStateDescriptor instantStreamResumptionStateDescriptor,
                     ModularXmppClientToServerConnectionInternal connectionInternal) {
         return new InstantStreamResumptionState(instantStreamResumptionStateDescriptor, connectionInternal);

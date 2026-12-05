@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.ListIterator;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -37,7 +38,9 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.SSLSession;
 
+import org.jivesoftware.smack.NonzaCallback.NonzaListener;
 import org.jivesoftware.smack.SASLAuthentication;
+import org.jivesoftware.smack.ScheduledAction;
 import org.jivesoftware.smack.SmackConfiguration;
 import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.XMPPException.FailedNonzaException;
@@ -48,7 +51,10 @@ import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfigurati
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionModule;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionModuleDescriptor;
 import org.jivesoftware.smack.c2s.XmppClientToServerTransport;
+import org.jivesoftware.smack.c2s.internal.ConnectionShutdownHook;
+import org.jivesoftware.smack.c2s.internal.IncomingStanzaHook;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
+import org.jivesoftware.smack.c2s.internal.OutgoingElementHook;
 import org.jivesoftware.smack.c2s.internal.WalkStateGraphContext;
 import org.jivesoftware.smack.fast.element.FastElements;
 import org.jivesoftware.smack.fsm.ConnectionStateEvent;
@@ -67,6 +73,7 @@ import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
 import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication.Sasl2AuthenticationResult;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2AuthenticationHook;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Module;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2ModuleDescriptor;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
@@ -98,7 +105,7 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         private final Queue<Function<Nonza, Nonza>> responseHandlers = new ArrayDeque<>();
 
         private MockConnectionInternal(ModularXmppClientToServerConnection connection) {
-            super(connection, null, null, new ArrayDeque<>());
+            super(connection, null, null);
         }
 
         void queueHandler(Function<Nonza, Nonza> handler) {
@@ -125,6 +132,10 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
 
         @Override
         public void onStreamClosed() {
+        }
+
+        @Override
+        public void onConnectionLostAfterStreamClosed() {
         }
 
         @Override
@@ -216,6 +227,46 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
 
         @Override
         public void notifyDataReceived() {
+        }
+
+        @Override
+        public boolean hasPendingOutgoingElements() {
+            return false;
+        }
+
+        @Override
+        public TopLevelStreamElement pollNextOutgoingElement() {
+            return null;
+        }
+
+        @Override
+        public void notifyAboutNewOutgoingElements() {
+        }
+
+        @Override
+        public void addIncomingStanzaHook(IncomingStanzaHook incomingStanzaHook) {
+        }
+
+        @Override
+        public void addOutgoingElementHook(OutgoingElementHook outgoingElementHook) {
+        }
+
+        @Override
+        public void addConnectionShutdownHook(ConnectionShutdownHook connectionShutdownHook) {
+        }
+
+        @Override
+        public <N extends Nonza> void addNonzaListener(Class<N> nonzaClass, NonzaListener<N> nonzaListener) {
+        }
+
+        @Override
+        public ScheduledAction schedule(Runnable runnable, long delay, TimeUnit unit) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean isResourceBound() {
+            return false;
         }
 
         @Override
@@ -602,8 +653,60 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
 
         assertNotNull(result);
         assertEquals("HT-SHA-256-NONE", result.getUsedSaslMechanism().getName());
-        assertTrue(result.isStreamResumed());
         assertNotNull(result.getSuccessExtension("resumed", "urn:xmpp:sm:3"));
+    }
+
+    /**
+     * A token-based mechanism must not be selected only because there is a SASL2 authentication hook, as not every
+     * hook provides tokens.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testTokenMechanismIsSkippedIfNoHookProvidesToken() throws Exception {
+        // Both mechanisms are enabled, so that the missing token is the only reason to skip the token mechanism.
+        var config = ModularXmppClientToServerConnectionConfiguration.builder()
+            .setXmppDomain("example.org")
+            .allowEmptyOrNullUsernames()
+            .addEnabledSaslMechanism(Arrays.asList("ANONYMOUS", "HT-SHA-256-NONE"))
+            .addModule(DummyTransportModuleDescriptor.class)
+            .build();
+
+        var connection = new ModularXmppClientToServerConnection(config);
+        var mockInternal = new MockConnectionInternal(connection);
+
+        Sasl2Feature sasl2Feature = new Sasl2Feature(
+            Arrays.asList("HT-SHA-256-NONE", "ANONYMOUS"),
+            Collections.emptyList()
+        );
+
+        mockInternal.queueHandler(req -> {
+            Sasl2Nonza.Authenticate auth = (Sasl2Nonza.Authenticate) req;
+            assertEquals("ANONYMOUS", auth.getMechanism());
+            return new Sasl2Nonza.Success(null, "anonymous@example.org", null);
+        });
+
+        // Ensure that the token mechanism would be selected if its token was available: it is preferred over
+        // ANONYMOUS and nothing else rules it out.
+        var registeredMechanismNames = new ArrayList<String>();
+        for (var registeredMechanism : SASLAuthentication.getRegisteredSASLMechanisms()) {
+            registeredMechanismNames.add(registeredMechanism.getName());
+        }
+        assertTrue(registeredMechanismNames.contains("HT-SHA-256-NONE"));
+        assertTrue(registeredMechanismNames.indexOf("HT-SHA-256-NONE") < registeredMechanismNames.indexOf("ANONYMOUS"));
+        var tokenMechanism = SASLAuthentication.getRegisteredSASLMechanism("HT-SHA-256-NONE");
+        org.junit.jupiter.api.Assertions.assertNull(SASLAuthentication.getSkipReason(tokenMechanism,
+                        config.getAuthzid(), config));
+        org.junit.jupiter.api.Assertions.assertFalse(tokenMechanism.requiresPassword());
+
+        // A hook which, like most hooks, does not provide tokens.
+        Sasl2AuthenticationHook hook = new Sasl2AuthenticationHook() {
+        };
+        Sasl2Authentication sasl2Auth = new Sasl2Authentication(mockInternal, Collections.singletonList(hook));
+        LoginContext loginContext = new LoginContext(null, null, null);
+        Sasl2AuthenticationResult result = sasl2Auth.authenticate(loginContext, sasl2Feature, Collections.emptyList());
+
+        assertEquals("ANONYMOUS", result.getUsedSaslMechanism().getName());
     }
 
     @Test
