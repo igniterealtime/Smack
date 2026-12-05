@@ -1489,6 +1489,84 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
     }
 
+    /**
+     * If the state of a new stream management session has to be dropped, because the server reported an invalid
+     * handled count for it, then this does not affect the stanzas which were set aside from the previous session.
+     * They are still sent again via the next stream.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzasOfPreviousSessionAreKeptIfNewInlineSessionHasCounterError() throws Exception {
+        enableStreamManagementInline(SM_ID);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+        // The server acknowledges a stanza of the new session, even though none was sent via the new stream. The
+        // acknowledgement is processed together with the result of the inline requests.
+        connectionInternal.receive(new AckAnswer(1));
+        assertNull(connectionInternal.connectionError);
+
+        // The server could not resume the stream, but it enabled stream management for the new stream.
+        Bind2Elements.Bound bound = new Bind2Elements.Bound(null,
+                        Collections.singletonList(new Enabled("another-sm-id", true)));
+        assertThrows(StreamManagementCounterError.class,
+                        () -> hook.onSasl2Success(sasl2Result(JID, new Failed(), bound), extensions));
+        // The error is thrown, it is not reported as connection error.
+        assertNull(connectionInternal.connectionError);
+        assertFalse(module.isSmEnabled());
+        assertFalse(module.isSmResumptionPossible());
+        assertFalse(connectionInternal.hasPriorityElement());
+
+        // The login failed, hence the connection gets disconnected.
+        connectionInternal.connectionShutdownHook.beforeStreamClose();
+        connectionInternal.connectionShutdownHook.afterDisconnect(false, null, Collections.emptyList());
+
+        // The stanza of the first session is sent again once a new stream was established.
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
+    /**
+     * Like {@link #stanzasOfPreviousSessionAreKeptIfNewInlineSessionHasCounterError()}, but stream management is not
+     * enabled inline, and the invalid handled count is reported as connection error.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzasOfPreviousSessionAreKeptIfNewSessionHasCounterError() throws Exception {
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        // The stream can not be resumed.
+        connectionInternal.handOver(module.prepareResume());
+        connectionInternal.receive(new Failed());
+        // Stream management is enabled for the new stream, which sets the stanza of the previous session aside.
+        module.prepareNewStream(true);
+        connectionInternal.handOver(new Enable(true));
+        connectionInternal.receive(new Enabled("another-sm-id", true));
+        // The server acknowledges a stanza of the new session, even though none was sent via the new stream, right
+        // after it enabled stream management, that is, before the stanzas of the previous session are taken care of.
+        connectionInternal.receive(new AckAnswer(1));
+        assertInstanceOf(StreamManagementCounterError.class, connectionInternal.connectionError);
+        assertFalse(module.isSmResumptionPossible());
+
+        // The stanza of the first session is sent again once a new stream was established.
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
     @Test
     public void handledCountIsRestoredIfAuthenticationWithInlineRequestFails() throws Exception {
         enableStreamManagementInline(SM_ID);

@@ -1114,7 +1114,12 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
 
     /**
      * Drop the stream management state. This ends the stream management session, which means that the stream can no
-     * longer be resumed and that the unacknowledged stanzas will not be sent again.
+     * longer be resumed and that the unacknowledged stanzas of the session will not be sent again.
+     * <p>
+     * The stanzas which were set aside from an earlier session, in order to send them again via the next stream, are
+     * kept: they are not part of the state of the session which is dropped. Only
+     * {@link #handleStanzasOfPreviousSession()} disposes of them, once a new stream was established.
+     * </p>
      */
     private void dropSmState() {
         assert Thread.holdsLock(smLock);
@@ -1122,7 +1127,6 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         forgetSmSession();
         unacknowledgedStanzas.clear();
         stanzasToResend.clear();
-        previouslyUnacknowledgedStanzas.clear();
         stanzasSentWhileRequestPending.clear();
         stanzasOwner = null;
     }
@@ -1839,8 +1843,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                         // not possible here, while the state graph is walked.
                         dropSmState();
                     }
-                    // Otherwise the server sent an invalid 'enabled' element. This is no reason to drop the stanzas
-                    // of the previous session, which are taken care of once a new stream was established.
+                    // Otherwise the server sent an invalid 'enabled' element. In both cases, the stanzas which were
+                    // set aside from the previous session are kept, they are taken care of once a new stream was
+                    // established.
                     smEnabledOnCurrentStream = false;
                     trackingOutgoingStanzas = false;
                 } finally {
