@@ -32,9 +32,9 @@ import org.jivesoftware.smack.packet.TopLevelStreamElement;
 public interface ConnectionShutdownHook {
 
     /**
-     * Invoked if the connection is shut down orderly, right before the closing stream element is put into the
-     * outgoing queue. Elements which should be sent prior the closing stream element can still be provided as priority
-     * elements, see {@link OutgoingElementHook#pollPriorityElement()}.
+     * Invoked if the connection is shut down orderly, right before the outgoing queue is shut down and the closing
+     * stream element is made available to the transport. Elements which should be sent prior the closing stream
+     * element can still be provided as priority elements, see {@link OutgoingElementHook#pollPriorityElement()}.
      */
     default void beforeStreamClose() {
     }

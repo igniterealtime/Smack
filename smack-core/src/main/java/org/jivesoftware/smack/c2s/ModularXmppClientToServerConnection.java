@@ -933,7 +933,8 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     private void afterShutdown(boolean instant, Exception cause, boolean wasDisconnected) {
         synchronized (outgoingElementsHandoverLock) {
             // Note that the queue is usually already shut down at this point, as an orderly shutdown shuts it down
-            // when it enqueues the closing stream element, and an instant shutdown does it right at its beginning.
+            // when it makes the closing stream element available, and an instant shutdown does it right at its
+            // beginning.
             outgoingElementsQueue.shutdown();
 
             List<TopLevelStreamElement> unsentElements = new ArrayList<>(outgoingElementsQueue.size());
