@@ -384,6 +384,56 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         }
     }
 
+    /**
+     * A shutdown hook which throws when the stream is about to be closed must not abort the shutdown: the remaining
+     * hooks are invoked, the stream is closed and the connection is disconnected.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectionIsClosedIfBeforeStreamCloseHookThrows() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                ReceivedFromClient received = new ReceivedFromClient(socket);
+
+                // Close the stream as soon as the client closes its stream.
+                Thread streamCloser = new Thread(() -> {
+                    try {
+                        received.waitFor("</stream:stream>");
+                        write(socket, "</stream:stream>");
+                    } catch (IOException | InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                });
+                streamCloser.setDaemon(true);
+                streamCloser.start();
+
+                module.throwInBeforeStreamClose = true;
+                connection.disconnect();
+                streamCloser.join(TIMEOUT_MILLIS);
+
+                assertFalse(connection.isConnected());
+                assertTrue(received.contains("</stream:stream>"));
+                assertEquals(1, module.throwingBeforeStreamCloseCount);
+                // The hook which is invoked after the throwing one was invoked as well.
+                assertEquals(1, module.beforeStreamCloseCount);
+                assertEquals(1, module.afterDisconnects.size());
+                AfterDisconnect afterDisconnect = module.afterDisconnects.get(0);
+                assertFalse(afterDisconnect.instant);
+                assertNull(afterDisconnect.cause);
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
     @Test
     public void elementsAreOfferedToHookWhileDisconnected() throws Exception {
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
@@ -622,6 +672,8 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         private final List<TopLevelStreamElement> offeredWhileDisconnected = Collections.synchronizedList(
                         new ArrayList<>());
 
+        private volatile boolean throwInBeforeStreamClose;
+        private volatile int throwingBeforeStreamCloseCount;
         private volatile int beforeStreamCloseCount;
         private volatile int beforeStreamCloseCountWhenStreamCloseWasHandedToTransport;
         private volatile int disconnectRequestedWhileDisconnectedCount;
@@ -682,6 +734,19 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                     }
                     offeredWhileDisconnected.add(element);
                     return true;
+                }
+            });
+
+            // This hook is registered first, so that it is invoked before the hook which records the invocations.
+            connectionInternal.addConnectionShutdownHook(new ConnectionShutdownHook() {
+                @Override
+                @SuppressWarnings("NonAtomicVolatileUpdate")
+                public void beforeStreamClose() {
+                    if (!throwInBeforeStreamClose) {
+                        return;
+                    }
+                    throwingBeforeStreamCloseCount++;
+                    throw new IllegalStateException("Test exception thrown by a connection shutdown hook");
                 }
             });
 

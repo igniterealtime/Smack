@@ -25,7 +25,8 @@ import org.jivesoftware.smack.packet.TopLevelStreamElement;
  * {@link ModularXmppClientToServerConnectionInternal#addConnectionShutdownHook(ConnectionShutdownHook)}.
  * <p>
  * The methods of this hook are invoked while the connection is locked, potentially by a thread which is shared by
- * multiple connections. Therefore, they must not block and must not invoke code provided by the user.
+ * multiple connections. Therefore, they must not block and must not invoke code provided by the user. A runtime
+ * exception thrown by a method of this hook is logged and does not abort the shutdown of the connection.
  * </p>
  */
 public interface ConnectionShutdownHook {

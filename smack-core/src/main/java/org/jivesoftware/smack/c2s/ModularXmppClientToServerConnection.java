@@ -1517,7 +1517,12 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             closingStreamSent = false;
 
             for (ConnectionShutdownHook connectionShutdownHook : connectionShutdownHooks) {
-                connectionShutdownHook.beforeStreamClose();
+                try {
+                    connectionShutdownHook.beforeStreamClose();
+                } catch (RuntimeException e) {
+                    // A hook which throws must not abort the shutdown, as the connection would stay connected.
+                    LOGGER.log(Level.WARNING, "Connection shutdown hook threw", e);
+                }
             }
 
             // From now on, the elements in the outgoing queue are sent even if the queue is on hold.
