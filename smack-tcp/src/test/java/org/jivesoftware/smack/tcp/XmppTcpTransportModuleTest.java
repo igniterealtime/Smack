@@ -175,6 +175,92 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
     }
 
     /**
+     * A thread which reports a connection error from within the channel selected callback holds the lock of the
+     * callback while it waits for the monitor of the connection, in order to shut the connection down. If the thread
+     * which holds this monitor shuts the connection down itself and connects again, then this must not cause a
+     * deadlock, even though connecting requires the state which is guarded by the lock of the callback.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void reconnectDoesNotDeadlockWithCallbackReportingConnectionError() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            // Stanza filters are invoked by the thread which reads from the connection, within the channel selected
+            // callback. This thread also reports the exception thrown by the filter as connection error.
+            CompletableFuture<Thread> reportingThread = new CompletableFuture<>();
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                reportingThread.complete(Thread.currentThread());
+                throw new IllegalStateException("Thrown by test stanza filter");
+            });
+            connection.connect();
+            Socket socket = server.get();
+
+            FutureTask<String> reconnect = new FutureTask<>(() -> {
+                // Holding the monitor of the connection keeps the reporting thread from shutting the connection down.
+                synchronized (connection) {
+                    OutputStream outputStream = socket.getOutputStream();
+                    String message = "<message from='example.org'><body>Hi</body></message>";
+                    outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                    outputStream.flush();
+                    awaitBlocked(reportingThread.get(30, TimeUnit.SECONDS), "instantShutdown");
+
+                    connection.instantShutdown();
+                    FutureTask<String> secondServer = acceptAndReturnStartOfStream(serverSocket);
+                    // Note that connect() releases the monitor of the connection while it waits for the thread which
+                    // reports the connection error.
+                    connection.connect();
+                    return secondServer.get(30, TimeUnit.SECONDS);
+                }
+            });
+            // This is a daemon thread, as it would never terminate in case of a deadlock.
+            Thread reconnectThread = new Thread(reconnect, "XmppTcpTransportModuleTest Reconnect");
+            reconnectThread.setDaemon(true);
+            reconnectThread.start();
+            try {
+                assertEquals("<stream", reconnect.get(60, TimeUnit.SECONDS));
+                assertTrue(connection.isConnected());
+            } finally {
+                // Shutting the connection down requires its monitor, which is held by the reconnecting thread if this
+                // test failed because of a deadlock. Note that such a deadlock also involves a reactor thread, which
+                // is shared by all connections, hence tests which are run afterwards may fail too.
+                if (reconnect.isDone()) {
+                    connection.instantShutdown();
+                }
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * Wait until the given thread waits for a monitor.
+     *
+     * @param thread the thread.
+     * @param methodName the name of the method the thread has to be within, or <code>null</code> for any.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private static void awaitBlocked(Thread thread, String methodName) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + 30_000;
+        while (true) {
+            if (thread.getState() == Thread.State.BLOCKED) {
+                if (methodName == null) {
+                    return;
+                }
+                for (StackTraceElement stackTraceElement : thread.getStackTrace()) {
+                    if (stackTraceElement.getMethodName().equals(methodName)) {
+                        return;
+                    }
+                }
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("Thread " + thread + " does not wait for a monitor");
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    /**
      * If the server closes the TCP connection without closing the XMPP stream first, then the connection must notice
      * this and report it as connection error.
      *
