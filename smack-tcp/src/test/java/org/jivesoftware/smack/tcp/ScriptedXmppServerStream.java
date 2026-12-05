@@ -21,6 +21,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -83,14 +84,21 @@ final class ScriptedXmppServerStream implements AutoCloseable {
     }
 
     /**
-     * Accept the next connection.
+     * Accept the next connection. This does not wait forever: if the client does not connect in time, for example
+     * because it failed before it opened its connection, then an {@link AssertionError} is thrown.
      *
      * @param serverSocket the server socket.
      * @return the server side of the accepted connection.
      * @throws IOException if an I/O error occurs.
      */
     static ScriptedXmppServerStream accept(ServerSocket serverSocket) throws IOException {
-        Socket socket = serverSocket.accept();
+        serverSocket.setSoTimeout((int) TIMEOUT_MILLIS);
+        Socket socket;
+        try {
+            socket = serverSocket.accept();
+        } catch (SocketTimeoutException e) {
+            throw new AssertionError("Timeout while waiting for the client to connect", e);
+        }
         return new ScriptedXmppServerStream(socket);
     }
 
