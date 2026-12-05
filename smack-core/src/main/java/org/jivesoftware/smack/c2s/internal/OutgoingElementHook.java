@@ -27,7 +27,15 @@ import org.jivesoftware.smack.packet.TopLevelStreamElement;
  * this hook, with the exception of {@link #acceptsElementsWhileDisconnected()} and
  * {@link #offerWhileDisconnected(TopLevelStreamElement)}, are invoked when the transport does so. This means they
  * are invoked by the thread of the transport which writes, which is typically a thread shared by multiple
- * connections. Hence, the methods of this hook must not block.
+ * connections. A runtime exception thrown by one of those methods is reported as connection error.
+ * </p>
+ * <p>
+ * {@link #acceptsElementsWhileDisconnected()} and {@link #offerWhileDisconnected(TopLevelStreamElement)} are invoked
+ * by the threads which send elements, the latter also by a thread whose attempt to connect failed. They may be
+ * invoked concurrently, and while the connection is locked.
+ * </p>
+ * <p>
+ * Hence, none of the methods of this hook must block.
  * </p>
  */
 public interface OutgoingElementHook {
@@ -87,7 +95,8 @@ public interface OutgoingElementHook {
      * <p>
      * A hook for which this method returns <code>true</code> is considered to be responsible for the stanzas which
      * can not be sent: if it does not accept such a stanza, then the sender is notified that the connection is not
-     * connected.
+     * connected. Note that this method is not asked for the elements which are offered because an attempt to connect
+     * failed, see {@link #offerWhileDisconnected(TopLevelStreamElement)}.
      * </p>
      *
      * @return <code>true</code> if elements are accepted while disconnected.
@@ -107,7 +116,21 @@ public interface OutgoingElementHook {
      * {@link #acceptsElementsWhileDisconnected() accepts elements while disconnected}, then the stanza is sent.
      * </p>
      * <p>
-     * This method is invoked by the thread which sends the element.
+     * In those cases, this method is invoked by the thread which sends the element, and a runtime exception it throws
+     * is thrown to the sender.
+     * </p>
+     * <p>
+     * If an attempt to connect fails, then the elements which are still in the outgoing queue of the connection are
+     * offered as well. Those are the elements which were sent during the attempt and which the transport did not
+     * retrieve. This includes elements of the attempt itself, like the stream open, and possibly a stanza which was
+     * already offered when it was sent, but which no hook was responsible for. Here, this method is invoked by the
+     * thread which tried to connect, potentially after the method which sent the element returned. An element which
+     * no hook accepts is discarded, and nobody is notified about this. A runtime exception thrown by a hook is logged,
+     * and the hook is considered to not have accepted the element.
+     * </p>
+     * <p>
+     * This method may be invoked concurrently, and while the connection is locked. Therefore, it must not block and
+     * must not invoke code provided by the user.
      * </p>
      *
      * @param element the element which was sent.
