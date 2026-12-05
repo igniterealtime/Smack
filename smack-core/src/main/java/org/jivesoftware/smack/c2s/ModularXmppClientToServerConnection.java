@@ -359,6 +359,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             @Override
             public void setTransport(XmppClientToServerTransport xmppTransport) {
                 ModularXmppClientToServerConnection.this.activeTransport = xmppTransport;
+                // This is not redundant with the reset performed by connect(): a transport may report the closing
+                // stream element of the previous connection after connect() reset the state. Everything reported
+                // from now on belongs to the connection which uses the given transport.
+                ModularXmppClientToServerConnection.this.closingStreamReceived = false;
                 ModularXmppClientToServerConnection.this.connected = true;
             }
 
@@ -1047,12 +1051,16 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         // this method is invoked by the thread which reads from the transport, hence the disconnect has to be
         // performed by another thread.
         asyncGo(() -> {
-            if (!isConnected()) {
-                // The connection got disconnected in the meantime.
-                return;
+            // The connection may get disconnected, and even connected again, before this is performed. Hence decide
+            // while holding the monitor of the connection, which is held while the connection gets connected or
+            // disconnected, and only disconnect if the server closed the stream which is established right now.
+            synchronized (this) {
+                if (!isConnected() || !closingStreamReceived) {
+                    return;
+                }
+                LOGGER.info(this + " received closing </stream> element. Server wants to terminate the connection, calling disconnect()");
+                disconnect();
             }
-            LOGGER.info(this + " received closing </stream> element. Server wants to terminate the connection, calling disconnect()");
-            disconnect();
         });
     }
 
