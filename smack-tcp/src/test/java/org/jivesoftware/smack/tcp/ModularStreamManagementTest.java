@@ -37,7 +37,9 @@ import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
+import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.SimpleIQ;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.sm.StreamManagementModule;
@@ -337,6 +339,70 @@ public class ModularStreamManagementTest extends SmackTestSuite {
 
                 login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
                 assertTrue(smModule.streamWasResumed());
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * While there is a resumable stream, the stanzas which are sent after the connection got connected, and before it
+     * logged in, are kept back until the stream got resumed, see
+     * {@link #stanzaSentPriorResumptionIsSentAfterResumption()}. This also affects stanzas which are meant to be sent
+     * prior the authentication, like the requests of in-band registration. The user can end the stream management
+     * session by disconnecting the connection while it is disconnected. A stanza which is sent after the connection got
+     * connected is then sent right away.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzaIsSentPriorLoginIfSessionWasEndedBeforeConnecting() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                loginAndEnableStreamManagement(server, "sm-id-1");
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+            }
+
+            waitFor(() -> smModule.isDisconnectedButSmResumptionPossible(), "the connection loss to be noticed");
+
+            // End the stream management session.
+            connection.disconnect();
+            assertFalse(smModule.isDisconnectedButSmResumptionPossible());
+
+            FutureTask<Void> connect = run(() -> {
+                connection.connect();
+                return null;
+            });
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.openStream("<mechanisms xmlns='" + ScriptedXmppServerStream.SASL_NAMESPACE + "'>"
+                                + "<mechanism>ANONYMOUS</mechanism></mechanisms>");
+                connect.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertTrue(connection.isConnected());
+
+                // The connection is connected, but not logged in. The request is sent via the unauthenticated stream.
+                IQ registrationRequest = new SimpleIQ("query", "jabber:iq:register") { };
+                connection.sendStanza(registrationRequest);
+                server.expectString("<query xmlns='jabber:iq:register'/>");
+
+                // The login establishes a new stream, as there is no stream management session to resume.
+                login = run(() -> {
+                    connection.login();
+                    return null;
+                });
+                server.expect("<auth [^>]*mechanism='ANONYMOUS'[^>]*>");
+                server.send("<success xmlns='" + ScriptedXmppServerStream.SASL_NAMESPACE + "'/>");
+                server.openStream(BIND_FEATURE + SM_FEATURE);
+                server.bindResource(JID);
+                server.expectString(ENABLE);
+                assertFalse(server.hasReceived("<resume"));
+                server.send("<enabled xmlns='" + SM_NAMESPACE + "' id='sm-id-2' resume='true' max='600'/>");
+
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertFalse(smModule.streamWasResumed());
             } finally {
                 connection.instantShutdown();
             }

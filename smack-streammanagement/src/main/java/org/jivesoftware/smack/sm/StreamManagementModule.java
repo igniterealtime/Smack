@@ -104,6 +104,19 @@ import org.jxmpp.jid.EntityFullJid;
  * by the server are sent again after a new stream got established, unless a stanza dropped listener was added, see
  * {@link #addStanzaDroppedListener(StanzaListener)}.
  * </p>
+ * <p>
+ * Note that the stanzas which are sent while the stream is resumable are also kept back after the connection got
+ * connected again, as long as it did not log in: until the stream got resumed, or until a new stream got
+ * established, only the stanzas which <code>connect()</code> and <code>login()</code> send themselves, like the
+ * request to bind a resource, are sent. A stanza which is sent between <code>connect()</code> and
+ * <code>login()</code> is kept back, no matter which thread sends it. This includes stanzas which are meant to be
+ * sent prior the authentication, like the requests of in-band registration (XEP-0077). Such a request is not sent
+ * before the connection logged in, hence its sender does not get a response in time. In order to send such stanzas
+ * via a connection which has a resumable stream, see {@link #isDisconnectedButSmResumptionPossible()}, end the stream
+ * management session first, by invoking
+ * {@link org.jivesoftware.smack.AbstractXMPPConnection#disconnect() disconnect()} while the connection is
+ * disconnected, that is, before it is connected again. Or use another connection.
+ * </p>
  *
  * @see <a href="https://xmpp.org/extensions/xep-0198.html">XEP-0198: Stream Management</a>
  * @see StreamManagementModuleDescriptor

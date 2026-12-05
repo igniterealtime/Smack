@@ -710,8 +710,9 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
      * <p>
      * If no hook is responsible for the stanza, then this method returns <code>false</code> and the stanza is sent as
      * usual. This is, for example, required for stanzas which are deliberately sent prior the authentication, like the
-     * ones of in-band registration. The stanzas of the thread which establishes the stream, like the request to bind a
-     * resource, are never offered to the hooks.
+     * ones of in-band registration. Note that such a stanza is handed to a hook as well, if one is responsible, as the
+     * connection can not tell which stream a stanza is meant for. The stanzas of the thread which establishes the
+     * stream, like the request to bind a resource, are never offered to the hooks.
      * </p>
      *
      * @param element the element which was sent.
