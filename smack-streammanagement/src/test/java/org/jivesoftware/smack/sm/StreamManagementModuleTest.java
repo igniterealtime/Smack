@@ -1836,7 +1836,7 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         }
 
         @Override
-        public void onConnectionLostAfterStreamClosed() {
+        public void onConnectionLostAfterStreamClosed(IOException e) {
         }
 
         @Override

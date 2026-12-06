@@ -265,9 +265,36 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             }
 
             @Override
-            public void onConnectionLostAfterStreamClosed() {
+            public void onConnectionLostAfterStreamClosed(IOException e) {
+                // Set this before the outgoing queue is checked and shut down below. A thread which shuts the queue
+                // down and checks this afterwards, like the shutdown state, either sees this set, or the queue was
+                // already shut down when it was checked here. The same applies to the threads which are woken up by
+                // the shutdown of the queue.
                 connectionLostAfterStreamClosed = true;
-                notifyWaitingThreads();
+
+                // If the queue is not shut down yet, then it was the server which started to close the stream, and no
+                // shutdown, like the one which onStreamClosed() started in response, shut the queue down yet.
+                final boolean closingStartedByServer = !outgoingElementsQueue.isShutdown();
+
+                // Nothing is going to be sent any more. Shutting the queue down wakes up the threads which wait for
+                // space in it, which would otherwise wait forever, as the queue may be full if the server stopped
+                // reading. One of them may hold the monitor of the connection: the thread which disconnects the
+                // connection because the server closed its stream sends the unavailable presence. A disconnect whose
+                // unavailable presence can not be sent from now on disconnects the connection without it, see
+                // disconnect(Presence). The queue is drained once the connection got disconnected.
+                outgoingElementsQueue.shutdown();
+
+                if (closingStartedByServer) {
+                    // Let the threads which wait for the server fail right away, instead of waiting until the reply
+                    // timeout expired, for example connect() if the server closed the stream in response to our stream
+                    // open. This is not reported as connection error, hence the connection listeners are not notified:
+                    // the connection gets disconnected by the thread which onStreamClosed() started, once it got the
+                    // monitor of the connection, or by a failing connect() itself.
+                    setCurrentConnectionExceptionAndNotify(e);
+                } else {
+                    // Wake up our shutdown, which waits for our closing stream element to be sent.
+                    notifyWaitingThreads();
+                }
             }
 
             @Override
@@ -907,6 +934,15 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         }
         try {
             super.disconnect(unavailablePresence);
+        } catch (NotConnectedException e) {
+            if (unavailablePresence == null || !isConnected() || !connectionLostAfterStreamClosed) {
+                throw e;
+            }
+            // The unavailable presence can not be sent, as the transport lost the connection after the server closed
+            // its stream, which shut the outgoing queue down. Otherwise the connection would stay connected, until
+            // the thread which onStreamClosed() started disconnects it. Hence disconnect it without the presence.
+            super.disconnect(null);
+            throw e;
         } finally {
             // This was already reset if the connection got shut down. But not if sending the unavailable presence
             // failed, in which case the connection is still connected and the hold applies again.
@@ -1604,16 +1640,18 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             // First wait until our closing stream element was sent. Usually this is implied by the reception of the
             // server's closing stream element. But not if it was the server who initiated the termination of the
             // stream, in which case we already received its closing stream element and would otherwise close the
-            // connection before our closing stream element was sent.
-            boolean closingStreamSent = waitForClosingStreamElementSent();
+            // connection before our closing stream element was sent. There is nothing to wait for if the transport
+            // lost the connection after the server closed its stream. Waiting would even fail in this case, if the
+            // connection exception was set, see onConnectionLostAfterStreamClosed(IOException).
+            boolean closingStreamSent = !connectionLostAfterStreamClosed && waitForClosingStreamElementSent();
 
             boolean successfullyReceivedStreamClose;
             if (closingStreamSent) {
                 successfullyReceivedStreamClose = waitForClosingStreamTagFromServer();
             } else {
                 // If our closing stream element could not be sent, then there is no point in waiting for the one of
-                // the server.
-                successfullyReceivedStreamClose = closingStreamReceived;
+                // the server. And if the connection was lost, then the filters can not be closed orderly any more.
+                successfullyReceivedStreamClose = closingStreamReceived && !connectionLostAfterStreamClosed;
             }
 
             if (successfullyReceivedStreamClose) {

@@ -623,6 +623,432 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
     }
 
     /**
+     * If the server closes its XMPP stream and then the TCP connection, while the outgoing queue is full because the
+     * server stopped reading, then the threads which wait for space in the queue must be released, and the connection
+     * must get disconnected. One of those threads is the one which disconnects the connection in response to the
+     * server closing its stream: it sends the unavailable presence while it holds the monitor of the connection.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamClosedAndConnectionResetByServerWithFullOutgoingQueueDisconnectsConnection() throws Exception {
+        // A message which is too large to be written at once, since the server does not read from the socket.
+        char[] body = new char[XmppTcpTransportModule.CALLBACK_MAX_BYTES_WRITEN + 1024 * 1024];
+        Arrays.fill(body, 'a');
+        Message largeMessage = StanzaBuilder.buildMessage("large-message")
+                        .setBody(new String(body))
+                        .build();
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            // Use a small receive buffer, which is inherited by the accepted sockets, so that the client's write
+            // stalls reliably.
+            serverSocket.setReceiveBufferSize(8 * 1024);
+
+            ModularXmppClientToServerConnection connection = createConnectionWithAnonymousLogin(serverSocket);
+            XmppTcpTransportModule tcpTransportModule = connection.getConnectionModuleFor(
+                            XmppTcpTransportModuleDescriptor.class);
+            AtomicInteger connectionClosedCount = new AtomicInteger();
+            CompletableFuture<Boolean> connectionClosed = new CompletableFuture<>();
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosedCount.incrementAndGet();
+                    connectionClosed.complete(true);
+                }
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+
+            FutureTask<Socket> server = acceptAndLogin(serverSocket);
+            connection.connect();
+            connection.login();
+            Socket socket = server.get(30, TimeUnit.SECONDS);
+            // Use a reply timeout which is larger than the timeouts used below, so that this test fails if the
+            // connection only proceeds because it ran into a timeout.
+            connection.setReplyTimeout(120_000);
+            try {
+                long bytesWrittenBeforeMessage = tcpTransportModule.getStats().totalBytesWritten;
+                connection.sendStanza(largeMessage);
+                waitUntilWriteStalled(tcpTransportModule, bytesWrittenBeforeMessage);
+
+                // Fill the outgoing queue.
+                for (int i = 0;; i++) {
+                    if (i > 1000) {
+                        throw new AssertionError("The outgoing queue does not get full");
+                    }
+                    try {
+                        connection.sendStanzaNonBlocking(StanzaBuilder.buildMessage("queued-" + i).build());
+                    } catch (SmackException.OutgoingQueueFullException e) {
+                        break;
+                    }
+                }
+
+                // A thread which waits for space in the queue.
+                FutureTask<Exception> blockedSend = new FutureTask<>(() -> {
+                    try {
+                        connection.sendStanza(StanzaBuilder.buildMessage("blocked").build());
+                        return null;
+                    } catch (Exception e) {
+                        return e;
+                    }
+                });
+                Thread blockedSendThread = new Thread(blockedSend, "XmppTcpTransportModuleTest Blocked Send");
+                blockedSendThread.setDaemon(true);
+                blockedSendThread.start();
+                awaitThreadWaitingWithin("sendStanza", "putIfNotShutdown");
+
+                // The server closes its stream. The thread which disconnects the connection in response waits for
+                // space in the queue too, as it sends the unavailable presence.
+                OutputStream outputStream = socket.getOutputStream();
+                outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+                awaitThreadWaitingWithin("disconnect", "putIfNotShutdown");
+
+                // Closing a socket with a linger timeout of zero resets the TCP connection.
+                socket.setSoLinger(true, 0);
+                socket.close();
+
+                Exception blockedSendException = blockedSend.get(30, TimeUnit.SECONDS);
+                assertTrue(blockedSendException instanceof SmackException.NotConnectedException,
+                                "Unexpected exception: " + blockedSendException);
+                assertTrue(connectionClosed.get(30, TimeUnit.SECONDS));
+                synchronized (connection) {
+                    assertFalse(connection.isConnected());
+                }
+                assertEquals(1, connectionClosedCount.get());
+                assertFalse(connectionClosedOnError.isDone());
+            } finally {
+                // Shutting the connection down requires its monitor, which is held by the disconnecting thread if
+                // this test failed.
+                if (connectionClosed.isDone()) {
+                    connection.instantShutdown();
+                }
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * If the server answers the stream open with its closing stream element, and then resets the TCP connection, then
+     * connect() must fail right away, instead of waiting for the stream features until the reply timeout expired.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamClosedAndConnectionResetByServerWhileConnectingFailsConnect() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            serverSocket.setSoTimeout(30_000);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            // Use a reply timeout which is larger than the timeouts used below, so that this test fails if connect()
+            // only returns because it ran into the reply timeout.
+            connection.setReplyTimeout(120_000);
+
+            FutureTask<Exception> connect = new FutureTask<>(() -> {
+                try {
+                    connection.connect();
+                    return null;
+                } catch (Exception e) {
+                    return e;
+                }
+            });
+            Thread connectThread = new Thread(connect, "XmppTcpTransportModuleTest Connect");
+            connectThread.setDaemon(true);
+            connectThread.start();
+
+            Socket socket = serverSocket.accept();
+            try {
+                socket.setSoTimeout(30_000);
+                readUntil(socket.getInputStream(), ">");
+                String streamOpen = SERVER_STREAM_OPEN_AND_FEATURES.substring(0,
+                                SERVER_STREAM_OPEN_AND_FEATURES.indexOf("<stream:features>"));
+                OutputStream outputStream = socket.getOutputStream();
+                outputStream.write((streamOpen + "</stream:stream>").getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                // Wait until the thread which disconnects the connection in response to the closing stream element
+                // waits for the monitor of the connection, which is held by the thread which connects the connection.
+                // This shows that the closing stream element was processed.
+                final long deadline = System.currentTimeMillis() + 30_000;
+                boolean disconnectingThreadWaits = false;
+                while (!disconnectingThreadWaits) {
+                    for (ThreadInfo threadInfo : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
+                        if (threadInfo != null && threadInfo.getThreadState() == Thread.State.BLOCKED
+                                        && threadInfo.getLockOwnerId() == connectThread.getId()) {
+                            disconnectingThreadWaits = true;
+                            break;
+                        }
+                    }
+                    if (!disconnectingThreadWaits) {
+                        if (System.currentTimeMillis() > deadline) {
+                            throw new AssertionError("No thread is waiting to disconnect the connection");
+                        }
+                        Thread.sleep(10);
+                    }
+                }
+
+                // Closing a socket with a linger timeout of zero resets the TCP connection.
+                socket.setSoLinger(true, 0);
+                socket.close();
+
+                Exception connectException = connect.get(30, TimeUnit.SECONDS);
+                assertTrue(connectException instanceof SmackException.SmackWrappedException,
+                                "Unexpected exception: " + connectException);
+                assertTrue(connectException.getCause() instanceof IOException,
+                                "Unexpected cause: " + connectException.getCause());
+                assertFalse(connection.isConnected());
+            } finally {
+                // Shutting the connection down requires its monitor, which is held by the connecting thread if this
+                // test failed.
+                if (connect.isDone()) {
+                    connection.instantShutdown();
+                }
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * Once the transport lost the connection after the server closed its stream, the unavailable presence can not be
+     * sent any more. A disconnect() which is performed before the thread which disconnects the connection in response
+     * to the server closing its stream got the monitor of the connection must disconnect the connection nevertheless.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void disconnectDisconnectsIfConnectionIsLostAfterServerClosedStream() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnectionWithAnonymousLogin(serverSocket);
+            AtomicInteger connectionClosedCount = new AtomicInteger();
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    connectionClosedCount.incrementAndGet();
+                }
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+
+            FutureTask<Socket> server = acceptAndLogin(serverSocket);
+            connection.connect();
+            connection.login();
+            Socket socket = server.get(30, TimeUnit.SECONDS);
+            // Use a reply timeout which is larger than the bound for disconnect() below, so that this test fails if
+            // disconnect() only returns because it ran into a timeout.
+            connection.setReplyTimeout(120_000);
+            try {
+                final long testThreadId = Thread.currentThread().getId();
+                long disconnectingThreadId = -1;
+                // Holding the monitor of the connection keeps the thread which is going to disconnect the connection
+                // in response to the server closing its stream from proceeding.
+                synchronized (connection) {
+                    OutputStream outputStream = socket.getOutputStream();
+                    outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
+                    outputStream.flush();
+
+                    final long deadline = System.currentTimeMillis() + 30_000;
+                    while (disconnectingThreadId < 0) {
+                        for (ThreadInfo threadInfo : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
+                            if (threadInfo != null && threadInfo.getThreadState() == Thread.State.BLOCKED
+                                            && threadInfo.getLockOwnerId() == testThreadId) {
+                                disconnectingThreadId = threadInfo.getThreadId();
+                                break;
+                            }
+                        }
+                        if (disconnectingThreadId < 0) {
+                            if (System.currentTimeMillis() > deadline) {
+                                throw new AssertionError("No thread is waiting to disconnect the connection");
+                            }
+                            Thread.sleep(10);
+                        }
+                    }
+
+                    // Closing a socket with a linger timeout of zero resets the TCP connection.
+                    socket.setSoLinger(true, 0);
+                    socket.close();
+
+                    // Wait until the transport reported the loss of the connection, which shuts the outgoing queue
+                    // down, so that nothing can be sent any more.
+                    boolean outgoingQueueShutDown = false;
+                    while (!outgoingQueueShutDown) {
+                        try {
+                            connection.sendStanzaNonBlocking(StanzaBuilder.buildMessage("probe").build());
+                        } catch (SmackException.NotConnectedException e) {
+                            outgoingQueueShutDown = true;
+                        } catch (SmackException.OutgoingQueueFullException e) {
+                            // Try again.
+                        }
+                        if (!outgoingQueueShutDown) {
+                            if (System.currentTimeMillis() > deadline) {
+                                throw new AssertionError("The loss of the connection was not reported");
+                            }
+                            Thread.sleep(10);
+                        }
+                    }
+
+                    final long disconnectStart = System.nanoTime();
+                    connection.disconnect();
+                    assertFalse(connection.isConnected());
+                    assertTrue(System.nanoTime() - disconnectStart < TimeUnit.SECONDS.toNanos(30),
+                                    "disconnect() took too long");
+                }
+
+                // Wait until the thread got the monitor. It finds the connection disconnected.
+                final long deadline = System.currentTimeMillis() + 30_000;
+                while (true) {
+                    ThreadInfo threadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(disconnectingThreadId);
+                    if (threadInfo == null || threadInfo.getThreadState() != Thread.State.BLOCKED) {
+                        break;
+                    }
+                    if (System.currentTimeMillis() > deadline) {
+                        throw new AssertionError("The thread did not get the monitor of the connection");
+                    }
+                    Thread.sleep(10);
+                }
+                // Acquiring the monitor ensures that the thread is done with whatever it did while holding it.
+                synchronized (connection) {
+                    assertFalse(connection.isConnected());
+                }
+                assertEquals(1, connectionClosedCount.get());
+                assertFalse(connectionClosedOnError.isDone());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    static ModularXmppClientToServerConnection createConnectionWithAnonymousLogin(ServerSocket serverSocket)
+                    throws IOException {
+        ModularXmppClientToServerConnectionConfiguration configuration = ModularXmppClientToServerConnectionConfiguration.builder()
+                        .setXmppDomain("example.org")
+                        .performSaslAnonymousAuthentication()
+                        .setHostAddress(serverSocket.getInetAddress())
+                        .setPort(serverSocket.getLocalPort())
+                        .setSecurityMode(SecurityMode.disabled)
+                        .setSendPresence(false)
+                        .build();
+        return new ModularXmppClientToServerConnection(configuration);
+    }
+
+    /**
+     * Accept a connection, let the client authenticate with SASL ANONYMOUS and bind a resource. The server does not
+     * read from the socket afterwards.
+     *
+     * @param serverSocket the server socket.
+     * @return a future task returning the socket of the connection.
+     */
+    static FutureTask<Socket> acceptAndLogin(ServerSocket serverSocket) {
+        final String streamOpen = SERVER_STREAM_OPEN_AND_FEATURES.substring(0,
+                        SERVER_STREAM_OPEN_AND_FEATURES.indexOf("<stream:features>"));
+        FutureTask<Socket> server = new FutureTask<>(() -> {
+            Socket socket = serverSocket.accept();
+            socket.setSoTimeout(30_000);
+            InputStream inputStream = socket.getInputStream();
+            OutputStream outputStream = socket.getOutputStream();
+
+            readUntil(inputStream, ">");
+            outputStream.write((streamOpen + "<stream:features><mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'>"
+                            + "<mechanism>ANONYMOUS</mechanism></mechanisms></stream:features>")
+                            .getBytes(StandardCharsets.UTF_8));
+            outputStream.flush();
+
+            readUntil(inputStream, "<auth");
+            String auth = readUntil(inputStream, ">");
+            if (!auth.endsWith("/>")) {
+                readUntil(inputStream, "</auth>");
+            }
+            outputStream.write("<success xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>".getBytes(StandardCharsets.UTF_8));
+            outputStream.flush();
+
+            readUntil(inputStream, "<stream:stream");
+            readUntil(inputStream, ">");
+            outputStream.write((streamOpen + "<stream:features><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'/>"
+                            + "</stream:features>").getBytes(StandardCharsets.UTF_8));
+            outputStream.flush();
+
+            String bindRequest = readUntil(inputStream, "</iq>");
+            int idStart = bindRequest.indexOf(" id='") + " id='".length();
+            String id = bindRequest.substring(idStart, bindRequest.indexOf('\'', idStart));
+            outputStream.write(("<iq type='result' id='" + id + "'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'>"
+                            + "<jid>alice@example.org/test</jid></bind></iq>").getBytes(StandardCharsets.UTF_8));
+            outputStream.flush();
+
+            socket.setSoTimeout(0);
+            return socket;
+        });
+        Thread serverThread = new Thread(server, "XmppTcpTransportModuleTest Server");
+        serverThread.setDaemon(true);
+        serverThread.start();
+        return server;
+    }
+
+    /**
+     * Read from the given input stream until the given string was read. The test elements only consist of ASCII
+     * characters.
+     *
+     * @param inputStream the input stream.
+     * @param string the string to read until.
+     * @return what was read, including the given string.
+     * @throws IOException if an I/O error occurs, or if the input stream ends before the string was read.
+     */
+    private static String readUntil(InputStream inputStream, String string) throws IOException {
+        StringBuilder read = new StringBuilder();
+        while (read.length() < string.length() || read.lastIndexOf(string) != read.length() - string.length()) {
+            int b = inputStream.read();
+            if (b < 0) {
+                throw new IOException("Unexpected end of stream while waiting for '" + string + "', read: " + read);
+            }
+            read.append((char) b);
+        }
+        return read.toString();
+    }
+
+    /**
+     * Wait until a thread waits, whose stack contains methods with all the given names.
+     *
+     * @param methodNames the names of the methods.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private static void awaitThreadWaitingWithin(String... methodNames) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + 30_000;
+        while (true) {
+            for (Thread thread : Thread.getAllStackTraces().keySet()) {
+                if (thread.getState() != Thread.State.WAITING) {
+                    continue;
+                }
+                StackTraceElement[] stackTrace = thread.getStackTrace();
+                boolean allFound = true;
+                for (String methodName : methodNames) {
+                    boolean found = false;
+                    for (StackTraceElement stackTraceElement : stackTrace) {
+                        if (stackTraceElement.getMethodName().equals(methodName)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        allFound = false;
+                        break;
+                    }
+                }
+                if (allFound) {
+                    return;
+                }
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("No thread waits within " + Arrays.toString(methodNames));
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    /**
      * A failed attempt to connect must leave the connection disconnected, so that it is possible to connect again.
      *
      * @throws Exception if an exception occurs.

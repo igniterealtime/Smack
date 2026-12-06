@@ -856,7 +856,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             LOGGER.log(Level.FINE, "I/O exception after the server closed the XMPP stream of " + this
                             + ", closing the TCP connection", e);
             cancelAndClose(selectedSelectionKey, selectedSocketChannel);
-            connectionInternal.onConnectionLostAfterStreamClosed();
+            connectionInternal.onConnectionLostAfterStreamClosed(e);
             return;
         }
 

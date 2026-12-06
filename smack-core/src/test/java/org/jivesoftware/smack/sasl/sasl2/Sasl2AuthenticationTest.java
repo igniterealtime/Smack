@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -133,7 +134,7 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
         }
 
         @Override
-        public void onConnectionLostAfterStreamClosed() {
+        public void onConnectionLostAfterStreamClosed(IOException e) {
         }
 
         @Override
