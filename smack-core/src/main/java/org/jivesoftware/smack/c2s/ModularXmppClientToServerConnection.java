@@ -197,6 +197,14 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     private volatile AbstractStreamClose pendingClosingStreamElement;
 
     /**
+     * Set once the closing stream element was handed to the transport, until the connection got disconnected. Nothing
+     * must be sent after the closing stream element, hence no further elements, including the priority elements of
+     * the outgoing element hooks, are handed to the transport from then on. This field is only accessed while the
+     * outgoing elements handover lock is held.
+     */
+    private boolean closingStreamElementHandedOver;
+
+    /**
      * Whether a resource has been bound on the current stream. Note that we can not use {@link #getUser()} for this,
      * as the user is not reset when the connection gets disconnected.
      */
@@ -798,6 +806,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     private boolean hasPendingOutgoingElements() {
         try {
             synchronized (outgoingElementsHandoverLock) {
+                if (closingStreamElementHandedOver) {
+                    return false;
+                }
+
                 for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
                     if (outgoingElementHook.hasPriorityElement()) {
                         return true;
@@ -819,6 +831,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     private TopLevelStreamElement pollNextOutgoingElement() {
         try {
             synchronized (outgoingElementsHandoverLock) {
+                if (closingStreamElementHandedOver) {
+                    return null;
+                }
+
                 TopLevelStreamElement element = null;
                 for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
                     element = outgoingElementHook.pollPriorityElement();
@@ -832,6 +848,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                         // Everything was sent, so the stream can be closed, if this is requested.
                         element = pendingClosingStreamElement;
                         pendingClosingStreamElement = null;
+                        closingStreamElementHandedOver = element != null;
                     } else if (!isOutgoingQueueOnHold()) {
                         // Note that we only ask the hooks if the queue is on hold if there is actually an element
                         // which would be withheld.
@@ -968,6 +985,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
             outgoingQueueHoldIgnored = false;
             pendingClosingStreamElement = null;
+            closingStreamElementHandedOver = false;
 
             if (wasDisconnected) {
                 if (!instant) {

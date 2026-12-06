@@ -55,6 +55,11 @@ public interface OutgoingElementHook {
      * in the outgoing queue of the connection. They are the mean for a module to send an element without blocking,
      * especially from the thread which reads from the transport, which must not wait for free space in the outgoing
      * queue.
+     * <p>
+     * Once the closing stream element was handed to the transport, the connection does not ask the hooks for priority
+     * elements any more, until it got disconnected, as nothing must be sent after the closing stream element. A
+     * priority element which is still pending at this point is not sent.
+     * </p>
      *
      * @return the next priority element or <code>null</code>.
      */

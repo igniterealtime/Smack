@@ -290,6 +290,55 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
     }
 
     /**
+     * Nothing must be sent after the closing stream element. A priority element which an outgoing element hook
+     * provides after the closing stream element was handed to the transport is therefore not handed to the transport.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void noElementIsHandedToTransportAfterClosingStreamElement() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                ReceivedFromClient received = new ReceivedFromClient(socket);
+
+                // Close the stream as soon as the client closes its stream.
+                Thread streamCloser = new Thread(() -> {
+                    try {
+                        received.waitFor("</stream:stream>");
+                        write(socket, "</stream:stream>");
+                    } catch (IOException | InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                });
+                streamCloser.setDaemon(true);
+                streamCloser.start();
+
+                Message lateMessage = StanzaBuilder.buildMessage("late").build();
+                module.priorityElementAfterStreamClose = lateMessage;
+                connection.disconnect();
+                streamCloser.join(TIMEOUT_MILLIS);
+
+                // The hook provided the element after the closing stream element was handed to the transport, and it
+                // was not retrieved.
+                assertTrue(module.lateElementPendingAtDisconnect);
+                List<TopLevelStreamElement> handedToTransport = module.getHandedToTransport();
+                assertInstanceOf(AbstractStreamClose.class, handedToTransport.get(handedToTransport.size() - 1));
+                assertFalse(handedToTransport.contains(lateMessage));
+                assertFalse(received.contains("id='late'"));
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
      * The closing stream element must be sent even if the outgoing queue is full when the connection is disconnected,
      * and after the elements in the queue, which are sent even though the queue is on hold.
      *
@@ -983,6 +1032,15 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         private final List<String> incomingEvents = Collections.synchronizedList(new ArrayList<>());
 
         private final Queue<TopLevelStreamElement> priorityElements = new ConcurrentLinkedQueue<>();
+
+        /**
+         * If set, then this element becomes a priority element once the closing stream element was handed to the
+         * transport. Like a real module, the hook discards it once the connection got disconnected, and records in
+         * {@link #lateElementPendingAtDisconnect} whether it was still pending at this point.
+         */
+        private volatile TopLevelStreamElement priorityElementAfterStreamClose;
+        private volatile boolean lateElementPendingAtDisconnect;
+
         private final List<TopLevelStreamElement> handedToTransport = Collections.synchronizedList(new ArrayList<>());
         private volatile boolean holdOutgoingQueue;
 
@@ -1083,6 +1141,10 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                 public void onElementHandedToTransport(TopLevelStreamElement element) {
                     if (element instanceof AbstractStreamClose) {
                         beforeStreamCloseCountWhenStreamCloseWasHandedToTransport = beforeStreamCloseCount;
+                        final TopLevelStreamElement lateElement = priorityElementAfterStreamClose;
+                        if (lateElement != null) {
+                            priorityElements.add(lateElement);
+                        }
                     }
                     handedToTransport.add(element);
 
@@ -1139,6 +1201,10 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                 @Override
                 public void afterDisconnect(boolean instant, Exception cause,
                                 List<TopLevelStreamElement> unsentElements) {
+                    final TopLevelStreamElement lateElement = priorityElementAfterStreamClose;
+                    if (lateElement != null) {
+                        lateElementPendingAtDisconnect = priorityElements.remove(lateElement);
+                    }
                     afterDisconnects.add(new AfterDisconnect(instant, cause, unsentElements));
                 }
 
