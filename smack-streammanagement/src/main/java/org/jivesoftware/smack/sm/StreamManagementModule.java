@@ -1852,8 +1852,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     exception = e;
                     if (e instanceof StreamManagementException) {
                         // The stream management state is no longer in sync with the one of the server. Note that we
-                        // must not report this as connection error, as this would shut down the connection, which is
-                        // not possible here, while the state graph is walked.
+                        // must not report this as connection error, as this would shut down the connection while the
+                        // state graph is walked. Instead the connection is shut down once the walk was unwound, see
+                        // below.
                         dropSmState();
                     }
                     // Otherwise the server sent an invalid 'enabled' element. In both cases, the stanzas which were
@@ -1875,6 +1876,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 // The stanzas which were acknowledged before the error are no longer recorded, so this is the only
                 // chance to report them. The element which caused the error did not acknowledge any.
                 invokeStanzaAcknowledgedListeners(ackedStanzas);
+                // The server accepted the authentication, hence the stream can not be used for another attempt to log
+                // in.
+                walkStateGraphContext.requestInstantShutdownIfWalkFails();
                 throw exception;
             }
 

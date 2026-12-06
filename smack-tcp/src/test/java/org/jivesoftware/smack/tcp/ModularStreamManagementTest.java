@@ -25,6 +25,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -33,6 +34,7 @@ import java.util.regex.Pattern;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.ConnectionListener;
+import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
@@ -66,6 +68,23 @@ public class ModularStreamManagementTest extends SmackTestSuite {
     private static final String ENABLE = "<enable xmlns='" + SM_NAMESPACE + "' resume='true'/>";
 
     private static final String ACK_REQUEST = "<r xmlns='" + SM_NAMESPACE + "'/>";
+
+    /**
+     * The SASL2 feature of a server which allows to resume the stream inline, and to enable stream management inline
+     * with the resource binding of Bind 2.
+     */
+    private static final String SASL2_FEATURE_WITH_INLINE_SM = "<authentication xmlns='urn:xmpp:sasl:2'>"
+                    + "<mechanism>ANONYMOUS</mechanism>"
+                    + "<inline>"
+                    + SM_FEATURE
+                    + "<bind xmlns='urn:xmpp:bind:0'><inline><feature var='" + SM_NAMESPACE + "'/></inline></bind>"
+                    + "</inline>"
+                    + "</authentication>";
+
+    private static final String SASL2_AUTHENTICATE_REGEX = "<authenticate xmlns='urn:xmpp:sasl:2' mechanism='ANONYMOUS'>.*?</authenticate>";
+
+    private static final String SASL2_SUCCESS_START = "<success xmlns='urn:xmpp:sasl:2'>"
+                    + "<authorization-identifier>" + JID + "</authorization-identifier>";
 
     @Test
     public void stanzasAreAcknowledged() throws Exception {
@@ -460,17 +479,10 @@ public class ModularStreamManagementTest extends SmackTestSuite {
      */
     @Test
     public void streamManagementIsEnabledAndStreamIsResumedInline() throws Exception {
-        final String sasl2Feature = "<authentication xmlns='urn:xmpp:sasl:2'>"
-                        + "<mechanism>ANONYMOUS</mechanism>"
-                        + "<inline>"
-                        + SM_FEATURE
-                        + "<bind xmlns='urn:xmpp:bind:0'><inline><feature var='" + SM_NAMESPACE + "'/></inline></bind>"
-                        + "</inline>"
-                        + "</authentication>";
-        final String authenticateRegex = "<authenticate xmlns='urn:xmpp:sasl:2' mechanism='ANONYMOUS'>.*?</authenticate>";
+        final String sasl2Feature = SASL2_FEATURE_WITH_INLINE_SM;
+        final String authenticateRegex = SASL2_AUTHENTICATE_REGEX;
         final String inlineEnableRegex = "<bind xmlns='urn:xmpp:bind:0'>.*<enable xmlns='" + SM_NAMESPACE + "' resume='true'/></bind>";
-        final String successStart = "<success xmlns='urn:xmpp:sasl:2'>"
-                        + "<authorization-identifier>" + JID + "</authorization-identifier>";
+        final String successStart = SASL2_SUCCESS_START;
 
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
@@ -537,6 +549,89 @@ public class ModularStreamManagementTest extends SmackTestSuite {
                 assertTrue(smModule.streamWasResumed());
                 assertEquals(true, resumedListener.resumed);
                 assertEquals(JID, connection.getUser().toString());
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * If the server accepted the authentication, but the results of the inline stream management requests can not be
+     * applied, then login() fails. The server considers the stream as authenticated, hence it can not be used for
+     * another attempt to log in, and the connection is shut down. The stanzas of the earlier session are kept.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectionIsShutDownIfResultOfInlineRequestCanNotBeApplied() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+            try {
+                FutureTask<Void> login = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    server.openStream(SASL2_FEATURE_WITH_INLINE_SM);
+                    server.expect(SASL2_AUTHENTICATE_REGEX);
+                    server.send(SASL2_SUCCESS_START
+                                    + "<bound xmlns='urn:xmpp:bind:0'>"
+                                    + "<enabled xmlns='" + SM_NAMESPACE + "' id='sm-id-1' resume='true'/>"
+                                    + "</bound>"
+                                    + "</success>"
+                                    + "<stream:features>" + SM_FEATURE + "</stream:features>");
+                    login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                    // A stanza which the server does not acknowledge.
+                    connection.sendStanza(message("first"));
+                    server.expect("<message [^>]*id='first'.*?</message>");
+                }
+
+                waitFor(() -> smModule.isDisconnectedButSmResumptionPossible(), "the connection loss to be noticed");
+
+                FutureTask<Void> failingLogin = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    server.openStream(SASL2_FEATURE_WITH_INLINE_SM);
+                    String authenticate = server.expect(SASL2_AUTHENTICATE_REGEX).group();
+                    assertTrue(authenticate.contains("<resume"), authenticate);
+
+                    // The server can not resume the stream, and its 'enabled' element for the new stream is invalid:
+                    // it claims that the stream is resumable, but lacks the ID of the stream management session.
+                    server.send(SASL2_SUCCESS_START
+                                    + "<failed xmlns='" + SM_NAMESPACE + "'>"
+                                    + "<item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>"
+                                    + "</failed>"
+                                    + "<bound xmlns='urn:xmpp:bind:0'>"
+                                    + "<enabled xmlns='" + SM_NAMESPACE + "' resume='true'/>"
+                                    + "</bound>"
+                                    + "</success>"
+                                    + "<stream:features>" + SM_FEATURE + "</stream:features>");
+
+                    ExecutionException exception = assertThrows(ExecutionException.class,
+                                    () -> failingLogin.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+                    assertTrue(exception.getCause() instanceof SmackException.SmackMessageException,
+                                    "Unexpected cause: " + exception.getCause());
+                    // The connection was shut down, so that it can be connected again.
+                    assertFalse(connection.isConnected());
+                }
+
+                login = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    server.openStream(SASL2_FEATURE_WITH_INLINE_SM);
+                    String authenticate = server.expect(SASL2_AUTHENTICATE_REGEX).group();
+                    // The session of the first stream was not resumed, hence it is not resumed any more.
+                    assertFalse(authenticate.contains("<resume"), authenticate);
+                    server.send(SASL2_SUCCESS_START
+                                    + "<bound xmlns='urn:xmpp:bind:0'>"
+                                    + "<enabled xmlns='" + SM_NAMESPACE + "' id='sm-id-2' resume='true'/>"
+                                    + "</bound>"
+                                    + "</success>"
+                                    + "<stream:features>" + SM_FEATURE + "</stream:features>");
+
+                    // The stanza of the first session is sent again via the new stream.
+                    server.expect("<message [^>]*id='first'.*?</message>");
+                    login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                    assertTrue(connection.isAuthenticated());
+                    assertTrue(smModule.isSmEnabled());
+                }
             } finally {
                 connection.instantShutdown();
             }

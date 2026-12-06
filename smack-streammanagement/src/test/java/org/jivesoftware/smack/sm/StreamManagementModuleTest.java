@@ -1502,7 +1502,8 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         handOver(notHandled);
         connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
 
-        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        WalkStateGraphContext walkStateGraphContext = newWalkStateGraphContext();
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(walkStateGraphContext);
         List<XmlElement> extensions = newAuthenticateExtensions();
         hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
         connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
@@ -1516,6 +1517,9 @@ public class StreamManagementModuleTest extends SmackTestSuite {
 
         assertFalse(module.isSmEnabled());
         assertFalse(module.isSmResumptionPossible());
+        // The server considers the stream as authenticated, hence the connection is shut down instantly once the walk
+        // was unwound.
+        assertTrue(walkStateGraphContext.isInstantShutdownIfWalkFailsRequested());
 
         // The stanza was not dropped, it is sent again by the state which takes care of new streams.
         module.prepareNewStream(false);
@@ -1537,7 +1541,8 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         handOver(notHandled);
         connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
 
-        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        WalkStateGraphContext walkStateGraphContext = newWalkStateGraphContext();
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(walkStateGraphContext);
         List<XmlElement> extensions = newAuthenticateExtensions();
         hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
         connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
@@ -1549,7 +1554,7 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         // The server could not resume the stream, but it enabled stream management for the new stream.
         Bind2Elements.Bound bound = new Bind2Elements.Bound(null,
                         Collections.singletonList(new Enabled("another-sm-id", true)));
-        assertThrows(StreamManagementCounterError.class,
+        StreamManagementCounterError counterError = assertThrows(StreamManagementCounterError.class,
                         () -> hook.onSasl2Success(sasl2Result(JID, new Failed(), bound), extensions));
         // The error is thrown, it is not reported as connection error.
         assertNull(connectionInternal.connectionError);
@@ -1557,9 +1562,10 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertFalse(module.isSmResumptionPossible());
         assertFalse(connectionInternal.hasPriorityElement());
 
-        // The failed login leaves the connection connected. The user disconnects it before connecting it again.
-        connectionInternal.connectionShutdownHook.beforeStreamClose();
-        connectionInternal.connectionShutdownHook.afterDisconnect(false, null, Collections.emptyList());
+        // The server considers the stream as authenticated, hence the connection is shut down instantly once the walk
+        // was unwound.
+        assertTrue(walkStateGraphContext.isInstantShutdownIfWalkFailsRequested());
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, counterError, Collections.emptyList());
 
         // The stanza of the first session is sent again once a new stream was established.
         module.prepareNewStream(false);

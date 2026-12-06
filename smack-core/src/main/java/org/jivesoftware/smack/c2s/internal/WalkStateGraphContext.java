@@ -86,6 +86,29 @@ public final class WalkStateGraphContext {
         return streamResumed;
     }
 
+    private boolean instantShutdownIfWalkFailsRequested;
+
+    /**
+     * Request that the connection is shut down instantly if this walk fails, that is, without closing the stream, see
+     * {@link ConnectionShutdownHook#afterDisconnect(boolean, Exception, List)}. This is required if the
+     * server already considers the stream as authenticated, but the walk can not be completed: such a stream can not
+     * be used for another attempt to log in. The connection is shut down once the walk was unwound, as the shutdown
+     * requires a walk of its own. The exception which made the walk fail is the cause of the shutdown.
+     */
+    public void requestInstantShutdownIfWalkFails() {
+        instantShutdownIfWalkFailsRequested = true;
+    }
+
+    /**
+     * Check if the connection is to be shut down instantly if this walk fails, see
+     * {@link #requestInstantShutdownIfWalkFails()}.
+     *
+     * @return <code>true</code> if the connection is to be shut down instantly if this walk fails.
+     */
+    public boolean isInstantShutdownIfWalkFailsRequested() {
+        return instantShutdownIfWalkFailsRequested;
+    }
+
     WalkStateGraphContext(Builder builder) {
         initialStateClass = builder.initialStateClass;
         finalStateClass = builder.finalStateClass;

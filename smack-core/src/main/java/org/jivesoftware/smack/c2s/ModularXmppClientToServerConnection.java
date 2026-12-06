@@ -476,6 +476,14 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         streamEstablishingThread = Thread.currentThread();
         try {
             walkStateGraph(walkStateGraphContext);
+        } catch (IOException | SmackException | InterruptedException | XMPPException e) {
+            if (walkStateGraphContext.isInstantShutdownIfWalkFailsRequested()) {
+                // The walk went back to the state in which the connection is connected but not authenticated, while
+                // the server considers the stream as authenticated. Such a stream can not be used for another attempt
+                // to log in.
+                instantShutdown(e);
+            }
+            throw e;
         } finally {
             streamEstablishingThread = null;
         }
