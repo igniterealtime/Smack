@@ -25,6 +25,7 @@ import static org.mockito.Mockito.verify;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.URI;
 
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.websocket.impl.WebSocketConnectionHandle;
@@ -50,9 +51,10 @@ public class OkHttpWebSocketTest {
         // A server which never answers the opening handshake of the WebSocket, so that the connection attempt which
         // OkHttp starts does not interfere with this test.
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            WebSocketRemoteConnectionEndpoint endpoint = WebSocketRemoteConnectionEndpoint.from(
-                            "ws://" + serverSocket.getInetAddress().getHostAddress() + ':' + serverSocket.getLocalPort()
-                            + "/ws");
+            // The constructor encloses an IPv6 address in brackets, which the loopback address may be.
+            URI uri = new URI("ws", null, serverSocket.getInetAddress().getHostAddress(), serverSocket.getLocalPort(),
+                            "/ws", null, null);
+            WebSocketRemoteConnectionEndpoint endpoint = WebSocketRemoteConnectionEndpoint.from(uri);
             ModularXmppClientToServerConnectionInternal connectionInternal = mock(
                             ModularXmppClientToServerConnectionInternal.class);
             OkHttpWebSocket webSocket = new OkHttpWebSocket(endpoint, new WebSocketConnectionHandle(connectionInternal));
