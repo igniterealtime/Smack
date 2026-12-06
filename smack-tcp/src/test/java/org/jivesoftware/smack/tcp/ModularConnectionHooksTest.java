@@ -255,6 +255,57 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         }
     }
 
+    /**
+     * A thread which performs the channel selected callback via callChannelSelectedCallback(), like the thread of a
+     * delegated task of the TLS engine does, holds the lock of the callback while it performs the callback. A reactor
+     * thread which selects the channel in the meantime finds the lock held and returns, after the reactor cleared the
+     * interest ops of the channel. The thread which holds the lock has to set them again once it released the lock.
+     * Otherwise nothing is read from the channel any more.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void channelIsReadAfterCallbackWasRejectedWhileCallbackWasCalled() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+            XmppTcpTransportModule tcpTransportModule = connection.getConnectionModuleFor(
+                            XmppTcpTransportModuleDescriptor.class);
+            CompletableFuture<Stanza> received = new CompletableFuture<>();
+            connection.addSyncStanzaListener(received::complete, StanzaTypeFilter.MESSAGE);
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            Thread callingThread = new Thread(() -> tcpTransportModule.callChannelSelectedCallback(false, false),
+                            "ModularConnectionHooksTest Calling Thread");
+            callingThread.setDaemon(true);
+            try {
+                // The thread performs the callback, and blocks at its very end, while it still holds the lock.
+                module.threadWhichBlocksInFinalWriteInterestCheck = callingThread;
+                callingThread.start();
+                assertTrue(module.blockedInFinalWriteInterestCheck.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+
+                // Let a reactor thread select the channel, which finds the lock held.
+                final long rejectedCallbacks = tcpTransportModule.getStats().rejectedChannelSelectedCallbacks;
+                write(socket, "<message from='example.org' id='incoming'><body>Hi</body></message>");
+                waitFor(() -> tcpTransportModule.getStats().rejectedChannelSelectedCallbacks > rejectedCallbacks,
+                                "the reactor thread to find the lock of the callback held");
+
+                module.continueAfterFinalWriteInterestCheck.countDown();
+                callingThread.join(TIMEOUT_MILLIS);
+                assertFalse(callingThread.isAlive());
+
+                Stanza stanza = received.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                assertEquals("incoming", stanza.getStanzaId());
+            } finally {
+                module.continueAfterFinalWriteInterestCheck.countDown();
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
     @Test
     public void shutdownHookIsInvokedOnDisconnect() throws Exception {
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
@@ -1089,6 +1140,18 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         private volatile boolean ranAfterCallback;
         private final CountDownLatch interestOpsRequestedAfterRun = new CountDownLatch(1);
 
+        /**
+         * If set, then this thread is blocked when it checks whether the write interest is required for the second
+         * time, until {@link #continueAfterFinalWriteInterestCheck} is released. A channel selected callback which does
+         * not request the write interest performs this check once before and once after it requested its interest
+         * ops, and the second check is the last thing the callback does. A callback which requests the write interest
+         * performs the check only once.
+         */
+        private volatile Thread threadWhichBlocksInFinalWriteInterestCheck;
+        private int writeInterestChecks;
+        private final CountDownLatch blockedInFinalWriteInterestCheck = new CountDownLatch(1);
+        private final CountDownLatch continueAfterFinalWriteInterestCheck = new CountDownLatch(1);
+
         private volatile boolean acceptElementsWhileDisconnected;
         private final List<TopLevelStreamElement> offeredWhileDisconnected = Collections.synchronizedList(
                         new ArrayList<>());
@@ -1131,6 +1194,16 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
             connectionInternal.addOutgoingElementHook(new OutgoingElementHook() {
                 @Override
                 public boolean hasPriorityElement() {
+                    if (Thread.currentThread().equals(threadWhichBlocksInFinalWriteInterestCheck)
+                                    && isInvokedByWriteInterestCheck() && ++writeInterestChecks == 2) {
+                        threadWhichBlocksInFinalWriteInterestCheck = null;
+                        blockedInFinalWriteInterestCheck.countDown();
+                        try {
+                            continueAfterFinalWriteInterestCheck.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
                     if (Thread.currentThread().equals(threadWhichRunsAfterCallback)) {
                         final Runnable runnable = runAfterCallbackOfNextIncomingStanza;
                         if (runnable != null) {
@@ -1274,6 +1347,16 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                 pipe.source().close();
                 pipe.sink().close();
             }
+        }
+
+        private static boolean isInvokedByWriteInterestCheck() {
+            for (StackTraceElement stackTraceElement : new Throwable().getStackTrace()) {
+                if (stackTraceElement.getClassName().equals(XmppTcpTransportModule.class.getName())
+                                && stackTraceElement.getMethodName().equals("isWriteInterestRequired")) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }
