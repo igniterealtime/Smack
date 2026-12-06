@@ -385,10 +385,14 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
             boolean destinationAddressChanged = false;
             boolean isLastPartOfElement = false;
+            // Set if there was no further outgoing element, even though we assumed that there is one.
+            boolean noFurtherOutgoingElement = false;
+            // Whether we announced to the filters that more data is available, when we handed them data the last time.
+            boolean moreDataAnnouncedToFilters = false;
 
             writeLoop: while (true) {
                 final boolean moreDataAvailable = outgoingCharSequenceIterator != null
-                                || !connectionInternal.outgoingElementsQueue.isEmpty();
+                                || (!noFurtherOutgoingElement && !connectionInternal.outgoingElementsQueue.isEmpty());
 
                 if (filteredOutgoingBuffer != null) {
                     networkOutgoingBuffers.add(filteredOutgoingBuffer);
@@ -468,6 +472,8 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     // We can now null the outgoingBuffer since the filter step will take care of it from now on.
                     outgoingBuffer = null;
 
+                    moreDataAnnouncedToFilters = moreDataAvailable;
+
                     for (ListIterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator(); it.hasNext();) {
                         XmppInputOutputFilter inputOutputFilter = it.next();
                         XmppInputOutputFilter.OutputResult outputResult;
@@ -534,8 +540,27 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                             outgoingStreamForDebugger = null;
                         }
                     }
-                } else if (!connectionInternal.outgoingElementsQueue.isEmpty()) {
+                } else {
                     currentlyOutgoingTopLevelStreamElement = connectionInternal.outgoingElementsQueue.poll();
+                    if (currentlyOutgoingTopLevelStreamElement == null) {
+                        // There are no further outgoing elements. Usually this means that everything was written. But
+                        // it is possible that we assumed that more data is available, when there was none. This is
+                        // the case if the outgoing queue was drained concurrently, because the connection is shut
+                        // down. In this case, the gathered outgoing data may not have been written, and the filters
+                        // may hold back data, as we announced that more data is available. Hence perform another
+                        // round, in which no more data is announced.
+                        boolean outgoingDataPending = !networkOutgoingBuffers.isEmpty() || moreDataAnnouncedToFilters;
+                        if (outgoingDataPending && !noFurtherOutgoingElement) {
+                            noFurtherOutgoingElement = true;
+                            pendingOutputFilterData |= moreDataAnnouncedToFilters;
+                            continue;
+                        }
+
+                        // There is nothing more to write.
+                        break;
+                    }
+                    noFurtherOutgoingElement = false;
+
                     if (currentlyOutgoingTopLevelStreamElement instanceof Stanza) {
                         Stanza currentlyOutgoingStanza = (Stanza) currentlyOutgoingTopLevelStreamElement;
                         Jid currentDestinationAddress = currentlyOutgoingStanza.getTo();
@@ -551,10 +576,6 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                         outgoingCharSequenceIterator = Collections.singletonList(nextCharSequence).iterator();
                     }
                     assert outgoingCharSequenceIterator != null;
-                } else {
-                    // There is nothing more to write.
-                    assert networkOutgoingBuffers.isEmpty();
-                    break;
                 }
             }
 

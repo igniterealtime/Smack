@@ -41,6 +41,7 @@ import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -59,6 +60,7 @@ import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfigurati
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Nonza;
+import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
@@ -1154,6 +1156,146 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 if (secondSocket != null) {
                     secondSocket.close();
                 }
+            }
+        }
+    }
+
+    /**
+     * Elements which are still in the outgoing queue when the connection is shut down instantly must not be sent
+     * ahead of the stream open of the next connection.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void queuedElementsAreNotSentOnReconnect() throws Exception {
+        // A message which is too large to be written at once, since the server does not read from the socket. The
+        // message which is sent after it stays in the outgoing queue.
+        char[] body = new char[XmppTcpTransportModule.CALLBACK_MAX_BYTES_WRITEN + 1024 * 1024];
+        Arrays.fill(body, 'a');
+        Message largeMessage = StanzaBuilder.buildMessage("large-message")
+                        .setBody(new String(body))
+                        .build();
+        Message queuedMessage = StanzaBuilder.buildMessage("queued-message").build();
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            // Use a small receive buffer, which is inherited by the accepted sockets, so that the client's write
+            // stalls reliably.
+            serverSocket.setReceiveBufferSize(8 * 1024);
+
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            XmppTcpTransportModule tcpTransportModule = connection.getConnectionModuleFor(
+                            XmppTcpTransportModuleDescriptor.class);
+
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket firstSocket = server.get();
+            try {
+                long bytesWrittenBeforeMessage = tcpTransportModule.getStats().totalBytesWritten;
+                connection.sendStanza(largeMessage);
+                connection.sendStanza(queuedMessage);
+                long bytesWritten = waitUntilWriteStalled(tcpTransportModule, bytesWrittenBeforeMessage);
+                assertTrue(bytesWritten - bytesWrittenBeforeMessage < body.length,
+                                "The message was written completely, hence this test can not test what it should");
+            } finally {
+                connection.instantShutdown();
+                firstSocket.close();
+            }
+
+            FutureTask<String> secondServer = acceptAndReturnStartOfStream(serverSocket);
+            try {
+                connection.connect();
+                assertEquals("<stream", secondServer.get(30, TimeUnit.SECONDS));
+                assertTrue(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * A thread which waits for free space in the full outgoing queue, while it holds the monitor of the connection,
+     * must not keep an instant shutdown from shutting the connection down. An example is disconnect(), which sends the
+     * unavailable presence while it holds the monitor.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void instantShutdownReleasesThreadWaitingForSpaceInOutgoingQueue() throws Exception {
+        // A message which is too large to be written at once, since the server does not read from the socket.
+        char[] body = new char[XmppTcpTransportModule.CALLBACK_MAX_BYTES_WRITEN + 1024 * 1024];
+        Arrays.fill(body, 'a');
+        Message largeMessage = StanzaBuilder.buildMessage("large-message")
+                        .setBody(new String(body))
+                        .build();
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            serverSocket.setReceiveBufferSize(8 * 1024);
+
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            XmppTcpTransportModule tcpTransportModule = connection.getConnectionModuleFor(
+                            XmppTcpTransportModuleDescriptor.class);
+
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            FutureTask<Void> disconnect = null;
+            try {
+                long bytesWrittenBeforeMessage = tcpTransportModule.getStats().totalBytesWritten;
+                connection.sendStanza(largeMessage);
+                waitUntilWriteStalled(tcpTransportModule, bytesWrittenBeforeMessage);
+
+                // Fill the outgoing queue.
+                for (int i = 0;; i++) {
+                    try {
+                        connection.sendStanzaNonBlocking(StanzaBuilder.buildMessage("queued-" + i).build());
+                    } catch (SmackException.OutgoingQueueFullException e) {
+                        break;
+                    }
+                }
+
+                // This thread holds the monitor of the connection while it waits for space in the outgoing queue.
+                Presence unavailablePresence = StanzaBuilder.buildPresence()
+                                .ofType(Presence.Type.unavailable)
+                                .build();
+                disconnect = new FutureTask<>(() -> {
+                    connection.disconnect(unavailablePresence);
+                    return null;
+                });
+                Thread disconnectThread = new Thread(disconnect, "XmppTcpTransportModuleTest Disconnect");
+                // This is a daemon thread, as it would never terminate if the test fails.
+                disconnectThread.setDaemon(true);
+                disconnectThread.start();
+                final long deadline = System.currentTimeMillis() + 30_000;
+                while (disconnectThread.getState() != Thread.State.WAITING) {
+                    if (System.currentTimeMillis() > deadline) {
+                        throw new AssertionError("The disconnecting thread does not wait for space in the queue");
+                    }
+                    Thread.sleep(10);
+                }
+
+                FutureTask<Void> instantShutdown = new FutureTask<>(() -> {
+                    connection.instantShutdown();
+                    return null;
+                });
+                Thread instantShutdownThread = new Thread(instantShutdown,
+                                "XmppTcpTransportModuleTest Instant Shutdown");
+                instantShutdownThread.setDaemon(true);
+                instantShutdownThread.start();
+
+                instantShutdown.get(30, TimeUnit.SECONDS);
+                assertFalse(connection.isConnected());
+                // The unavailable presence could not be sent.
+                final FutureTask<Void> finalDisconnect = disconnect;
+                ExecutionException exception = assertThrows(ExecutionException.class,
+                                () -> finalDisconnect.get(30, TimeUnit.SECONDS));
+                assertInstanceOf(SmackException.NotConnectedException.class, exception.getCause());
+            } finally {
+                // Shutting the connection down requires its monitor, which is held by the disconnecting thread if
+                // this test failed.
+                if (disconnect == null || disconnect.isDone()) {
+                    connection.instantShutdown();
+                }
+                socket.close();
             }
         }
     }

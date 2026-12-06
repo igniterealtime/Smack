@@ -514,7 +514,14 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             throw new NotConnectedException();
         }
 
-        outgoingElementsQueue.put(element);
+        // Note that this returns false, and does not throw, if the queue is shut down while we are waiting for free
+        // space in it. Hence an InterruptedException always means that this thread was interrupted.
+        boolean enqueued = outgoingElementsQueue.putIfNotShutdown(element);
+        if (!enqueued) {
+            // The connection is about to be disconnected.
+            throw new NotConnectedException();
+        }
+
         transport.notifyAboutNewOutgoingElements();
     }
 
@@ -527,6 +534,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
         boolean enqueued = outgoingElementsQueue.offer(element);
         if (!enqueued) {
+            if (outgoingElementsQueue.isShutdown()) {
+                // The connection is about to be disconnected.
+                throw new NotConnectedException();
+            }
             throw new OutgoingQueueFullException();
         }
 
@@ -539,8 +550,14 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     }
 
     @Override
-    public synchronized void instantShutdown() {
-        shutdown(true);
+    public void instantShutdown() {
+        // Shut down the outgoing elements queue before the connection is locked. This wakes up the threads which
+        // wait for free space in the queue, one of which may hold the lock of the connection.
+        outgoingElementsQueue.shutdown();
+
+        synchronized (this) {
+            shutdown(true);
+        }
     }
 
     @Override
@@ -564,6 +581,13 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             walkStateGraph(context);
         } catch (IOException | SmackException | InterruptedException | XMPPException e) {
             throw new IllegalStateException("A walk to disconnected state should never throw", e);
+        } finally {
+            // The queue must be empty when the connection is disconnected, as otherwise the elements left in it would
+            // be sent, ahead of the stream open, once the connection is connected again. Note that the queue is
+            // usually already shut down at this point, as an orderly shutdown shuts it down when it enqueues the
+            // closing stream element, and an instant shutdown does it right at its beginning.
+            outgoingElementsQueue.shutdown();
+            outgoingElementsQueue.clear();
         }
     }
 
@@ -728,8 +752,6 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     }
 
     private final class LookupRemoteConnectionEndpointsState extends State {
-        boolean outgoingElementsQueueWasShutdown;
-
         // Invoked via reflection.
         @SuppressWarnings("UnusedMethod")
         private LookupRemoteConnectionEndpointsState(StateDescriptor stateDescriptor,
@@ -812,9 +834,9 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             }
 
             // Even though the outgoing elements queue is unrelated to the lookup remote connection endpoints state, we
-            // do start the queue at this point. The transports will need it available, and we use the state's reset()
-            // function to close the queue again on failure.
-            outgoingElementsQueueWasShutdown = outgoingElementsQueue.start();
+            // do start the queue at this point. The transports will need it available. The queue is shut down, and
+            // drained, when the connection is shut down or if the attempt to connect fails.
+            outgoingElementsQueue.start();
 
             return StateTransitionResult.Success.EMPTY_INSTANCE;
         }
@@ -823,11 +845,6 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         public void resetState() {
             for (XmppClientToServerTransport transport : transports.values()) {
                 transport.resetDiscoveredConnectionEndpoints();
-            }
-
-            if (outgoingElementsQueueWasShutdown) {
-                // Reset the outgoing elements queue in this state, since we also start it in this state.
-                outgoingElementsQueue.shutdown();
             }
         }
     }
@@ -1204,6 +1221,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         authenticated = connected = false;
 
         clearInputOutputFilters();
+
+        // Discard the elements which were put into the queue but have not been sent, for example the stream open.
+        outgoingElementsQueue.shutdown();
+        outgoingElementsQueue.clear();
     }
 
     @Override
