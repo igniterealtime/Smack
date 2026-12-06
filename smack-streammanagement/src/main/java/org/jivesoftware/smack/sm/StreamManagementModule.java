@@ -107,6 +107,14 @@ import org.jxmpp.jid.EntityFullJid;
  * {@link #addStanzaDroppedListener(StanzaListener)}.
  * </p>
  * <p>
+ * If a stream on which stream management is enabled is closed orderly, no matter if by
+ * {@link org.jivesoftware.smack.AbstractXMPPConnection#disconnect() disconnect()} or by the server, then the stream
+ * management session ends. The stanzas which have not been acknowledged by the server are discarded, without informing
+ * the stanza dropped listeners, as the server possibly handled them. But if the close of the stream did not complete,
+ * for example because the connection was lost, then the stanzas which were not sent at all are taken care of like the
+ * unacknowledged stanzas of a stream which can not be resumed.
+ * </p>
+ * <p>
  * Note that the stanzas which are sent while the stream is resumable are also kept back after the connection got
  * connected again, as long as it did not log in: until the stream got resumed, or until a new stream got
  * established, only the stanzas which <code>connect()</code> and <code>login()</code> send themselves, like the
@@ -1075,7 +1083,10 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                     if (smWasEnabledOnStream) {
                         // The stream was closed orderly, this ends the stream management session. Note that we drop
                         // the unacknowledged stanzas. Otherwise, for example, the unavailable presence, which is
-                        // typically sent prior closing the stream, would be sent again.
+                        // typically sent prior closing the stream, would be sent again. But the stanzas which were not
+                        // sent at all, because the close did not complete, are kept. This has to happen before the
+                        // state, which records who sent them, is dropped.
+                        setAsideUnsentStanzas(unsentElements);
                         dropSmState();
                     } else {
                         // Usually everything was sent prior the stream was closed. But if not, then the stanzas we
@@ -1357,8 +1368,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     }
 
     /**
-     * Add the given stanzas, which are either unacknowledged stanzas or stanzas we wanted to send again, to the
-     * stanzas of the previous session. This records the user who sent them.
+     * Add the given stanzas, which are unacknowledged stanzas, stanzas we wanted to send again, or stanzas which were
+     * left in the outgoing queue of the connection, to the stanzas of the previous session. This records the user who
+     * sent them.
      *
      * @param stanzas the stanzas to add.
      */
@@ -1368,6 +1380,41 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         for (Stanza stanza : stanzas) {
             previouslyUnacknowledgedStanzas.add(new StanzaOfPreviousSession(stanza, stanzasOwner));
         }
+    }
+
+    /**
+     * Set the stanzas which were not handed to the transport of the stream aside as stanzas of the previous session,
+     * because the stream management session ends. These are the stanzas which were still to be sent again, and the
+     * stanzas which were left in the outgoing queue of the connection. They were not sent via this stream, hence they
+     * are sent again, or handed to the stanza dropped listeners, once the same user established a new stream.
+     * <p>
+     * All of them are set aside, in the order in which they would have been sent, presences included. This also
+     * applies to unavailable presences, like the one of {@code disconnect()}: as the stanzas are sent again during the
+     * login, before the initial presence of the new session, the presence which was sent last determines the presence
+     * of the user until then, also towards the entities which received directed presence.
+     * </p>
+     * <p>
+     * This has to be invoked before {@link #dropSmState()}, which discards the stanzas which were still to be sent
+     * again, and the user who sent the stanzas.
+     * </p>
+     *
+     * @param unsentElements the elements which were left in the outgoing queue of the connection.
+     */
+    private void setAsideUnsentStanzas(List<TopLevelStreamElement> unsentElements) {
+        assert Thread.holdsLock(smLock);
+
+        // The stanzas which were still to be sent again would have been sent ahead of the elements in the queue.
+        List<TopLevelStreamElement> elements = new ArrayList<>(stanzasToResend);
+        elements.addAll(unsentElements);
+        stanzasToResend.clear();
+
+        List<Stanza> stanzas = new ArrayList<>(elements.size());
+        for (TopLevelStreamElement element : elements) {
+            if (element instanceof Stanza) {
+                stanzas.add((Stanza) element);
+            }
+        }
+        addToStanzasOfPreviousSession(stanzas);
     }
 
     /**

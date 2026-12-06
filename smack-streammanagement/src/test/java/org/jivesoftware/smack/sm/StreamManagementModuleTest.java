@@ -62,6 +62,7 @@ import org.jivesoftware.smack.fsm.ConnectionStateEvent;
 import org.jivesoftware.smack.internal.SmackTlsContext;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Nonza;
+import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.StreamClose;
@@ -688,6 +689,119 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         module.prepareNewStream(false);
         module.handleStanzasOfPreviousSession();
         assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+    }
+
+    /**
+     * If the orderly close of a stream with stream management does not complete, for example because the connection
+     * is lost after the server closed its stream, then the stanzas which were left in the outgoing queue of the
+     * connection never reached the server. They are sent again once the next stream was established, in the order in
+     * which they would have been sent, unlike the unacknowledged stanzas, which are dropped as the session ended.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void unsentStanzasAreKeptIfOrderlyShutdownDoesNotComplete() throws Exception {
+        enableStreamManagement(true);
+        handOver(message("unacknowledged"));
+
+        Presence leaveRoom = StanzaBuilder.buildPresence()
+                        .ofType(Presence.Type.unavailable)
+                        .to("room@muc.example.org/nick")
+                        .build();
+        Message unsent = message("unsent");
+        Presence unavailable = StanzaBuilder.buildPresence().ofType(Presence.Type.unavailable).build();
+
+        // The connection is lost before the elements in the outgoing queue, and hence the closing stream element,
+        // were handed to the transport.
+        connectionInternal.connectionShutdownHook.beforeStreamClose();
+        connectionInternal.connectionShutdownHook.afterDisconnect(false, null,
+                        Arrays.asList(leaveRoom, unsent, unavailable));
+        assertFalse(module.isSmResumptionPossible());
+        // There must not be a priority element, as it would be sent ahead of the stream open of the next connection.
+        assertFalse(connectionInternal.hasPriorityElement());
+
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(leaveRoom, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(unsent, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(unavailable, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
+    /**
+     * Like {@link #unsentStanzasAreKeptIfOrderlyShutdownDoesNotComplete()}, but for the stanzas which the server
+     * reported as not handled when it resumed the stream, and which were not sent again before the stream was closed.
+     * They are sent ahead of the stanzas which were left in the outgoing queue, as they would have been.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzasToSendAgainAreKeptIfOrderlyShutdownDoesNotComplete() throws Exception {
+        enableStreamManagement(true);
+        Message notHandled = message("not-handled");
+        Presence leaveRoom = StanzaBuilder.buildPresence()
+                        .ofType(Presence.Type.unavailable)
+                        .to("room@muc.example.org/nick")
+                        .build();
+        handOver(notHandled, leaveRoom);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new IOException("Connection reset"),
+                        Collections.emptyList());
+
+        // The stream is resumed, but the server did not handle the stanzas, so they have to be sent again.
+        module.prepareResume();
+        connectionInternal.receive(new Resumed(0, SM_ID));
+        assertTrue(connectionInternal.hasPriorityElement());
+
+        // The stream is closed orderly, but the connection is lost before the stanzas were sent again.
+        Message unsent = message("unsent");
+        connectionInternal.connectionShutdownHook.beforeStreamClose();
+        connectionInternal.connectionShutdownHook.afterDisconnect(false, null, Collections.singletonList(unsent));
+        assertFalse(module.isSmResumptionPossible());
+        assertFalse(connectionInternal.hasPriorityElement());
+
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(leaveRoom, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(unsent, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
+    /**
+     * The presences which were not sent are sent again like the other stanzas, in the order in which they would have
+     * been sent, unavailable presences included. They are sent again during the login, before the initial presence of
+     * the new session. Hence the presence which was sent last determines the presence of the user towards an entity
+     * until then, for example towards a resource of a contact which was meant to receive directed presence, or in a
+     * multi-user chat room, no matter under which nickname the room was left.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void presencesWhichWereNotSentAreSentAgainInOrder() throws Exception {
+        enableStreamManagement(true);
+        Presence availableToPhone = StanzaBuilder.buildPresence().to("juliet@example.org/phone").build();
+        Presence unavailableToLaptop = StanzaBuilder.buildPresence()
+                        .ofType(Presence.Type.unavailable)
+                        .to("juliet@example.org/laptop")
+                        .build();
+        Presence changeNickname = StanzaBuilder.buildPresence().to("room@muc.example.org/new-nick").build();
+        Presence leaveRoom = StanzaBuilder.buildPresence()
+                        .ofType(Presence.Type.unavailable)
+                        .to("room@muc.example.org/nick")
+                        .build();
+        Presence unavailable = StanzaBuilder.buildPresence().ofType(Presence.Type.unavailable).build();
+        List<TopLevelStreamElement> unsent = Arrays.asList(availableToPhone, unavailableToLaptop, changeNickname,
+                        leaveRoom, unavailable);
+
+        connectionInternal.connectionShutdownHook.beforeStreamClose();
+        connectionInternal.connectionShutdownHook.afterDisconnect(false, null, unsent);
+
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        for (TopLevelStreamElement element : unsent) {
+            assertSame(element, connectionInternal.pollAndHandOverPriorityElement());
+        }
+        assertNull(connectionInternal.pollPriorityElement());
     }
 
     @Test
