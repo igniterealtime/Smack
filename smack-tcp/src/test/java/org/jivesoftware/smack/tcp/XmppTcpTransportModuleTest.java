@@ -650,7 +650,9 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
             try {
                 startDraining(socket);
 
-                // The server never responds to the authentication request.
+                // The server only announces PLAIN, which is not available here, hence the login fails before an
+                // authentication request is sent. The reply timeout bounds the wait for the closing stream element of
+                // the server when the connection is disconnected below.
                 connection.setReplyTimeout(500);
                 assertThrows(Exception.class, () -> connection.login());
 
