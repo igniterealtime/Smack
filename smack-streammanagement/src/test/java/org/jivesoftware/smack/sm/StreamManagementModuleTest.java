@@ -1557,7 +1557,7 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertFalse(module.isSmResumptionPossible());
         assertFalse(connectionInternal.hasPriorityElement());
 
-        // The login failed, hence the connection gets disconnected.
+        // The failed login leaves the connection connected. The user disconnects it before connecting it again.
         connectionInternal.connectionShutdownHook.beforeStreamClose();
         connectionInternal.connectionShutdownHook.afterDisconnect(false, null, Collections.emptyList());
 
