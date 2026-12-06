@@ -65,6 +65,7 @@ import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.TLSUtils;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class XmppTcpTransportModuleTest extends SmackTestSuite {
 
@@ -818,6 +819,10 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
      * @throws Exception if an exception occurs.
      */
     @Test
+    // The test holds the monitor of the connection while it disconnects it, hence a deadlock would block it forever.
+    // It runs in a thread of its own, as with the default thread mode the timeout would only interrupt the test thread,
+    // which does not end a wait for a monitor.
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void disconnectDisconnectsIfConnectionIsLostAfterServerClosedStream() throws Exception {
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             ModularXmppClientToServerConnection connection = createConnectionWithAnonymousLogin(serverSocket);
