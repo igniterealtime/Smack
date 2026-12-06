@@ -824,6 +824,40 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertFalse(connectionInternal.hasPriorityElement());
     }
 
+    /**
+     * If the last stanza dropped listener is removed while the listeners are informed about dropped stanzas, here by
+     * the listener itself, then it is still informed about the remaining stanzas. Otherwise those would neither be
+     * handed to a listener nor be sent again.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzaDroppedListenerWhichRemovesItselfIsInformedAboutAllDroppedStanzas() throws Exception {
+        List<Stanza> dropped = new ArrayList<>();
+        StanzaListener listener = new StanzaListener() {
+            @Override
+            public void processStanza(Stanza stanza) {
+                dropped.add(stanza);
+                module.removeStanzaDroppedListener(this);
+            }
+        };
+        module.addStanzaDroppedListener(listener);
+
+        enableStreamManagement(false);
+        Message first = message("first");
+        Message second = message("second");
+        handOver(first, second);
+        // The stream is not resumable.
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        module.prepareNewStream(true);
+        module.handleStanzasOfPreviousSession();
+        assertEquals(Arrays.asList(first, second), dropped);
+        assertFalse(connectionInternal.hasPriorityElement());
+        // The listener was removed.
+        assertFalse(module.removeStanzaDroppedListener(listener));
+    }
+
     @Test
     public void throwingStanzaDroppedListenerDoesNotAffectOtherListenersAndStanzas() throws Exception {
         List<Stanza> dropped = new ArrayList<>();

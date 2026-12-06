@@ -1459,7 +1459,11 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
      * </p>
      */
     void handleStanzasOfPreviousSession() {
-        final boolean informStanzaDroppedListeners = !stanzaDroppedListeners.isEmpty();
+        // The listeners which are present now take care of all stanzas. Otherwise, if the last listener got removed
+        // while the listeners are informed, for example by itself, then the remaining stanzas would neither be handed
+        // to a listener nor be sent again.
+        final List<StanzaListener> droppedListeners = new ArrayList<>(stanzaDroppedListeners);
+        final boolean informStanzaDroppedListeners = !droppedListeners.isEmpty();
         final EntityFullJid connectionUser = connectionInternal.connection.getUser();
 
         List<Stanza> droppedStanzas;
@@ -1511,7 +1515,7 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         // Inform the listeners synchronously, so that they are able to send the stanzas again before the connection
         // signals that the login was successful.
         for (Stanza droppedStanza : droppedStanzas) {
-            for (StanzaListener listener : stanzaDroppedListeners) {
+            for (StanzaListener listener : droppedListeners) {
                 invokeStanzaListener(listener, droppedStanza);
             }
         }
@@ -2231,7 +2235,8 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     }
 
     /**
-     * Remove the given Stanza dropped listener.
+     * Remove the given Stanza dropped listener. Note that if the listeners are being informed about dropped stanzas
+     * while the listener is removed, then it is still informed about the remaining ones of these stanzas.
      *
      * @param listener the listener.
      * @return true if the listener was removed.
