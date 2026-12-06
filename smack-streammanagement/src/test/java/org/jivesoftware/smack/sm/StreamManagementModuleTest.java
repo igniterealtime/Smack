@@ -972,6 +972,60 @@ public class StreamManagementModuleTest extends SmackTestSuite {
     }
 
     /**
+     * A stream error ends the stream management session, but the stanzas which were left in the outgoing queue of the
+     * connection never reached the server. They are sent again once the next stream was established, like after an
+     * incomplete orderly shutdown.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void unsentStanzasAreKeptIfStreamErrorEndsSession() throws Exception {
+        enableStreamManagement(true);
+        handOver(message("unacknowledged"));
+        Message unsent = message("unsent");
+        Presence unavailable = StanzaBuilder.buildPresence().ofType(Presence.Type.unavailable).build();
+
+        StreamError streamError = new StreamError(StreamError.Condition.system_shutdown, null, null, null);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, new StreamErrorException(streamError),
+                        Arrays.asList(unsent, unavailable));
+        assertFalse(module.isSmResumptionPossible());
+
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(unsent, connectionInternal.pollAndHandOverPriorityElement());
+        assertSame(unavailable, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
+    /**
+     * If the server reports an invalid handled count, then the stream management session ends, as its state is no
+     * longer in sync with the one of the server. This does not affect the stanzas which were not sent at all.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void unsentStanzasAreKeptIfCounterErrorEndsSession() throws Exception {
+        enableStreamManagement(true);
+        Message unacknowledged = message("unacknowledged");
+        handOver(unacknowledged);
+        Message unsent = message("unsent");
+
+        // The server acknowledges two stanzas, but only one was sent, see tooHighHandledCountIsConnectionError(). The
+        // connection then shuts down instantly and passes the elements left in its outgoing queue. The hook is invoked
+        // directly, as the test connection does not pass any.
+        StreamManagementCounterError counterError = new StreamManagementCounterError(2, 0, 2,
+                        Collections.singletonList(unacknowledged));
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, counterError,
+                        Collections.singletonList(unsent));
+        assertFalse(module.isSmResumptionPossible());
+
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(unsent, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
+    }
+
+    /**
      * A stream error only ends the stream management session if stream management was enabled for the stream which
      * the server terminated. If the server terminates the stream of a connection which is about to log in again, then
      * the session, which belongs to a previous stream, is still resumable.
@@ -1644,6 +1698,39 @@ public class StreamManagementModuleTest extends SmackTestSuite {
                         () -> hook.onSasl2Success(sasl2Result(JID, new Failed(null, null, 1L), bound), extensions));
 
         assertEquals(Collections.singletonList(handled), acknowledged);
+    }
+
+    /**
+     * If the stream was resumed inline, but an acknowledgement which was received in the meantime has an invalid
+     * handled count, then the stream management session ends. The stanzas which the server reported as not handled
+     * when it resumed the stream are sent again once the next stream was established.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzasToSendAgainAreKeptIfCounterErrorFollowsInlineResumption() throws Exception {
+        enableStreamManagementInline(SM_ID);
+        Message notHandled = message("not-handled");
+        handOver(notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+        // The server acknowledges a stanza, even though none was sent via the resumed stream. The acknowledgement is
+        // processed together with the result of the inline requests.
+        connectionInternal.receive(new AckAnswer(1));
+
+        // The stream is resumed, but the server did not handle the stanza, so it has to be sent again.
+        assertThrows(StreamManagementCounterError.class,
+                        () -> hook.onSasl2Success(sasl2Result(JID, new Resumed(0, SM_ID)), extensions));
+        assertFalse(module.isSmResumptionPossible());
+
+        module.prepareNewStream(false);
+        module.handleStanzasOfPreviousSession();
+        assertSame(notHandled, connectionInternal.pollAndHandOverPriorityElement());
+        assertNull(connectionInternal.pollPriorityElement());
     }
 
     @Test

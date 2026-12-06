@@ -108,11 +108,12 @@ import org.jxmpp.jid.EntityFullJid;
  * </p>
  * <p>
  * If a stream on which stream management is enabled is closed orderly, no matter if by
- * {@link org.jivesoftware.smack.AbstractXMPPConnection#disconnect() disconnect()} or by the server, then the stream
- * management session ends. The stanzas which have not been acknowledged by the server are discarded, without informing
- * the stanza dropped listeners, as the server possibly handled them. But if the close of the stream did not complete,
- * for example because the connection was lost, then the stanzas which were not sent at all are taken care of like the
- * unacknowledged stanzas of a stream which can not be resumed.
+ * {@link org.jivesoftware.smack.AbstractXMPPConnection#disconnect() disconnect()} or by the server, or if the server
+ * terminates it with a stream error, or reports an invalid number of handled stanzas, then the stream management
+ * session ends. The stanzas which have not been acknowledged by the server are discarded, without informing the stanza
+ * dropped listeners, as the server possibly handled them. But the stanzas which were not sent at all, because the
+ * close of the stream did not complete, for example because the connection was lost, or because of the error, are
+ * taken care of like the unacknowledged stanzas of a stream which can not be resumed.
  * </p>
  * <p>
  * Note that the stanzas which are sent while the stream is resumable are also kept back after the connection got
@@ -1071,6 +1072,16 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 if (cause instanceof StreamManagementException || (streamError && smWasEnabledOnStream)) {
                     // The stream management state is no longer in sync with the one of the server, or the stream,
                     // and hence the stream management session, was terminated by the server.
+                    if (smWasEnabledOnStream) {
+                        // The stanzas which were not sent at all are kept, like if the stream was closed orderly, see
+                        // below. But not if the state got out of sync while the stream was about to be resumed: the
+                        // stanzas which were accepted while the connection was disconnected were not sent either, but
+                        // they can not be told apart from the unacknowledged stanzas, which are dropped, and keeping
+                        // the stanzas of the outgoing queue, which were sent later, would send them while dropping
+                        // earlier ones. And if the results of the inline requests could not be applied, then the
+                        // state was already dropped while they were processed, see onSasl2Success().
+                        setAsideUnsentStanzas(unsentElements);
+                    }
                     dropSmState();
                     return;
                 }
@@ -1918,6 +1929,12 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                         // must not report this as connection error, as this would shut down the connection while the
                         // state graph is walked. Instead the connection is shut down once the walk was unwound, see
                         // below.
+                        if (smEnabledOnCurrentStream) {
+                            // The stream was resumed, or stream management enabled, before a nonza which was received
+                            // in the meantime got the state out of sync. The stanzas which were still to be sent again
+                            // are kept, like if the session ends because of an error later on.
+                            setAsideUnsentStanzas(Collections.emptyList());
+                        }
                         dropSmState();
                     }
                     // Otherwise the server sent an invalid 'enabled' element. In both cases, the stanzas which were
