@@ -519,12 +519,22 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                                 () -> connection.disconnect(unavailablePresence)));
                 assertTrue(connection.isConnected());
 
-                connection.sendStanza(StanzaBuilder.buildMessage("queued").build());
-                // A priority element is sent, and once it arrived, the queued message would have arrived as well, if
-                // it was not withheld.
+                Message queuedMessage = StanzaBuilder.buildMessage("queued").build();
+                connection.sendStanza(queuedMessage);
+                // The transport asks whether there is something to send, as the message is in the outgoing queue. The
+                // connection only asks the hooks whether the queue is on hold if it does not ignore the hold.
+                // Otherwise it hands the message to the transport.
+                waitFor(() -> module.outgoingQueueHoldAnswered || module.getHandedToTransport().contains(queuedMessage),
+                                "the decision whether the queued message is withheld");
+                assertFalse(module.getHandedToTransport().contains(queuedMessage),
+                                "The queued message was handed to the transport");
+
+                // The transport still sends a priority element, but not the queued message.
                 module.priorityElements.add(StanzaBuilder.buildMessage("priority").build());
                 module.notifyAboutNewOutgoingElements();
                 received.waitFor("id='priority'");
+                assertFalse(module.getHandedToTransport().contains(queuedMessage),
+                                "The queued message was handed to the transport");
                 assertFalse(received.contains("id='queued'"));
             } finally {
                 connection.instantShutdown();
@@ -1055,6 +1065,12 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         private volatile boolean holdOutgoingQueue;
 
         /**
+         * Set once the hook answered that the outgoing queue is on hold because {@link #holdOutgoingQueue} is set. Note
+         * that the connection does not ask the hooks while it ignores the hold.
+         */
+        private volatile boolean outgoingQueueHoldAnswered;
+
+        /**
          * If set, then the hook stops holding the outgoing queue, and notifies the connection about it, when it is
          * asked the next time if the queue is on hold by the thread that just processed an incoming stanza. But it
          * still answers that the queue is on hold.
@@ -1144,7 +1160,11 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                         connectionInternal.notifyAboutNewOutgoingElements();
                         return true;
                     }
-                    return holdOutgoingQueue;
+                    final boolean hold = holdOutgoingQueue;
+                    if (hold) {
+                        outgoingQueueHoldAnswered = true;
+                    }
+                    return hold;
                 }
 
                 @Override
