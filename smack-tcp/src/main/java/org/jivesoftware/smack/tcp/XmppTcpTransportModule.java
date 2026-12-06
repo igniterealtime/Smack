@@ -1653,6 +1653,18 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         } finally {
             channelSelectedCallbackLock.unlock();
         }
+
+        // A reactor thread which selected the channel while this thread held the lock found the lock held and
+        // returned, after the reactor had cleared the interest ops of the selection key. It relies on the callback
+        // which holds the lock to set the interest ops again, which a callback does after it released the lock. But
+        // the callback above was performed while this thread already held the lock, hence it set the interest ops
+        // before this thread released the lock. Without the callback below, nothing would be read or written any
+        // more: the rejected reactor thread left the selection key marked as being raced to, hence the requests of
+        // other threads for the write interest are dropped, see afterOutgoingElementsQueueModified(). Only another
+        // callback would end this. The callback below acquires the lock on its own, hence it sets the interest ops
+        // after it released the lock. If another thread holds the lock by now, then that thread sets them once it
+        // released the lock.
+        onChannelSelected(channel, key);
     }
 
     /**
