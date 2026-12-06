@@ -17,6 +17,7 @@
 package org.jivesoftware.smack.sm;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -83,6 +84,7 @@ import org.jivesoftware.smack.sm.packet.StreamManagement.Resume;
 import org.jivesoftware.smack.sm.packet.StreamManagement.Resumed;
 import org.jivesoftware.smack.sm.packet.StreamManagement.StreamManagementFeature;
 import org.jivesoftware.smack.sm.predicates.Predicate;
+import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.StringUtils;
 
 import org.jxmpp.jid.EntityBareJid;
@@ -364,10 +366,24 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
     private final Collection<StanzaListener> stanzaDroppedListeners = new ConcurrentLinkedQueue<>();
 
     /**
-     * These listeners are invoked for an acknowledged stanza that has the given stanza ID. They will only be invoked
-     * once and automatically removed after that.
+     * The registrations of the listeners which are invoked for an acknowledged stanza that has the given stanza ID. A
+     * listener will only be invoked once and automatically removed after that, or once its registration expired.
      */
-    private final Map<String, StanzaListener> stanzaIdAcknowledgedListeners = new ConcurrentHashMap<>();
+    private final Map<String, StanzaIdAcknowledgedListenerRegistration> stanzaIdAcknowledgedListeners =
+                    new ConcurrentHashMap<>();
+
+    /**
+     * The registration of a listener by one call of addStanzaIdAcknowledgedListener(). Registrations are compared by
+     * identity, so that the expiry of a registration does not remove a later registration for the same stanza ID, not
+     * even one of the same listener.
+     */
+    private static final class StanzaIdAcknowledgedListenerRegistration {
+        private final StanzaListener listener;
+
+        private StanzaIdAcknowledgedListenerRegistration(StanzaListener listener) {
+            this.listener = listener;
+        }
+    }
 
     /**
      * Predicates that determine if a stream management acknowledgement should be requested from the server. The set
@@ -729,9 +745,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 if (StringUtils.isNullOrEmpty(id)) {
                     continue;
                 }
-                StanzaListener listener = stanzaIdAcknowledgedListeners.remove(id);
-                if (listener != null) {
-                    invokeStanzaListener(listener, ackedStanza);
+                StanzaIdAcknowledgedListenerRegistration registration = stanzaIdAcknowledgedListeners.remove(id);
+                if (registration != null) {
+                    invokeStanzaListener(registration.listener, ackedStanza);
                 }
             }
         });
@@ -2164,7 +2180,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
      * Add a new Stanza ID acknowledged listener for the given ID.
      * <p>
      * The listener will be invoked if the stanza with the given ID was acknowledged by the server. It will
-     * automatically be removed after the listener was run.
+     * automatically be removed after the listener was run, or once the {@link #getMaxSmResumptionTime() maximum
+     * resumption time}, but at most three hours, passed since it was added. If a listener replaces the listener of an
+     * earlier call for the same ID, then it is removed after its own time, not after the time of the replaced one.
      * </p>
      *
      * @param id the stanza ID.
@@ -2178,24 +2196,41 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
         if (!smWasEnabledAtLeastOnce) {
             throw new StreamManagementNotEnabledException();
         }
+        // Otherwise a null listener would only fail once the stanza got acknowledged.
+        Objects.requireNonNull(listener, "listener must not be null");
 
-        // Remove the listener after max. 3 hours.
+        StanzaIdAcknowledgedListenerRegistration registration = new StanzaIdAcknowledgedListenerRegistration(listener);
+        // Add the registration before its removal is scheduled, as a removal which ran first would leave the
+        // registration in place forever.
+        StanzaIdAcknowledgedListenerRegistration previous = stanzaIdAcknowledgedListeners.put(id, registration);
+
+        // Remove the listener after max. 3 hours. Only this registration is removed, and not a later one for the same
+        // stanza ID, which has its own removal, even if it has the same listener. The removal references the
+        // registration only weakly, as it would otherwise keep the listener from being garbage collected until it runs,
+        // even if the listener was invoked, removed or replaced long before. As long as the registration is in place,
+        // the map references it.
         final int removeAfterSeconds = Math.min(getMaxSmResumptionTime(), 3 * 60 * 60);
+        final WeakReference<StanzaIdAcknowledgedListenerRegistration> registrationReference = new WeakReference<>(
+                        registration);
         connectionInternal.schedule(() -> {
-            stanzaIdAcknowledgedListeners.remove(id);
+            StanzaIdAcknowledgedListenerRegistration expiringRegistration = registrationReference.get();
+            if (expiringRegistration != null) {
+                stanzaIdAcknowledgedListeners.remove(id, expiringRegistration);
+            }
         }, removeAfterSeconds, TimeUnit.SECONDS);
 
-        return stanzaIdAcknowledgedListeners.put(id, listener);
+        return previous != null ? previous.listener : null;
     }
 
     /**
      * Remove the Stanza ID acknowledged listener for the given ID.
      *
      * @param id the stanza ID.
-     * @return true if the listener was found and removed, false otherwise.
+     * @return the removed listener, or null if there was no listener for the given stanza ID.
      */
     public StanzaListener removeStanzaIdAcknowledgedListener(String id) {
-        return stanzaIdAcknowledgedListeners.remove(id);
+        StanzaIdAcknowledgedListenerRegistration registration = stanzaIdAcknowledgedListeners.remove(id);
+        return registration != null ? registration.listener : null;
     }
 
     /**

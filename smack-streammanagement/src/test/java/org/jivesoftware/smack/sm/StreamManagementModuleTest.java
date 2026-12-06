@@ -44,6 +44,7 @@ import javax.net.ssl.SSLSession;
 import org.jivesoftware.smack.NonzaCallback.NonzaListener;
 import org.jivesoftware.smack.ScheduledAction;
 import org.jivesoftware.smack.SmackException;
+import org.jivesoftware.smack.StanzaListener;
 import org.jivesoftware.smack.XMPPException.StreamErrorException;
 import org.jivesoftware.smack.XmppInputOutputFilter;
 import org.jivesoftware.smack.bind2.element.Bind2Elements;
@@ -294,6 +295,68 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         connectionInternal.receive(new AckAnswer(2));
         assertEquals(Collections.singletonList(second), acknowledged);
         assertNull(module.removeStanzaIdAcknowledgedListener("second"));
+    }
+
+    /**
+     * The removal which is scheduled when a stanza ID acknowledged listener is added only removes this registration. A
+     * listener which replaced it is removed by its own removal.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void expiryOfReplacedStanzaIdAcknowledgedListenerDoesNotRemoveReplacement() throws Exception {
+        enableStreamManagement(true);
+        List<Stanza> acknowledgedByReplaced = new ArrayList<>();
+        List<Stanza> acknowledgedByReplacement = new ArrayList<>();
+        StanzaListener replaced = acknowledgedByReplaced::add;
+        StanzaListener replacement = acknowledgedByReplacement::add;
+
+        assertNull(module.addStanzaIdAcknowledgedListener("first", replaced));
+        Runnable expiryOfReplaced = connectionInternal.scheduledRunnable;
+        assertSame(replaced, module.addStanzaIdAcknowledgedListener("first", replacement));
+
+        // The replacement has an expiry of its own. The one of the replaced listener must not remove it.
+        expiryOfReplaced.run();
+        Message first = message("first");
+        handOver(first);
+        connectionInternal.receive(new AckAnswer(1));
+        assertEquals(Collections.singletonList(first), acknowledgedByReplacement);
+
+        // But the expiry of the replacement removes it.
+        module.addStanzaIdAcknowledgedListener("second", replaced);
+        module.addStanzaIdAcknowledgedListener("second", replacement);
+        connectionInternal.scheduledRunnable.run();
+        handOver(message("second"));
+        connectionInternal.receive(new AckAnswer(2));
+        assertEquals(Collections.singletonList(first), acknowledgedByReplacement);
+        assertEquals(Collections.emptyList(), acknowledgedByReplaced);
+    }
+
+    /**
+     * If the same stanza ID acknowledged listener is added again for a stanza ID, for example because the stanza is
+     * sent again, then the expiry of the first registration does not remove the later one.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void expiryOfStanzaIdAcknowledgedListenerDoesNotRemoveLaterRegistrationOfSameListener() throws Exception {
+        enableStreamManagement(true);
+        StanzaListener listener = stanza -> { };
+
+        assertNull(module.addStanzaIdAcknowledgedListener("first", listener));
+        Runnable expiryOfFirstRegistration = connectionInternal.scheduledRunnable;
+        assertSame(listener, module.addStanzaIdAcknowledgedListener("first", listener));
+
+        expiryOfFirstRegistration.run();
+        assertSame(listener, module.removeStanzaIdAcknowledgedListener("first"));
+    }
+
+    @Test
+    public void nullStanzaIdAcknowledgedListenerIsRejected() throws Exception {
+        enableStreamManagement(true);
+        assertThrows(IllegalArgumentException.class, () -> module.addStanzaIdAcknowledgedListener("first", null));
+        // Nothing was registered, hence no removal was scheduled either.
+        assertEquals(0, connectionInternal.scheduledCount);
     }
 
     @Test
