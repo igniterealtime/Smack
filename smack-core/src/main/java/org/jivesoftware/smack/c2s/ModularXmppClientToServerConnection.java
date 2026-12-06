@@ -276,6 +276,17 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                 // shutdown, like the one which onStreamClosed() started in response, shut the queue down yet.
                 final boolean closingStartedByServer = !outgoingElementsQueue.isShutdown();
 
+                if (closingStartedByServer) {
+                    // Let the threads which wait for the server fail right away, instead of waiting until the reply
+                    // timeout expired, for example connect() if the server closed the stream in response to our stream
+                    // open. This is not reported as connection error, hence the connection listeners are not notified:
+                    // the connection gets disconnected by the thread which onStreamClosed() started, once it got the
+                    // monitor of the connection, or by a failing connect() itself. Note that this is set before the
+                    // queue is shut down, so that a thread which fails because of the shutdown of the queue sees it,
+                    // see loginInternal().
+                    setCurrentConnectionExceptionAndNotify(e);
+                }
+
                 // Nothing is going to be sent any more. Shutting the queue down wakes up the threads which wait for
                 // space in it, which would otherwise wait forever, as the queue may be full if the server stopped
                 // reading. One of them may hold the monitor of the connection: the thread which disconnects the
@@ -284,14 +295,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                 // disconnect(Presence). The queue is drained once the connection got disconnected.
                 outgoingElementsQueue.shutdown();
 
-                if (closingStartedByServer) {
-                    // Let the threads which wait for the server fail right away, instead of waiting until the reply
-                    // timeout expired, for example connect() if the server closed the stream in response to our stream
-                    // open. This is not reported as connection error, hence the connection listeners are not notified:
-                    // the connection gets disconnected by the thread which onStreamClosed() started, once it got the
-                    // monitor of the connection, or by a failing connect() itself.
-                    setCurrentConnectionExceptionAndNotify(e);
-                } else {
+                if (!closingStartedByServer) {
                     // Wake up our shutdown, which waits for our closing stream element to be sent.
                     notifyWaitingThreads();
                 }
@@ -504,7 +508,14 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         try {
             walkStateGraph(walkStateGraphContext);
         } catch (IOException | SmackException | InterruptedException | XMPPException e) {
-            if (walkStateGraphContext.isInstantShutdownIfWalkFailsRequested()) {
+            // Note that the connection is not shut down here if a connection error was reported, which is typically
+            // what made the walk fail then. The thread which reported the error shuts the connection down once we
+            // released the monitor of the connection, with the error as cause, and notifies the connection listeners.
+            // If we shut the connection down first, then the connection shutdown hooks would not learn the cause, for
+            // example a stream error, and the listeners would possibly not be notified. Likewise, if the connection
+            // was lost after the server closed its stream, then the thread which onStreamClosed() started disconnects
+            // the connection.
+            if (walkStateGraphContext.isInstantShutdownIfWalkFailsRequested() && !hasCurrentConnectionException()) {
                 // The walk went back to the state in which the connection is connected but not authenticated, while
                 // the server considers the stream as authenticated. Such a stream can not be used for another attempt
                 // to log in.
@@ -1423,6 +1434,11 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                             config.getAuthzid(), getSSLSession());
             // authenticate() will only return if the SASL authentication was successful, but we also need to wait for
             // the next round of stream features.
+
+            // From now on the server considers the stream as authenticated. If the walk fails later on, for example
+            // because the server does not respond in time to the request to bind a resource, then the stream can not
+            // be used for another attempt to log in.
+            walkStateGraphContext.requestInstantShutdownIfWalkFails();
 
             waitForFeaturesReceived("server stream features after SASL authentication");
 

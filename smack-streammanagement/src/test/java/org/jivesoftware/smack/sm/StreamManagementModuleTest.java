@@ -548,9 +548,10 @@ public class StreamManagementModuleTest extends SmackTestSuite {
     }
 
     /**
-     * If the server does not respond to the request to resume the stream, then the login fails, but the connection
-     * stays connected. The request is no longer pending, hence the stanzas which are sent from then on must not be
-     * considered as counted by the server once a later request succeeds.
+     * If the server does not respond to the request to resume the stream, then the login fails, and the state which
+     * requested the resumption is reset before the connection is shut down. The request is no longer pending, hence
+     * the stanzas which are handed to the transport from then on must not be considered as counted by the server once
+     * a later request succeeds.
      *
      * @throws Exception if an exception occurs.
      */

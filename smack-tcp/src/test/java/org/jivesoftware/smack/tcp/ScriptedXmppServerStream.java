@@ -231,9 +231,19 @@ final class ScriptedXmppServerStream implements AutoCloseable {
      * @throws IOException if an I/O error occurs.
      */
     void bindResource(String jid) throws InterruptedException, IOException {
-        Matcher bindRequest = expect("<iq [^>]*id='([^']+)'[^>]*>\\s*<bind xmlns='" + BIND_NAMESPACE + "'.*?</iq>");
-        String id = bindRequest.group(1);
+        String id = expectBindRequest();
         send("<iq type='result' id='" + id + "'><bind xmlns='" + BIND_NAMESPACE + "'><jid>" + jid + "</jid></bind></iq>");
+    }
+
+    /**
+     * Wait for the resource binding request of the client, without responding to it.
+     *
+     * @return the ID of the request.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    String expectBindRequest() throws InterruptedException {
+        Matcher bindRequest = expect("<iq [^>]*id='([^']+)'[^>]*>\\s*<bind xmlns='" + BIND_NAMESPACE + "'.*?</iq>");
+        return bindRequest.group(1);
     }
 
     /**

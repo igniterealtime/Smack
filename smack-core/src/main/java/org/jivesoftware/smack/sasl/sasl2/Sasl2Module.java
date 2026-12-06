@@ -159,6 +159,11 @@ public class Sasl2Module extends ModularXmppClientToServerConnectionModule<Sasl2
                 sasl2Extensions
             );
 
+            // From now on the server considers the stream as authenticated. If the walk fails later on, for example
+            // because the stream features of the authenticated stream are not received in time, then the stream can
+            // not be used for another attempt to log in.
+            walkStateGraphContext.requestInstantShutdownIfWalkFails();
+
             sasl2AuthenticationResult = result;
 
             authContext.forEachSuccessCallback(result);

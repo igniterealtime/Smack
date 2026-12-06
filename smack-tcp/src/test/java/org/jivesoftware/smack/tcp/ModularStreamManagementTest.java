@@ -37,6 +37,7 @@ import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.XMPPConnection;
+import org.jivesoftware.smack.XMPPException.StreamErrorException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.packet.IQ;
@@ -44,6 +45,7 @@ import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.SimpleIQ;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
+import org.jivesoftware.smack.sm.StreamManagementException;
 import org.jivesoftware.smack.sm.StreamManagementModule;
 import org.jivesoftware.smack.sm.StreamManagementModuleDescriptor;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
@@ -633,6 +635,204 @@ public class ModularStreamManagementTest extends SmackTestSuite {
                     login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
                     assertTrue(connection.isAuthenticated());
                     assertTrue(smModule.isSmEnabled());
+                }
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * If the server does not respond to the request to enable stream management, then the login fails after the
+     * server accepted the authentication. The connection is shut down, as the stream can not be used for another
+     * attempt to log in, and can be connected again.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectionIsShutDownIfEnableRequestIsNotAnswered() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+            final long replyTimeout = connection.getReplyTimeout();
+            try {
+                FutureTask<Void> failingLogin = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    server.connectAndAuthenticate(BIND_FEATURE + SM_FEATURE);
+                    server.bindResource(JID);
+                    // The server answers everything but the request to enable stream management, so the wait for that
+                    // response runs into a timeout: the short one, unless the wait started before the short timeout
+                    // was set, which only makes the test slower. A wait for an earlier response either started before,
+                    // and uses the timeout from before, or it starts with the short timeout while its response is
+                    // already sent.
+                    connection.setReplyTimeout(500);
+                    server.expectString(ENABLE);
+
+                    ExecutionException exception = assertThrows(ExecutionException.class,
+                                    () -> failingLogin.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+                    assertTrue(exception.getCause() instanceof SmackException.NoResponseException,
+                                    "Unexpected cause: " + exception.getCause());
+                    assertFalse(connection.isConnected());
+                    // The TCP connection of the stream, which the server considers authenticated, was closed.
+                    server.expectEndOfStream();
+                }
+                connection.setReplyTimeout(replyTimeout);
+
+                FutureTask<Void> login = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    loginAndEnableStreamManagement(server, "sm-id-1");
+                    login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                    assertTrue(connection.isAuthenticated());
+                    assertTrue(smModule.isSmEnabled());
+                }
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * If the server does not respond to the request to resume the stream, then the login fails after the server
+     * accepted the authentication, and the connection is shut down. The stream management session stays resumable,
+     * hence the next login resumes the stream.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void sessionStaysResumableIfResumeRequestIsNotAnswered() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+            final String resume = "<resume xmlns='" + SM_NAMESPACE + "' h='0' previd='sm-id-1'/>";
+            final long replyTimeout = connection.getReplyTimeout();
+            try {
+                FutureTask<Void> login = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    loginAndEnableStreamManagement(server, "sm-id-1");
+                    login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                    // A stanza which the server does not acknowledge.
+                    connection.sendStanza(message("first"));
+                    server.expect("<message [^>]*id='first'.*?</message>");
+                }
+
+                waitFor(() -> smModule.isDisconnectedButSmResumptionPossible(), "the connection loss to be noticed");
+
+                FutureTask<Void> failingLogin = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    server.connectAndAuthenticate(BIND_FEATURE + SM_FEATURE);
+                    // The server answers everything but the request to resume the stream, so the wait for that response
+                    // runs into a timeout: the short one, unless the wait started before the short timeout was set,
+                    // which only makes the test slower. A wait for an earlier response either started before, and uses
+                    // the timeout from before, or it starts with the short timeout while its response is already sent.
+                    connection.setReplyTimeout(500);
+                    server.expectString(resume);
+
+                    ExecutionException exception = assertThrows(ExecutionException.class,
+                                    () -> failingLogin.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+                    assertTrue(exception.getCause() instanceof SmackException.NoResponseException,
+                                    "Unexpected cause: " + exception.getCause());
+                    assertFalse(connection.isConnected());
+                    assertTrue(smModule.isDisconnectedButSmResumptionPossible());
+                    // The TCP connection of the stream, which the server considers authenticated, was closed.
+                    server.expectEndOfStream();
+                }
+                connection.setReplyTimeout(replyTimeout);
+
+                login = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    server.connectAndAuthenticate(BIND_FEATURE + SM_FEATURE);
+                    server.expectString(resume);
+                    // The server did not handle the message.
+                    server.send("<resumed xmlns='" + SM_NAMESPACE + "' h='0' previd='sm-id-1'/>");
+                    server.expect("<message [^>]*id='first'.*?</message>");
+
+                    login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                    assertTrue(connection.isAuthenticated());
+                    assertTrue(smModule.streamWasResumed());
+                }
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * If the server terminates the stream with a stream error in response to the request to resume the stream, then
+     * the stream management session ends, as otherwise every further attempt to log in would fail the same way. The
+     * login fails after the server accepted the authentication, but the connection is shut down by the thread which
+     * reported the stream error, and not by the thread which logs in. Otherwise the stream management module would
+     * not learn about the stream error. The unacknowledged stanzas of the session are sent again via the next stream.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorInResponseToResumeRequestEndsSession() throws Exception {
+        resumeRequestIsAnsweredWithConnectionError("<stream:error>"
+                        + "<internal-server-error xmlns='urn:ietf:params:xml:ns:xmpp-streams'/></stream:error>",
+                        StreamErrorException.class, true);
+    }
+
+    /**
+     * If the server responds to the request to resume the stream that it resumed another stream, then the stream
+     * management state is no longer in sync with the one of the server. The session ends and its unacknowledged
+     * stanzas are dropped. As for a stream error, the connection is shut down by the thread which reported the error.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void resumedWithWrongIdInResponseToResumeRequestEndsSession() throws Exception {
+        resumeRequestIsAnsweredWithConnectionError("<resumed xmlns='" + SM_NAMESPACE + "' h='0' previd='another-sm-id'/>",
+                        StreamManagementException.class, false);
+    }
+
+    private static void resumeRequestIsAnsweredWithConnectionError(String response,
+                    Class<? extends Exception> connectionErrorClass, boolean stanzaIsSentAgain) throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+            try {
+                FutureTask<Void> login = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    loginAndEnableStreamManagement(server, "sm-id-1");
+                    login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                    // A stanza which the server does not acknowledge.
+                    connection.sendStanza(message("first"));
+                    server.expect("<message [^>]*id='first'.*?</message>");
+                }
+
+                waitFor(() -> smModule.isDisconnectedButSmResumptionPossible(), "the connection loss to be noticed");
+
+                FutureTask<Void> failingLogin = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    server.connectAndAuthenticate(BIND_FEATURE + SM_FEATURE);
+                    server.expectString("<resume xmlns='" + SM_NAMESPACE + "' h='0' previd='sm-id-1'/>");
+                    server.send(response);
+
+                    ExecutionException exception = assertThrows(ExecutionException.class,
+                                    () -> failingLogin.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+                    Throwable cause = exception.getCause();
+                    assertTrue(cause instanceof SmackException.SmackWrappedException, "Unexpected cause: " + cause);
+                    assertTrue(connectionErrorClass.isInstance(cause.getCause()),
+                                    "Unexpected connection error: " + cause.getCause());
+                    // The thread which reported the connection error shuts the connection down, which ends the
+                    // session, so the stream is not resumed any more.
+                    waitFor(() -> !smModule.isDisconnectedButSmResumptionPossible(), "the session to end");
+                    waitFor(() -> !connection.isConnected(), "the connection to be shut down");
+                }
+
+                login = connectAndLogin(connection);
+                try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                    loginAndEnableStreamManagement(server, "sm-id-2");
+                    login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                    assertTrue(smModule.isSmEnabled());
+
+                    // A stanza of the previous session which is sent again is sent ahead of this one.
+                    connection.sendStanza(message("second"));
+                    server.expect("<message [^>]*id='second'.*?</message>");
+                    assertEquals(stanzaIsSentAgain, server.hasReceived("id='first'"));
+                    assertFalse(server.hasReceived("<resume"));
                 }
             } finally {
                 connection.instantShutdown();

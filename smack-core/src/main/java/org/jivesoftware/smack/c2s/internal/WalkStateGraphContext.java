@@ -93,7 +93,11 @@ public final class WalkStateGraphContext {
      * {@link ConnectionShutdownHook#afterDisconnect(boolean, Exception, List)}. This is required if the
      * server already considers the stream as authenticated, but the walk can not be completed: such a stream can not
      * be used for another attempt to log in. The connection is shut down once the walk was unwound, as the shutdown
-     * requires a walk of its own. The exception which made the walk fail is the cause of the shutdown.
+     * requires a walk of its own. The exception which made the walk fail is the cause of the shutdown. The request has
+     * no effect if a connection error was reported: then the thread which reported the error shuts the connection
+     * down, with the error as cause. Nor has it an effect if the connection was lost after the server closed its
+     * stream, which is not a connection error: then the thread which was started when the server closed its stream
+     * disconnects the connection.
      */
     public void requestInstantShutdownIfWalkFails() {
         instantShutdownIfWalkFailsRequested = true;

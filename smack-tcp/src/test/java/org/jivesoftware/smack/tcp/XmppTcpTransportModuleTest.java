@@ -41,6 +41,7 @@ import java.nio.file.Paths;
 import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -53,6 +54,7 @@ import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.StanzaCollector;
+import org.jivesoftware.smack.XMPPException.XMPPErrorException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
@@ -1086,7 +1088,8 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
     }
 
     /**
-     * A failed login must not change the fact that the connection is still connected.
+     * A login which fails before the server accepted the authentication must not change the fact that the connection
+     * is still connected.
      *
      * @throws Exception if an exception occurs.
      */
@@ -1114,6 +1117,90 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
             } finally {
                 connection.instantShutdown();
                 socket.close();
+            }
+        }
+    }
+
+    /**
+     * If the login fails after the server accepted the authentication, for example because the server rejects the
+     * request to bind a resource, then the connection is shut down. The server considers the stream as authenticated,
+     * hence it can not be used for another attempt to log in.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectionIsShutDownIfLoginFailsAfterAuthentication() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnectionWithAnonymousLogin(serverSocket);
+            FutureTask<Void> login = new FutureTask<>(() -> {
+                connection.connect();
+                connection.login();
+                return null;
+            });
+            Thread loginThread = new Thread(login, "XmppTcpTransportModuleTest Login");
+            loginThread.setDaemon(true);
+            loginThread.start();
+
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.connectAndAuthenticate("<bind xmlns='" + ScriptedXmppServerStream.BIND_NAMESPACE + "'/>");
+                String bindRequestId = server.expectBindRequest();
+                server.send("<iq type='error' id='" + bindRequestId + "'><error type='cancel'>"
+                                + "<conflict xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>");
+
+                ExecutionException exception = assertThrows(ExecutionException.class,
+                                () -> login.get(30, TimeUnit.SECONDS));
+                assertInstanceOf(XMPPErrorException.class, exception.getCause());
+                assertFalse(connection.isConnected());
+                assertFalse(connection.isAuthenticated());
+                // The TCP connection of the stream, which the server considers authenticated, was closed.
+                server.expectEndOfStream();
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * Like {@link #connectionIsShutDownIfLoginFailsAfterAuthentication()}, but for an authentication with SASL2.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectionIsShutDownIfLoginFailsAfterSasl2Authentication() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnectionWithAnonymousLogin(serverSocket);
+            FutureTask<Void> login = new FutureTask<>(() -> {
+                connection.connect();
+                connection.login();
+                return null;
+            });
+            Thread loginThread = new Thread(login, "XmppTcpTransportModuleTest Login");
+            loginThread.setDaemon(true);
+            loginThread.start();
+
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                // The server does not offer to bind a resource inline, hence the client binds it after the
+                // authentication, like it does after an authentication with SASL.
+                server.openStream("<authentication xmlns='urn:xmpp:sasl:2'><mechanism>ANONYMOUS</mechanism>"
+                                + "</authentication>");
+                server.expect("<authenticate xmlns='urn:xmpp:sasl:2' mechanism='ANONYMOUS'>.*?</authenticate>");
+                server.send("<success xmlns='urn:xmpp:sasl:2'>"
+                                + "<authorization-identifier>alice@example.org</authorization-identifier></success>"
+                                + "<stream:features><bind xmlns='" + ScriptedXmppServerStream.BIND_NAMESPACE + "'/>"
+                                + "</stream:features>");
+                String bindRequestId = server.expectBindRequest();
+                server.send("<iq type='error' id='" + bindRequestId + "'><error type='cancel'>"
+                                + "<conflict xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>");
+
+                ExecutionException exception = assertThrows(ExecutionException.class,
+                                () -> login.get(30, TimeUnit.SECONDS));
+                assertInstanceOf(XMPPErrorException.class, exception.getCause());
+                assertFalse(connection.isConnected());
+                assertFalse(connection.isAuthenticated());
+                // The TCP connection of the stream, which the server considers authenticated, was closed.
+                server.expectEndOfStream();
+            } finally {
+                connection.instantShutdown();
             }
         }
     }
