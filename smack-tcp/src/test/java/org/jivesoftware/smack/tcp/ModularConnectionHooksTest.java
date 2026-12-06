@@ -31,6 +31,8 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.channels.Pipe;
+import java.nio.channels.SelectionKey;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -191,8 +193,8 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
      * the element would not be written until the channel is selected for another reason.
      * <p>
      * Note that this test can not fail if the transport behaves correctly. But it is conceivable that it passes even
-     * though the write interest got revoked, if the revoked write interest is still in effect when the server starts
-     * to read.
+     * though the write interest got revoked, if the channel became writable before the server started to read, while
+     * the write interest requested by the callback in between was still in effect.
      * </p>
      *
      * @throws Exception if an exception occurs.
@@ -234,6 +236,14 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                 write(socket, "<message from='example.org'><body>Hi</body></message>");
                 assertTrue(module.interestOpsRequestedAfterRun.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
                 assertFalse(sent.isDone());
+
+                // The callback in between, and then the first callback, requested their interest ops before the latch
+                // was released. The reactor applies those requests in this order. Wait until it applied them.
+                // Otherwise a reactor thread could still select the channel with the write interest of the callback in
+                // between once the server reads, and this test would pass even if the first callback revoked the write
+                // interest. Note that the first callback requests the write interest once more after the latch was
+                // released, which the reactor may apply before or after the requests of this test.
+                module.awaitRequestedInterestOpsApplied();
 
                 // The rest of the message is written once the server reads.
                 XmppTcpTransportModuleTest.startDraining(socket);
@@ -1223,6 +1233,26 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
         private List<TopLevelStreamElement> getHandedToTransport() {
             synchronized (handedToTransport) {
                 return new ArrayList<>(handedToTransport);
+            }
+        }
+
+        /**
+         * Wait until the reactor applied the interest ops which were requested so far. The reactor applies those
+         * requests one after another, in the order in which they were made. Hence this requests the interest ops of a
+         * channel of its own, which never becomes ready, and waits until they are applied.
+         */
+        private void awaitRequestedInterestOpsApplied() throws IOException, InterruptedException {
+            Pipe pipe = Pipe.open();
+            try {
+                pipe.source().configureBlocking(false);
+                SelectionKey markerKey = connectionInternal.registerWithSelector(pipe.source(), 0,
+                                (channel, key) -> { });
+                connectionInternal.setInterestOps(markerKey, SelectionKey.OP_READ);
+                waitFor(() -> markerKey.interestOps() == SelectionKey.OP_READ,
+                                "the reactor to apply the requested interest ops");
+            } finally {
+                pipe.source().close();
+                pipe.sink().close();
             }
         }
     }
