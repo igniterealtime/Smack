@@ -1872,6 +1872,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             }
 
             if (exception != null) {
+                // The stanzas which were acknowledged before the error are no longer recorded, so this is the only
+                // chance to report them. The element which caused the error did not acknowledge any.
+                invokeStanzaAcknowledgedListeners(ackedStanzas);
                 throw exception;
             }
 

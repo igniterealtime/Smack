@@ -1435,6 +1435,40 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         assertEquals(newSmId, module.prepareResume().getPrevId());
     }
 
+    /**
+     * If a part of the result of the inline requests is invalid, then the stanzas which were acknowledged by the parts
+     * processed before it are still reported to the stanza acknowledged listeners.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void stanzasAcknowledgedBeforeInlineCounterErrorAreReported() throws Exception {
+        List<Stanza> acknowledged = new ArrayList<>();
+        module.addStanzaAcknowledgedListener(acknowledged::add);
+
+        enableStreamManagementInline(SM_ID);
+        Message handled = message("handled");
+        Message notHandled = message("not-handled");
+        handOver(handled, notHandled);
+        connectionInternal.connectionShutdownHook.afterDisconnect(true, null, Collections.emptyList());
+
+        Sasl2AuthenticationHook hook = module.newInlineStreamManagementHook(newWalkStateGraphContext());
+        List<XmlElement> extensions = newAuthenticateExtensions();
+        hook.addAuthenticateExtensions(sasl2FeatureWithInlineStreamManagement(), null, extensions);
+        connectionInternal.receive(new Sasl2Nonza.Success(null, JID, null));
+        // The server acknowledges a stanza of the new session, even though none was sent via the new stream. The
+        // acknowledgement is processed together with the result of the inline requests.
+        connectionInternal.receive(new AckAnswer(1));
+
+        // The resumption fails, but the server reports that it handled the first stanza of the previous session.
+        Bind2Elements.Bound bound = new Bind2Elements.Bound(null,
+                        Collections.singletonList(new Enabled("another-sm-id", true)));
+        assertThrows(StreamManagementCounterError.class,
+                        () -> hook.onSasl2Success(sasl2Result(JID, new Failed(null, null, 1L), bound), extensions));
+
+        assertEquals(Collections.singletonList(handled), acknowledged);
+    }
+
     @Test
     public void unacknowledgedStanzasAreKeptIfInlineRequestsFail() throws Exception {
         enableStreamManagementInline(SM_ID);
