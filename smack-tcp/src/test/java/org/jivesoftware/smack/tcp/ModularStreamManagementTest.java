@@ -611,6 +611,8 @@ public class ModularStreamManagementTest extends SmackTestSuite {
                                     "Unexpected cause: " + exception.getCause());
                     // The connection was shut down, so that it can be connected again.
                     assertFalse(connection.isConnected());
+                    // The TCP connection of the stream, which the server considers authenticated, was closed.
+                    server.expectEndOfStream();
                 }
 
                 login = connectAndLogin(connection);

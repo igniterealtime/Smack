@@ -143,6 +143,26 @@ final class ScriptedXmppServerStream implements AutoCloseable {
     }
 
     /**
+     * Wait until the client closed the TCP connection, that is, until reading from it reached its end or failed, for
+     * example because the client reset it. This does not wait for the closing stream element of the client.
+     *
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    void expectEndOfStream() throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + TIMEOUT_MILLIS;
+        synchronized (received) {
+            while (!endOfStream) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) {
+                    throw new AssertionError("Timeout while waiting for the client to close the TCP connection."
+                                    + " Received and not consumed: '" + received.substring(consumed) + "'");
+                }
+                received.wait(remaining);
+            }
+        }
+    }
+
+    /**
      * Check if the client sent the given string at any time.
      *
      * @param string the string to look for.
