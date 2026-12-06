@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -40,7 +41,6 @@ import java.nio.file.Paths;
 import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1050,12 +1050,15 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
     public void dataOfCompleteTlsRecordIsNotLostIfFollowedByIncompleteRecord() throws Exception {
         final SSLContext serverSslContext = createServerSslContext();
 
-        // A message whose TLS record is larger than what the transport reads from the socket at once.
-        char[] body = new char[12 * 1024];
-        Arrays.fill(body, 'a');
-        final String largeMessage = "<message from='example.org' id='third'><body>" + new String(body) + "</body></message>";
-
-        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+        // The socket of the server, below its TLS layer.
+        final HoldBackSocket plainSocket = new HoldBackSocket();
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress()) {
+            @Override
+            public Socket accept() throws IOException {
+                implAccept(plainSocket);
+                return plainSocket;
+            }
+        }) {
             FutureTask<SSLSocket> server = acceptAndEstablishTls(serverSocket, serverSslContext);
 
             ModularXmppClientToServerConnectionConfiguration.Builder configurationBuilder = ModularXmppClientToServerConnectionConfiguration.builder()
@@ -1067,57 +1070,101 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
             TLSUtils.disableHostnameVerificationForTlsCertificates(configurationBuilder);
             ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(
                             configurationBuilder.build());
-
-            // Stanza filters are invoked by the thread which reads from the connection. This filter holds this thread
-            // while it processes the first message, so that the TLS records of the messages which the server sends
-            // in the meantime are available at once when the thread continues to read.
-            CountDownLatch firstMessageIsProcessed = new CountDownLatch(1);
-            CountDownLatch continueReading = new CountDownLatch(1);
-            StanzaCollector collector = connection.createStanzaCollector(stanza -> {
-                if (!"first".equals(stanza.getStanzaId())) {
-                    return true;
-                }
-                firstMessageIsProcessed.countDown();
-                try {
-                    continueReading.await(30, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-                return false;
-            });
+            StanzaCollector collector = connection.createStanzaCollector(StanzaTypeFilter.MESSAGE);
 
             connection.connect();
             SSLSocket socket = server.get(30, TimeUnit.SECONDS);
             try {
                 assertTrue(connection.isSecureConnection());
 
-                // Note that every write of the server results in a TLS record of its own.
+                // Every write of the server results in a TLS record of its own. The records of two messages are held
+                // back, so that the test decides how they reach the client.
                 OutputStream outputStream = socket.getOutputStream();
-                String message = "<message from='example.org' id='first'><body>Hi</body></message>";
-                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
-                outputStream.flush();
-                assertTrue(firstMessageIsProcessed.await(30, TimeUnit.SECONDS));
+                plainSocket.holdBack();
+                for (String id : new String[] { "first", "second" }) {
+                    String message = "<message from='example.org' id='" + id + "'><body>Hi</body></message>";
+                    outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                    outputStream.flush();
+                }
+                byte[] records = plainSocket.stopHoldingBack();
+                // The length of a TLS record is in bytes 3 and 4 of its five byte header.
+                int firstRecordLength = 5 + (((records[3] & 0xff) << 8) | (records[4] & 0xff));
+                assertTrue(firstRecordLength < records.length - 1, "The messages are not in records of their own");
 
-                // When the transport continues to read, it gets the complete record of the second message, together
-                // with a part of the record of the third message.
-                message = "<message from='example.org' id='second'><body>Hi</body></message>";
-                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
-                outputStream.flush();
-                outputStream.write(largeMessage.getBytes(StandardCharsets.UTF_8));
-                outputStream.flush();
-                continueReading.countDown();
+                // One write puts the complete record and the incomplete one into the same read of the client.
+                OutputStream networkOutputStream = plainSocket.getOutputStream();
+                networkOutputStream.write(records, 0, records.length - 1);
+                networkOutputStream.flush();
+                Stanza first = collector.nextResult(30_000);
+                assertNotNull(first);
+                assertEquals("first", first.getStanzaId());
 
+                // The last byte is only sent after the first message arrived, as otherwise both writes could end up in
+                // the same read.
+                networkOutputStream.write(records, records.length - 1, 1);
+                networkOutputStream.flush();
                 Stanza second = collector.nextResult(30_000);
                 assertNotNull(second);
                 assertEquals("second", second.getStanzaId());
-                Stanza third = collector.nextResult(30_000);
-                assertNotNull(third);
-                assertEquals("third", third.getStanzaId());
             } finally {
-                continueReading.countDown();
                 collector.cancel();
                 connection.instantShutdown();
                 socket.close();
+            }
+        }
+    }
+
+    /**
+     * A socket which holds back what is written to it, while it is told to do so.
+     */
+    private static final class HoldBackSocket extends Socket {
+        private final ByteArrayOutputStream heldBackData = new ByteArrayOutputStream();
+        private volatile boolean holdBack;
+        private OutputStream outputStream;
+
+        @Override
+        public synchronized OutputStream getOutputStream() throws IOException {
+            // Note that the output stream of the socket is only available once the socket is connected.
+            if (outputStream == null) {
+                final OutputStream socketOutputStream = super.getOutputStream();
+                outputStream = new OutputStream() {
+                    @Override
+                    public void write(int b) throws IOException {
+                        write(new byte[] { (byte) b }, 0, 1);
+                    }
+
+                    @Override
+                    public void write(byte[] b, int off, int len) throws IOException {
+                        if (holdBack) {
+                            synchronized (heldBackData) {
+                                heldBackData.write(b, off, len);
+                            }
+                            return;
+                        }
+                        socketOutputStream.write(b, off, len);
+                    }
+
+                    @Override
+                    public void flush() throws IOException {
+                        if (!holdBack) {
+                            socketOutputStream.flush();
+                        }
+                    }
+                };
+            }
+            return outputStream;
+        }
+
+        private void holdBack() {
+            holdBack = true;
+        }
+
+        private byte[] stopHoldingBack() {
+            holdBack = false;
+            synchronized (heldBackData) {
+                byte[] data = heldBackData.toByteArray();
+                heldBackData.reset();
+                return data;
             }
         }
     }
