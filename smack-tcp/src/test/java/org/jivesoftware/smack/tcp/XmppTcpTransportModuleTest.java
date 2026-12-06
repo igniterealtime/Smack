@@ -337,11 +337,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 final long testThreadId = Thread.currentThread().getId();
                 long disconnectingThreadId = -1;
                 // Holding the monitor of the connection keeps the thread which is going to perform the asynchronous
-                // disconnect from proceeding, until the connection got disconnected and connected again. Note that
-                // connect() releases the monitor if a channel selected callback of the first connection is still
-                // being performed at this point. In this case the thread proceeds while the connection is
-                // disconnected. It must not disconnect the connection once more then, which is what the number of
-                // connectionClosed() invocations tells.
+                // disconnect from proceeding, until the connection got disconnected and connected again.
                 synchronized (connection) {
                     OutputStream outputStream = socket.getOutputStream();
                     outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
@@ -368,9 +364,32 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                     connection.disconnect();
                     assertFalse(connection.isConnected());
 
+                    // connect() releases the monitor of the connection as long as a channel selected callback of the
+                    // first connection is still being performed, which would let the thread proceed while the
+                    // connection is disconnected. Hence wait until the callback finished. A callback of the first
+                    // connection which is invoked later on notices that its selection key is no longer valid before it
+                    // acquires the lock of the callback. Waiting while holding the monitor does not deadlock here: the
+                    // connection is disconnected, hence the callback does not shut it down, and there is no stanza
+                    // listener which could require the monitor.
+                    XmppTcpTransportModule tcpTransportModule = connection.getConnectionModuleFor(
+                                    XmppTcpTransportModuleDescriptor.class);
+                    final long callbackDeadline = System.currentTimeMillis() + 30_000;
+                    while (tcpTransportModule.getTransport().isStillProcessingPreviousConnection()) {
+                        if (System.currentTimeMillis() > callbackDeadline) {
+                            throw new AssertionError("The channel selected callback of the first connection does not finish");
+                        }
+                        Thread.sleep(10);
+                    }
+
                     FutureTask<Socket> secondServer = acceptAndOpenStream(serverSocket);
                     connection.connect();
                     secondSocket = secondServer.get(30, TimeUnit.SECONDS);
+
+                    // The thread did not get the monitor while the connection was disconnected.
+                    ThreadInfo blockedThreadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(disconnectingThreadId);
+                    assertNotNull(blockedThreadInfo);
+                    assertEquals(Thread.State.BLOCKED, blockedThreadInfo.getThreadState());
+                    assertEquals(testThreadId, blockedThreadInfo.getLockOwnerId());
                 }
 
                 // Wait until the thread got the monitor.
