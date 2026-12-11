@@ -42,48 +42,53 @@ public class UserTuneProvider extends ExtensionElementProvider<UserTuneElement> 
             throws XmlPullParserException, IOException, SmackParsingException {
 
         UserTuneElement.Builder builder = UserTuneElement.getBuilder();
-        XmlPullParser.TagEvent tag = parser.nextTag();
         outerloop: while (true) {
-            switch (tag) {
+            XmlPullParser.Event event = parser.next();
+            switch (event) {
             case START_ELEMENT:
-                String name = parser.getName();
-                String namespace = parser.getNamespace();
-                if (!UserTuneElement.NAMESPACE.equals(namespace)) {
-                    continue outerloop;
+                if (!UserTuneElement.NAMESPACE.equals(parser.getNamespace())) {
+                    // Skip the whole element, as the names below are only defined for the user tune namespace.
+                    ParserUtils.forwardToEndTagOfDepth(parser, parser.getDepth());
+                    break;
                 }
-                while (tag == XmlPullParser.TagEvent.START_ELEMENT) {
-                    switch (name) {
-                    case "artist":
-                        builder.setArtist(parser.nextText());
-                        break;
-                    case "length":
-                        builder.setLength(ParserUtils.getIntegerFromNextText(parser));
-                        break;
-                    case "rating":
-                        builder.setRating(ParserUtils.getIntegerFromNextText(parser));
-                        break;
-                    case "source":
-                        builder.setSource(parser.nextText());
-                        break;
-                    case "title":
-                        builder.setTitle(parser.nextText());
-                        break;
-                    case "track":
-                        builder.setTrack(parser.nextText());
-                        break;
-                    case "uri":
-                        URI uri = ParserUtils.getUriFromNextText(parser);
-                        builder.setUri(uri);
-                        break;
-                    }
-                    tag = parser.nextTag();
-                    name = parser.getName();
+                String name = parser.getName();
+                switch (name) {
+                case "artist":
+                    builder.setArtist(parser.nextText());
+                    break;
+                case "length":
+                    builder.setLength(ParserUtils.getIntegerFromNextText(parser));
+                    break;
+                case "rating":
+                    builder.setRating(ParserUtils.getIntegerFromNextText(parser));
+                    break;
+                case "source":
+                    builder.setSource(parser.nextText());
+                    break;
+                case "title":
+                    builder.setTitle(parser.nextText());
+                    break;
+                case "track":
+                    builder.setTrack(parser.nextText());
+                    break;
+                case "uri":
+                    URI uri = ParserUtils.getUriFromNextText(parser);
+                    builder.setUri(uri);
+                    break;
+                default:
+                    // Skip the unknown element together with its content, so that its child elements are not
+                    // mistaken for child elements of the tune element.
+                    ParserUtils.forwardToEndTagOfDepth(parser, parser.getDepth());
+                    break;
                 }
                 break;
             case END_ELEMENT:
                 if (parser.getDepth() == initialDepth) {
                     break outerloop;
                 }
+                break;
+            default:
+                // Catch all for incomplete switch (MissingCasesInEnumSwitch) statement.
                 break;
             }
         }
