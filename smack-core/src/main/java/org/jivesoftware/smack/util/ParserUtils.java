@@ -23,6 +23,7 @@ import java.text.ParseException;
 import java.util.Date;
 import java.util.Locale;
 
+import org.jivesoftware.smack.SmackConfiguration;
 import org.jivesoftware.smack.datatypes.UInt16;
 import org.jivesoftware.smack.datatypes.UInt32;
 import org.jivesoftware.smack.packet.XmlEnvironment;
@@ -87,6 +88,31 @@ public class ParserUtils {
         while (!(event == XmlPullParser.Event.END_ELEMENT && parser.getDepth() == depth)) {
             assert event != XmlPullParser.Event.END_DOCUMENT;
             event = parser.next();
+        }
+    }
+
+    /**
+     * Check that the depth of the element the parser is currently positioned at does not exceed
+     * {@link SmackConfiguration#getMaxElementDepth()}.
+     * <p>
+     * Parsing code which descends recursively into nested elements has to make sure that a remote entity can not
+     * exhaust the stack by sending deeply nested elements. Code which recurses via
+     * {@link org.jivesoftware.smack.provider.Provider#parse(XmlPullParser, XmlEnvironment, JxmppContext)}, for example
+     * by using {@link PacketParserUtils#parseExtensionElement(String, String, XmlPullParser, XmlEnvironment, JxmppContext)},
+     * does not need to do anything, as the check is performed there. All other parsing code which descends recursively
+     * into nested elements must call this method for every element it descends into.
+     * </p>
+     *
+     * @param parser the parser, typically positioned at the start tag of the element which is going to be parsed.
+     * @throws XmlPullParserException if the current depth of the parser exceeds the maximum element depth.
+     * @since 4.5.1
+     */
+    public static void checkElementDepth(XmlPullParser parser) throws XmlPullParserException {
+        final int depth = parser.getDepth();
+        final int maxElementDepth = SmackConfiguration.getMaxElementDepth();
+        if (depth > maxElementDepth) {
+            throw new XmlPullParserException("Element depth " + depth + " exceeds the maximum element depth of "
+                            + maxElementDepth);
         }
     }
 
