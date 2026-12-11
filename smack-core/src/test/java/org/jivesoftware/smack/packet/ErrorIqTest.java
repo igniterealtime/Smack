@@ -23,6 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import javax.xml.namespace.QName;
@@ -31,6 +35,7 @@ import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.test.util.SmackTestUtil;
 import org.jivesoftware.smack.util.PacketParserUtils;
+import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 
 import org.junit.jupiter.api.Test;
@@ -203,6 +208,56 @@ public class ErrorIqTest extends SmackTestSuite {
         String xml = errorIq.toXML(StreamOpen.CLIENT_NAMESPACE).toString();
         assertTrue(xml.contains("service-unavailable"), xml);
         assertEquals("r", errorIq.getStanzaId());
+    }
+
+    /**
+     * The namespace of the child element of the request is chosen by the sender of the request. It has to be escaped
+     * when it is included in the error response. Otherwise the error response is not well-formed, or, even worse,
+     * consists of further elements chosen by the sender of the request, which the connection would send as its own.
+     *
+     * @param parserKind the parser kind.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void errorResponseEscapesNamespaceOfRequestChild(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws Exception {
+        List<String> namespaces = Arrays.asList(
+                        "a'b",
+                        "a&b<c>d\"e",
+                        "a'/></iq><message to='victim@example.org'><body>injected</body></message>"
+                                        + "<iq type='error' id='z'><x xmlns='b");
+        for (String namespace : namespaces) {
+            String requestXml = "<iq xmlns='jabber:client' type='get' id='r' from='x@y.example/z'>"
+                            + "<x xmlns='" + StringUtils.escapeForXmlAttributeApos(namespace) + "'/>"
+                            + "</iq>";
+            IQ request = parseRequest(requestXml, parserKind);
+            assertEquals(new QName(namespace, "x"), request.getChildElementQName());
+
+            ErrorIQ errorIq = IQ.createErrorResponse(request, StanzaError.Condition.service_unavailable);
+            String errorIqXml = errorIq.toXML(StreamOpen.CLIENT_NAMESPACE).toString();
+
+            // Parse the error response as part of a stream, to determine the elements it consists of.
+            XmlPullParser parser = SmackTestUtil.getParserFor(
+                            "<stream xmlns='jabber:client'>" + errorIqXml + "</stream>", parserKind);
+            final int streamDepth = parser.getDepth();
+            List<String> streamElements = new ArrayList<>();
+            String childNamespace = null;
+            XmlPullParser.Event event;
+            while ((event = parser.next()) != XmlPullParser.Event.END_DOCUMENT) {
+                if (event != XmlPullParser.Event.START_ELEMENT) {
+                    continue;
+                }
+                if (parser.getDepth() == streamDepth + 1) {
+                    streamElements.add(parser.getName());
+                } else if (parser.getDepth() == streamDepth + 2 && parser.getName().equals("x")) {
+                    childNamespace = parser.getNamespace();
+                }
+            }
+
+            assertEquals(Collections.singletonList("iq"), streamElements, errorIqXml);
+            assertEquals(namespace, childNamespace, errorIqXml);
+        }
     }
 
     /**
