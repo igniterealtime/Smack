@@ -22,6 +22,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
+import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -1181,8 +1182,16 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                     return;
                 }
 
+                Exception connectionException = e;
+                if (e instanceof UncheckedIOException) {
+                    // An I/O exception which was thrown where no checked exception could be thrown, for example
+                    // because the connection got lost while the remainder of an unparsable stanza was skipped.
+                    // Report the I/O exception itself, like the ones which are thrown while reading other elements.
+                    connectionException = ((UncheckedIOException) e).getCause();
+                }
+
                 // Close the connection and notify connection listeners of the error.
-                notifyConnectionError(e);
+                notifyConnectionError(connectionException);
             }
         }
     }
