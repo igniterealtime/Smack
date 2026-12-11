@@ -561,4 +561,11 @@
         <className>org.jivesoftware.smackx.sharedgroups.packet.SharedGroupsInfo$Provider</className>
     </iqProvider>
 
+    <!-- In-Band Real Time Text (XEP-0301) -->
+    <extensionProvider>
+        <elementName>rtt</elementName>
+        <namespace>urn:xmpp:rtt:0</namespace>
+        <className>org.jivesoftware.smackx.rtt.provider.RttProvider</className>
+    </extensionProvider>
+
 </smackProviders>
