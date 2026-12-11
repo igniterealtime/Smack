@@ -383,6 +383,47 @@ public class XmlPullParserTest {
         }
     }
 
+    /**
+     * The number of references to the predefined entities within a document must not be limited: with some connection
+     * types, the document is the whole stream. The StAX parser of the JDK limits it to 100000 by default since Java 24.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws XmlPullParserException if the parser fails.
+     * @throws IOException if an I/O error occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testManyPredefinedEntityReferences(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException {
+        final int elements = 120;
+        final int referencesPerElement = 1000;
+        StringBuilder xml = new StringBuilder("<outer>");
+        for (int i = 0; i < elements; i++) {
+            // References within an attribute value and within the text of an element.
+            xml.append("<element attribute='");
+            for (int j = 0; j < referencesPerElement / 2; j++) {
+                xml.append("&apos;");
+            }
+            xml.append("'>");
+            for (int j = 0; j < referencesPerElement / 2; j++) {
+                xml.append("&amp;");
+            }
+            xml.append("</element>");
+        }
+        xml.append("</outer>");
+
+        XmlPullParser parser = SmackTestUtil.getParserFor(xml.toString(), parserKind);
+        int parsedElements = 0;
+        while (parser.next() == XmlPullParser.Event.START_ELEMENT) {
+            assertEquals("element", parser.getName());
+            assertEquals(referencesPerElement / 2, parser.getAttributeValue(0).length());
+            assertEquals(referencesPerElement / 2, parser.nextText().length());
+            parsedElements++;
+        }
+        assertEquals(elements, parsedElements);
+        assertEquals("outer", parser.getName());
+    }
+
     private static void assertAttributeHolds(XmlPullParser parser, int attributeIndex, String expectedLocalpart,
                     String expectedPrefix, String expectedNamespace) {
         QName qname = parser.getAttributeQName(attributeIndex);

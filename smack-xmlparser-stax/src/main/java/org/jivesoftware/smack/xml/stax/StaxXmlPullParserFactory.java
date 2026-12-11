@@ -32,12 +32,12 @@ public class StaxXmlPullParserFactory implements XmlPullParserFactory {
     private static final Logger LOGGER = Logger.getLogger(StaxXmlPullParserFactory.class.getName());
 
     /**
-     * The names of the property of the JDK's StAX implementation which limits the depth of the elements, in the order
-     * in which they are tried: the current name, followed by the legacy name, which is the only one Java 11 supports.
+     * The prefixes of the names of the properties for the limits of the JDK's StAX implementation, in the order in
+     * which they are tried: the current one, followed by the legacy one, which is the only one Java 11 supports.
      */
-    private static final String[] JDK_MAX_ELEMENT_DEPTH_PROPERTIES = {
-        "jdk.xml.maxElementDepth",
-        "http://www.oracle.com/xml/jaxp/properties/maxElementDepth",
+    private static final String[] JDK_LIMIT_PROPERTY_PREFIXES = {
+        "jdk.xml.",
+        "http://www.oracle.com/xml/jaxp/properties/",
     };
 
     private static final XMLInputFactory xmlInputFactory = XMLInputFactory.newInstance();
@@ -61,7 +61,29 @@ public class StaxXmlPullParserFactory implements XmlPullParserFactory {
         // else it does with deeply nested elements is iterative. Therefore lift the limit of the JDK for the parsers
         // created by this factory, where zero means that there is no limit. Note that a value set via the API of the
         // factory takes precedence over the jdk.xml.maxElementDepth system property.
-        for (String property : JDK_MAX_ELEMENT_DEPTH_PROPERTIES) {
+        liftJdkLimit("maxElementDepth");
+
+        // The StAX parser of the JDK also limits the size of the entities: it counts every reference to one of the
+        // predefined entities, like &amp; or &apos;, against the limit for the size of a general entity and against
+        // the limit for the total size of all entities, accumulated over the whole document. With
+        // XMPPTCPConnection, the document is the whole stream. Since Java 24, both limits default to 100000, before
+        // the total limit was 50000000. Once the references within a stream exceed a limit, the parser throws, and
+        // the connection is closed. This happens sooner or later for every stream, and a remote entity can provoke
+        // it with a few stanzas. As DTDs are not supported, no entities can be declared, hence these limits protect
+        // against nothing here. Therefore lift them too.
+        liftJdkLimit("maxGeneralEntitySizeLimit");
+        liftJdkLimit("totalEntitySizeLimit");
+    }
+
+    /**
+     * Lift a limit of the JDK's StAX implementation for the parsers created by this factory, by setting it to zero,
+     * which means that there is no limit.
+     *
+     * @param limit the name of the limit, without the prefix of the property.
+     */
+    private static void liftJdkLimit(String limit) {
+        for (String prefix : JDK_LIMIT_PROPERTY_PREFIXES) {
+            String property = prefix + limit;
             if (!xmlInputFactory.isPropertySupported(property)) {
                 // Either a Java version which does not know this name of the property, or the factory is not the
                 // one of the JDK's StAX implementation.
