@@ -32,6 +32,7 @@ import javax.xml.XMLConstants;
 import javax.xml.namespace.QName;
 
 import org.jivesoftware.smack.test.util.SmackTestUtil;
+import org.jivesoftware.smack.util.ParserUtils;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -202,12 +203,156 @@ public class XmlPullParserTest {
     @EnumSource(SmackTestUtil.XmlPullParserKind.class)
     public void testNextTextOnEmptyElement(SmackTestUtil.XmlPullParserKind parserKind)
                     throws XmlPullParserException, IOException {
-        String[] emptyElementStream = Stream.of().toArray(String[]::new);
+        String[] emptyElementStream = Stream.of("<e/>", "<e></e>").toArray(String[]::new);
         for (String emptyElement : emptyElementStream) {
             XmlPullParser parser = SmackTestUtil.getParserFor(emptyElement, parserKind);
             assertEquals(XmlPullParser.Event.START_ELEMENT, parser.getEventType());
             assertEquals("", parser.nextText());
+            assertEquals(XmlPullParser.Event.END_ELEMENT, parser.getEventType());
+            assertEquals(1, parser.getDepth());
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testNextTextOnWhitespaceOnlyElement(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException {
+        String element = "<e>  \n </e>";
+        XmlPullParser parser = SmackTestUtil.getParserFor(element, parserKind);
+        assertEquals("  \n ", parser.nextText());
+        assertEquals(XmlPullParser.Event.END_ELEMENT, parser.getEventType());
+        assertEquals(1, parser.getDepth());
+    }
+
+    /**
+     * Character data, CDATA sections and character and predefined entity references form the text of an element, while
+     * comments and processing instructions are not part of it.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws XmlPullParserException if the parser fails.
+     * @throws IOException if an I/O error occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testNextTextCdataCommentProcessingInstructionAndReferences(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException {
+        String xml = "<outer><e>a<![CDATA[<b>&]]>c<!-- x -->d<?pi y?>e&amp;&#65;</e><sibling>s</sibling></outer>";
+        XmlPullParser parser = SmackTestUtil.getParserFor(xml, parserKind);
+        assertEquals(XmlPullParser.Event.START_ELEMENT, parser.next());
+        assertEquals("e", parser.getName());
+        final int elementDepth = parser.getDepth();
+        assertEquals(2, elementDepth);
+
+        assertEquals("a<b>&cde&A", parser.nextText());
+        assertEquals(XmlPullParser.Event.END_ELEMENT, parser.getEventType());
+        assertEquals("e", parser.getName());
+        assertEquals(elementDepth, parser.getDepth());
+
+        assertEquals(XmlPullParser.Event.START_ELEMENT, parser.next());
+        assertEquals("sibling", parser.getName());
+        assertEquals(elementDepth, parser.getDepth());
+        assertEquals("s", parser.nextText());
+        assertEquals(elementDepth, parser.getDepth());
+
+        assertEquals(XmlPullParser.Event.END_ELEMENT, parser.next());
+        assertEquals("outer", parser.getName());
+        assertEquals(elementDepth - 1, parser.getDepth());
+    }
+
+    /**
+     * If nextText() fails because the element has a child element, then the parser is on the start tag of this child
+     * element, and its depth has to reflect that. Otherwise the remainder of the element can not be skipped based on
+     * the depth.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws XmlPullParserException if the parser fails.
+     * @throws IOException if an I/O error occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testDepthAfterNextTextEncounteredChildElement(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException {
+        String xml = "<outer><element>t<child><x/></child></element><sibling/></outer>";
+        assertDepthAfterNextTextEncounteredChildElement(xml, parserKind);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testDepthAfterNextTextEncounteredChildElementAfterComment(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException {
+        String xml = "<outer><element><!-- comment --><child><x/></child></element><sibling/></outer>";
+        assertDepthAfterNextTextEncounteredChildElement(xml, parserKind);
+    }
+
+    private static void assertDepthAfterNextTextEncounteredChildElement(String xml,
+                    SmackTestUtil.XmlPullParserKind parserKind) throws XmlPullParserException, IOException {
+        XmlPullParser parser = SmackTestUtil.getParserFor(xml, parserKind);
+        assertEquals(XmlPullParser.Event.START_ELEMENT, parser.next());
+        assertEquals("element", parser.getName());
+        final int elementDepth = parser.getDepth();
+        assertEquals(2, elementDepth);
+
+        assertThrows(XmlPullParserException.class, () -> parser.nextText());
+        assertEquals(XmlPullParser.Event.START_ELEMENT, parser.getEventType());
+        assertEquals("child", parser.getName());
+        assertEquals(elementDepth + 1, parser.getDepth());
+
+        ParserUtils.forwardToEndTagOfDepth(parser, elementDepth);
+        assertEquals(XmlPullParser.Event.END_ELEMENT, parser.getEventType());
+        assertEquals("element", parser.getName());
+        assertEquals(elementDepth, parser.getDepth());
+
+        assertEquals(XmlPullParser.Event.START_ELEMENT, parser.next());
+        assertEquals("sibling", parser.getName());
+        assertEquals(elementDepth, parser.getDepth());
+
+        assertEquals(XmlPullParser.Event.END_ELEMENT, parser.next());
+        assertEquals("sibling", parser.getName());
+        assertEquals(XmlPullParser.Event.END_ELEMENT, parser.next());
+        assertEquals("outer", parser.getName());
+        assertEquals(elementDepth - 1, parser.getDepth());
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testNextTextUnresolvedEntityReference(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException {
+        String element = "<e>x&foo;y</e>";
+        XmlPullParser parser = SmackTestUtil.getParserFor(element, parserKind);
+        assertThrows(XmlPullParserException.class, () -> parser.nextText());
+    }
+
+    /**
+     * Invoking nextText() while the parser is not on a start tag fails without moving the parser.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws XmlPullParserException if the parser fails.
+     * @throws IOException if an I/O error occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testNextTextNotOnStartElementDoesNotMoveParser(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException {
+        String xml = "<outer><element>Element text</element><sibling/></outer>";
+        XmlPullParser parser = SmackTestUtil.getParserFor(xml, parserKind);
+        assertEquals(XmlPullParser.Event.START_ELEMENT, parser.next());
+        final int elementDepth = parser.getDepth();
+
+        assertEquals(XmlPullParser.Event.TEXT_CHARACTERS, parser.next());
+        assertThrows(XmlPullParserException.class, () -> parser.nextText());
+        assertEquals(XmlPullParser.Event.TEXT_CHARACTERS, parser.getEventType());
+        assertEquals("Element text", parser.getText());
+        assertEquals(elementDepth, parser.getDepth());
+
+        assertEquals(XmlPullParser.Event.END_ELEMENT, parser.next());
+        assertThrows(XmlPullParserException.class, () -> parser.nextText());
+        assertEquals(XmlPullParser.Event.END_ELEMENT, parser.getEventType());
+        assertEquals("element", parser.getName());
+        assertEquals(elementDepth, parser.getDepth());
+
+        assertEquals(XmlPullParser.Event.START_ELEMENT, parser.next());
+        assertEquals("sibling", parser.getName());
+        assertEquals(elementDepth, parser.getDepth());
     }
 
     @ParameterizedTest

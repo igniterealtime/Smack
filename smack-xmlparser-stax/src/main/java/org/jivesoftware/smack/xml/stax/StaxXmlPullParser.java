@@ -210,18 +210,50 @@ public final class StaxXmlPullParser implements XmlPullParser {
 
     @Override
     public String nextText() throws IOException, XmlPullParserException {
-        final String nextText;
-        try {
-            nextText = xmlStreamReader.getElementText();
-        } catch (XMLStreamException e) {
-            throw new XmlPullParserException(e);
+        if (xmlStreamReader.getEventType() != XMLStreamConstants.START_ELEMENT) {
+            throw new XmlPullParserException("Parser must be on a start tag to read the text of an element");
         }
 
-        // XMLStreamReader.getElementText() will forward to the next END_ELEMENT, hence we need to set
-        // delayedDepthDecrement to true.
-        delayedDepthDecrement = true;
+        // We do not use XMLStreamReader.getElementText() here, because it does not allow us to keep track of the depth
+        // if it throws: Depending on the reason, the reader is then either still on the start tag of the element or
+        // already on the start tag of a child element.
+        StringBuilder text = new StringBuilder();
+        while (true) {
+            int staxEventInt;
+            try {
+                staxEventInt = xmlStreamReader.next();
+            } catch (XMLStreamException e) {
+                throw new XmlPullParserException(e);
+            }
 
-        return nextText;
+            switch (staxEventInt) {
+            case XMLStreamConstants.CHARACTERS:
+            case XMLStreamConstants.CDATA:
+            case XMLStreamConstants.SPACE:
+                text.append(xmlStreamReader.getText());
+                break;
+            case XMLStreamConstants.PROCESSING_INSTRUCTION:
+            case XMLStreamConstants.COMMENT:
+                break;
+            case XMLStreamConstants.END_ELEMENT:
+                delayedDepthDecrement = true;
+                return text.toString();
+            case XMLStreamConstants.START_ELEMENT:
+                // The reader is now on the start tag of a child element, which has to be accounted for. Otherwise the
+                // depth would be off by one from here on, and code which skips the remainder of an element based on
+                // the depth would stop one end tag too early, that is, within the element it was supposed to skip.
+                // Note that there is no pending delayed depth decrement at this point, because we started on a start
+                // tag and did not encounter an end tag, hence there is no need to invoke preNextEvent().
+                depth++;
+                throw new XmlPullParserException(
+                                "Element is not a text-only element, encountered the start tag of the child element '"
+                                                + xmlStreamReader.getLocalName() + "'");
+            default:
+                // For example an entity reference or the end of the document.
+                throw new XmlPullParserException(
+                                "Unexpected StAX event " + staxEventInt + " while reading the text of an element");
+            }
+        }
     }
 
     @Override
