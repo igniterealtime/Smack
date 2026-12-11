@@ -96,7 +96,9 @@ public class StreamInitiationProvider extends IqProvider<StreamInitiation> {
                             fileSize = Long.parseLong(size);
                         }
                         catch (NumberFormatException e) {
-                            LOGGER.log(Level.SEVERE, "Failed to parse file size from " + fileSize, e);
+                            // Not logged at a higher level, as the remote entity chooses the number of file
+                            // elements.
+                            LOGGER.log(Level.FINE, "Failed to parse file size from " + size, e);
                         }
                     }
 
