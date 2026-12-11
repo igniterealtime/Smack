@@ -467,11 +467,18 @@ public class PacketParserUtils {
                 // Otherwise, it must be a packet extension.
                     // Be extra robust: Skip PacketExtensions that cause Exceptions, instead of
                     // failing completely here. See SMACK-390 for more information.
+                    final int extensionDepth = parser.getDepth();
                     try {
                         XmlElement extensionElement = parseExtensionElement(elementName, namespace, parser, presenceXmlEnvironment, jxmppContext);
                         presence.addExtension(extensionElement);
                     } catch (Exception e) {
                         LOGGER.log(Level.WARNING, "Failed to parse extension element in Presence stanza: " + presence, e);
+                        // Skip the remainder of the extension element, as otherwise its content would be processed
+                        // as content of the presence. Nothing must be done if the parser already left the element,
+                        // as forwarding would then consume what follows the element.
+                        if (parser.getDepth() >= extensionDepth) {
+                            ParserUtils.forwardToEndTagOfDepth(parser, extensionDepth);
+                        }
                     }
                     break;
                 }
