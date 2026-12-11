@@ -24,6 +24,6 @@ public class FormFieldRegistryTest {
 
     @Test
     public void testLoadedEntries() {
-        assertEquals(41, FormFieldRegistry.getLoadedFieldEntires());
+        assertEquals(198, FormFieldRegistry.getLoadedFieldEntries());
     }
 }
