@@ -64,7 +64,9 @@ public class ForwardedProvider extends ExtensionElementProvider<Forwarded<?>> {
                     if (DelayInformation.NAMESPACE.equals(namespace)) {
                         di = DelayInformationProvider.INSTANCE.parse(parser, parser.getDepth(), null, null);
                     } else {
-                        LOGGER.warning("Namespace '" + namespace + "' does not match expected namespace '"
+                        // Unknown child elements are not logged at a higher level, as the remote entity chooses
+                        // their number.
+                        LOGGER.fine("Namespace '" + namespace + "' does not match expected namespace '"
                                         + DelayInformation.NAMESPACE + "'");
                     }
                     break;
@@ -72,7 +74,7 @@ public class ForwardedProvider extends ExtensionElementProvider<Forwarded<?>> {
                     packet = PacketParserUtils.parseMessage(parser, xmlEnvironment, jxmppContext);
                     break;
                 default:
-                    LOGGER.warning("Unsupported forwarded packet type: " + name);
+                    LOGGER.fine("Unsupported forwarded packet type: " + name);
                 }
                 break;
             case END_ELEMENT:
