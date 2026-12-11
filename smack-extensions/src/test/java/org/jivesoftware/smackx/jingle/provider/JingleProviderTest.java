@@ -20,14 +20,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.logging.Level;
 
 import org.jivesoftware.smack.packet.StandardExtensionElement;
 import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.parsing.SmackParsingException;
+import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestUtil;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.jingle.element.Jingle;
+import org.jivesoftware.smackx.jingle.element.JingleAction;
+import org.jivesoftware.smackx.jingle.element.JingleContent;
 import org.jivesoftware.smackx.jingle.element.JingleContentDescription;
 import org.jivesoftware.smackx.jingle.element.JingleContentTransport;
 import org.jivesoftware.smackx.jingle.element.JingleReason;
@@ -128,6 +133,61 @@ public class JingleProviderTest {
         StandardExtensionElement extraElement = (StandardExtensionElement) element;
         assertEquals("https://example.org", extraElement.getNamespace());
         assertEquals("bar", extraElement.getAttributes().get("foo"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testManyUnknownJingleChildElements(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, SmackParsingException {
+        StringBuilder xml = new StringBuilder();
+        xml.append("<iq from='juliet@capulet.lit/balcony'"
+                        +      " id='le71fa63'"
+                        +      " to='romeo@montague.lit/orchard'"
+                        +      " type='set'>"
+                        +    "<jingle xmlns='urn:xmpp:jingle:1'"
+                        +            " action='session-info'"
+                        +            " sid='a73sjjvkla37jfea'>");
+        for (int i = 0; i < 1000; i++) {
+            xml.append("<foo/>");
+        }
+        xml.append("</jingle></iq>");
+
+        Jingle jingle;
+        int logRecordCount;
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(JingleProvider.class, Level.INFO)) {
+            jingle = SmackTestUtil.parse(xml, JingleProvider.class, parserKind);
+            logRecordCount = counter.getCount();
+        }
+
+        // The sender chooses the number of child elements, hence it must not determine the number of log records.
+        assertEquals(0, logRecordCount);
+
+        assertEquals(JingleAction.session_info, jingle.getAction());
+        assertEquals("a73sjjvkla37jfea", jingle.getSid());
+        assertTrue(jingle.getContents().isEmpty());
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testManyUnknownJingleContentChildElements(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, SmackParsingException {
+        String[] unknownChildElements = new String[1000];
+        Arrays.fill(unknownChildElements, "<foo/>");
+        CharSequence xml = createTestJingle(unknownChildElements);
+
+        Jingle jingle;
+        int logRecordCount;
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(JingleProvider.class, Level.INFO)) {
+            jingle = SmackTestUtil.parse(xml, JingleProvider.class, parserKind);
+            logRecordCount = counter.getCount();
+        }
+
+        // The sender chooses the number of child elements, hence it must not determine the number of log records.
+        assertEquals(0, logRecordCount);
+
+        JingleContent content = jingle.getSoleContentOrThrow();
+        assertEquals("a-file-offer", content.getName());
+        assertEquals(JingleContent.Senders.initiator, content.getSenders());
     }
 
     private static CharSequence createTestJingle(String... childs) throws XmlPullParserException, IOException {
