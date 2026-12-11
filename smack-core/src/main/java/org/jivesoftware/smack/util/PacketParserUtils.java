@@ -431,6 +431,10 @@ public class PacketParserUtils {
 
         presence.ofType(type);
 
+        // The number of extension elements is chosen by the remote entity. Hence only the first one which fails to
+        // parse is logged at a level which is published by default.
+        boolean extensionElementParsingFailureLogged = false;
+
         // Parse sub-elements
         outerloop: while (true) {
             XmlPullParser.Event eventType = parser.next();
@@ -453,9 +457,10 @@ public class PacketParserUtils {
                     } else {
                         // Some implementations send presence stanzas with a
                         // '<show />' element, which is a invalid XMPP presence
-                        // stanza according to RFC 6121 4.7.2.1
-                        LOGGER.warning("Empty or null mode text in presence show element form "
-                                        + presence
+                        // stanza according to RFC 6121 4.7.2.1. This is not logged at a higher level, as the
+                        // remote entity chooses the number of those elements.
+                        LOGGER.fine("Empty or null mode text in presence show element from '"
+                                        + presence.getFrom()
                                         + "' which is invalid according to RFC6121 4.7.2.1");
                     }
                     break;
@@ -472,7 +477,9 @@ public class PacketParserUtils {
                         XmlElement extensionElement = parseExtensionElement(elementName, namespace, parser, presenceXmlEnvironment, jxmppContext);
                         presence.addExtension(extensionElement);
                     } catch (Exception e) {
-                        LOGGER.log(Level.WARNING, "Failed to parse extension element in Presence stanza: " + presence, e);
+                        Level level = extensionElementParsingFailureLogged ? Level.FINE : Level.WARNING;
+                        extensionElementParsingFailureLogged = true;
+                        LOGGER.log(level, "Failed to parse extension element in Presence stanza from " + presence.getFrom(), e);
                         // Skip the remainder of the extension element, as otherwise its content would be processed
                         // as content of the presence. Nothing must be done if the parser already left the element,
                         // as forwarding would then consume what follows the element.
