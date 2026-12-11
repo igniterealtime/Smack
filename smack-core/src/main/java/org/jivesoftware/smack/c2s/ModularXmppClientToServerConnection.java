@@ -728,6 +728,12 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             // provider, must not propagate. It would terminate the thread and leave this connection in limbo.
             LOGGER.log(Level.WARNING, "Runtime exception while processing an incoming element of " + this, e);
             notifyConnectionError(e);
+        } catch (Error e) {
+            // The same applies to an error, for example a StackOverflowError caused by a deeply nested element, or an
+            // AssertionError. A connection error has to be an exception, hence the error is wrapped.
+            LOGGER.log(Level.SEVERE, "Error while processing an incoming element of " + this, e);
+            notifyConnectionError(new IllegalStateException(
+                            "Processing an incoming element of " + this + " failed with " + e, e));
         }
     }
 
