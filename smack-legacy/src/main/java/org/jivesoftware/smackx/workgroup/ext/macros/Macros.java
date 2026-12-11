@@ -24,6 +24,7 @@ import org.jivesoftware.smack.packet.IqData;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.provider.IqProvider;
 import org.jivesoftware.smack.util.PacketParserUtils;
+import org.jivesoftware.smack.util.ParserUtils;
 import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
@@ -155,6 +156,10 @@ public class Macros extends IQ {
         }
 
         public MacroGroup parseMacroGroup(XmlPullParser parser) throws XmlPullParserException, IOException {
+            // This method invokes itself for every nested macro group. Bound the recursion, so that deeply nested
+            // macro groups can not exhaust the stack.
+            ParserUtils.checkElementDepth(parser);
+
             MacroGroup group = new MacroGroup();
 
             boolean done = false;

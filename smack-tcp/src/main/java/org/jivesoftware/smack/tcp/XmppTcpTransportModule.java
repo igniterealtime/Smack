@@ -732,6 +732,14 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             LOGGER.log(Level.WARNING, "Runtime exception in the channel selected callback of " + this, e);
             connectionInternal.notifyConnectionError(e);
             return;
+        } catch (Error e) {
+            // The same applies to an error, for example an AssertionError: it would terminate the reactor thread, and
+            // this connection would never be selected again, as the interest ops of its selection key stay cleared.
+            // A connection error has to be an exception, hence the error is wrapped.
+            LOGGER.log(Level.SEVERE, "Error in the channel selected callback of " + this, e);
+            connectionInternal.notifyConnectionError(new IllegalStateException(
+                            "The channel selected callback of " + this + " failed with " + e, e));
+            return;
         } finally {
             totalBytesWritten += callbackBytesWritten;
             totalBytesRead += callbackBytesRead;

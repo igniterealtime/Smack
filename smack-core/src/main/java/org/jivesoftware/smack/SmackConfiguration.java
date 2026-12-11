@@ -71,6 +71,8 @@ public final class SmackConfiguration {
     private static int defaultPacketReplyTimeout = 5000;
     private static int packetCollectorSize = 5000;
 
+    private static volatile int maxElementDepth = 128;
+
     private static List<String> defaultMechs = new ArrayList<>();
 
     private static JxmppContext defaultJxmppContext = JxmppContext.getDefaultContext();
@@ -178,6 +180,51 @@ public final class SmackConfiguration {
      */
     public static void setStanzaCollectorSize(int collectorSize) {
         packetCollectorSize = collectorSize;
+    }
+
+    /**
+     * Returns the maximum depth of an XML element which Smack's providers descend into. The default value is 128.
+     * <p>
+     * The depth of an element is the one reported by
+     * {@link org.jivesoftware.smack.xml.XmlPullParser#getDepth()}: the stream element has depth 1, stanzas and
+     * the other top level stream elements have depth 2, their child elements have depth 3, and so on. This holds for
+     * all connection types. An element which is parsed stand-alone, and not as part of a stream, has depth 1.
+     * </p>
+     * <p>
+     * The limit exists because providers descend recursively into nested elements. Without it, a remote entity could
+     * send an element which is nested so deep that parsing it exhausts the stack of the thread which parses. If an
+     * element exceeds the limit, then the stanza which contains it is treated like any other stanza which could not be
+     * parsed, see {@link ParsingExceptionCallback}. The exception are the extension elements of a presence: a presence
+     * is delivered without an extension element which contains an element that exceeds the limit, like it is delivered
+     * without any other extension element which could not be parsed, and the callback is not invoked.
+     * </p>
+     *
+     * @return the maximum element depth.
+     * @see #setMaxElementDepth(int)
+     * @since 4.5.1
+     */
+    public static int getMaxElementDepth() {
+        return maxElementDepth;
+    }
+
+    /**
+     * Sets the maximum depth of an XML element which Smack's providers descend into. See
+     * {@link #getMaxElementDepth()} for how the depth is determined and what happens if an element exceeds it.
+     * <p>
+     * Note that a very large value effectively disables the protection this limit provides: how deep providers can
+     * descend before the stack is exhausted depends on the stack size of the thread which parses.
+     * </p>
+     *
+     * @param maxElementDepth the maximum element depth, must be greater than zero.
+     * @throws IllegalArgumentException if the given value is smaller than one.
+     * @see #getMaxElementDepth()
+     * @since 4.5.1
+     */
+    public static void setMaxElementDepth(int maxElementDepth) {
+        if (maxElementDepth < 1) {
+            throw new IllegalArgumentException("The maximum element depth must be greater than zero, but is " + maxElementDepth);
+        }
+        SmackConfiguration.maxElementDepth = maxElementDepth;
     }
 
     /**

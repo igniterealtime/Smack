@@ -447,7 +447,9 @@ public class XmlStringBuilder implements Appendable, CharSequence, Element {
 
         private XmlNsAttribute(String value) {
             this.value = StringUtils.requireNotNullNorEmpty(value, "Value must not be null");
-            this.xmlFragment = " xmlns='" + value + '\'';
+            // The namespace has to be escaped like the value of any other attribute: it may originate from a remote
+            // entity, for example if the child element of an IQ request is included in the error response.
+            this.xmlFragment = " xmlns='" + StringUtils.escapeForXmlAttributeApos(value) + '\'';
         }
 
         @Override

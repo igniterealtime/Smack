@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -45,6 +46,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -64,6 +67,7 @@ import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.TLSUtils;
 
@@ -264,6 +268,138 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
             } finally {
                 connection.instantShutdown();
             }
+        }
+    }
+
+    /**
+     * An error, in contrast to an exception, which is thrown within the channel selected callback, but not while an
+     * incoming element is processed, must be reported as connection error too, and must not terminate the reactor
+     * thread. An example is an outgoing element which throws an error when it is serialized.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void errorInChannelSelectedCallbackIsReportedAsConnectionError() throws Exception {
+        final AssertionError toXmlError = new AssertionError("Deliberately thrown by test nonza");
+        final Nonza throwingNonza = new Nonza() {
+            @Override
+            public String getElementName() {
+                return "throwing";
+            }
+
+            @Override
+            public String getNamespace() {
+                return "https://igniterealtime.org/projects/smack/test";
+            }
+
+            @Override
+            public CharSequence toXML(XmlEnvironment xmlEnvironment) {
+                throw toXmlError;
+            }
+        };
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                // The nonza is serialized by the thread which writes to the connection.
+                connection.sendNonza(throwingNonza);
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertInstanceOf(IllegalStateException.class, exception);
+                assertSame(toXmlError, exception.getCause());
+                assertFalse(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+
+            assertFurtherConnectionCanLogin(serverSocket);
+        }
+    }
+
+    /**
+     * An error, in contrast to an exception, which is thrown while an incoming element is processed, for example an
+     * AssertionError thrown by a stanza filter, must be reported as connection error too. And it especially must not
+     * terminate the reactor thread, which also serves the other connections.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void errorWhileProcessingElementIsReportedAsConnectionError() throws Exception {
+        final AssertionError filterError = new AssertionError("Deliberately thrown by test stanza filter");
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                        LogRecordCounter transportLogRecords = LogRecordCounter.attachTo(XmppTcpTransportModule.class, Level.SEVERE)) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            // Stanza filters are invoked by the thread which reads from the connection.
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                throw filterError;
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertInstanceOf(IllegalStateException.class, exception);
+                assertSame(filterError, exception.getCause());
+                assertFalse(connection.isConnected());
+
+                // The connection has to report the error itself, as it is not necessarily the TCP transport which
+                // invokes it. Hence the error must not get as far as the channel selected callback of the transport,
+                // which would log and report it as well.
+                for (LogRecord logRecord : transportLogRecords.getRecords()) {
+                    assertNotSame(filterError, logRecord.getThrown());
+                }
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+
+            assertFurtherConnectionCanLogin(serverSocket);
+        }
+    }
+
+    /**
+     * Assert that the reactor still serves connections, by connecting a further connection to the given server socket
+     * and logging it in.
+     *
+     * @param serverSocket the server socket.
+     * @throws Exception if an exception occurs.
+     */
+    private static void assertFurtherConnectionCanLogin(ServerSocket serverSocket) throws Exception {
+        FutureTask<Socket> server = acceptAndLogin(serverSocket);
+        ModularXmppClientToServerConnection connection = createConnectionWithAnonymousLogin(serverSocket);
+        // The machine may be loaded, do not let connect() and login() fail because the scripted server was slow.
+        connection.setReplyTimeout(30_000);
+        try {
+            connection.connect();
+            connection.login();
+            assertTrue(connection.isAuthenticated());
+            server.get(30, TimeUnit.SECONDS).close();
+        } finally {
+            connection.instantShutdown();
         }
     }
 

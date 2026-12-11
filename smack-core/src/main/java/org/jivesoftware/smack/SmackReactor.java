@@ -378,10 +378,11 @@ public class SmackReactor {
             ChannelSelectedCallback channelSelectedCallback = selectionKeyAttachment.channelSelectedCallback;
             try {
                 channelSelectedCallback.onChannelSelected(channel, selectionKey);
-            } catch (RuntimeException e) {
-                // A callback is supposed to handle its exceptions. This is the last line of defense, as the reactor
-                // threads are shared: an exception of one callback must not terminate the thread, which also serves
-                // the other channels.
+            } catch (RuntimeException | Error e) {
+                // A callback is supposed to handle its exceptions and errors. This is the last line of defense, as
+                // the reactor threads are shared: an exception or error of one callback must not terminate the
+                // thread, which also serves the other channels. And the interest ops of the remaining selected keys
+                // are already cleared, hence their channels would never be selected again.
                 LOGGER.log(Level.SEVERE, "The channel selected callback of " + channel + " threw", e);
             }
         }

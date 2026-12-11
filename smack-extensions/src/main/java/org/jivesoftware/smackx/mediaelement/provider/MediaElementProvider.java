@@ -52,7 +52,8 @@ public class MediaElementProvider extends FormFieldChildElementProvider<MediaEle
         if (height != null && width != null) {
             mediaElementBuilder.setHeightAndWidth(height, width);
         } else if (height != null || width != null) {
-            LOGGER.warning("Only one of height and width set while parsing media element");
+            // Not logged at a higher level, as the remote entity chooses the number of media elements.
+            LOGGER.fine("Only one of height and width set while parsing media element");
         }
 
         outerloop: while (true) {

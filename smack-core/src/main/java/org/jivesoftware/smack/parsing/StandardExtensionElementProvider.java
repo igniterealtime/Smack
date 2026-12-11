@@ -43,6 +43,11 @@ public class StandardExtensionElementProvider extends ExtensionElementProvider<S
     @Override
     public StandardExtensionElement parse(final XmlPullParser parser, final int initialDepth, XmlEnvironment xmlEnvironment, JxmppContext jxmppContext)
                     throws XmlPullParserException, IOException {
+        // This method invokes itself for every nested element, without going through
+        // Provider.parse(XmlPullParser, XmlEnvironment, JxmppContext). Bound the recursion, so that deeply nested
+        // elements can not exhaust the stack.
+        ParserUtils.checkElementDepth(parser);
+
         // Unlike most (all?) other providers, we don't know the name and namespace of the element
         // we are parsing here.
         String name = parser.getName();

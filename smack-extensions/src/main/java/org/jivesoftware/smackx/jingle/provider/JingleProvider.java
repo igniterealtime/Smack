@@ -84,7 +84,8 @@ public class JingleProvider extends IqProvider<Jingle> {
                     builder.setReason(reason);
                     break;
                 default:
-                    LOGGER.severe("Unknown Jingle element: " + tagName);
+                    // Not logged at a higher level, as the remote entity chooses the number of those elements.
+                    LOGGER.fine("Unknown Jingle element: " + tagName);
                     break;
                 }
                 break;
@@ -156,7 +157,8 @@ public class JingleProvider extends IqProvider<Jingle> {
                     break;
                 }
                 default:
-                    LOGGER.severe("Unknown Jingle content element: " + tagName);
+                    // Not logged at a higher level, as the remote entity chooses the number of those elements.
+                    LOGGER.fine("Unknown Jingle content element: " + tagName);
                     break;
                 }
                 break;
