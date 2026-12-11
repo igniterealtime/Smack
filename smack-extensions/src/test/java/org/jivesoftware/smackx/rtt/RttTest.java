@@ -20,13 +20,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.test.util.ElementParserUtils;
 import org.jivesoftware.smack.test.util.TestUtils;
 
 import org.jivesoftware.smackx.rtt.packet.RttElement;
+import org.jivesoftware.smackx.rtt.packet.RttElement.Action;
 
 import org.junit.jupiter.api.Test;
 
@@ -79,7 +85,7 @@ public class RttTest {
         assertNull(RttElement.from(unknown));
         assertEquals("Final", unknown.getBody());
 
-        Message malformed = parseMessage("<rtt xmlns='urn:xmpp:rtt:0' seq='1'><e n='-1'/></rtt><body>Final</body>");
+        Message malformed = parseMessage("<rtt xmlns='urn:xmpp:rtt:0' seq='1'><e n='invalid'/></rtt><body>Final</body>");
         assertNull(RttElement.from(malformed));
         assertEquals("Final", malformed.getBody());
 
@@ -106,6 +112,36 @@ public class RttTest {
         composer.clear();
         assertNull(composer.refresh());
         assertEquals(RttElement.Event.newMessage, composer.update("New draft").getEvent());
+    }
+
+    @Test
+    public void clipsNegativeActionAttributesWithoutLosingSynchronization() throws Exception {
+        RttDraft draft = new RttDraft();
+        assertTrue(draft.apply(parseRtt("seq='5' event='new'", "<t>A</t>")));
+        RttElement edit = parseRtt("seq='6'", "<t p='-1'>X</t><e p='-2' n='1'/><e n='-3'/><w n='-4'/>");
+        assertEquals(0, edit.getActions().get(0).getPosition().intValue());
+        assertEquals(0, edit.getActions().get(1).getPosition().intValue());
+        assertEquals(0, edit.getActions().get(2).getLength());
+        assertEquals(0, edit.getActions().get(3).getLength());
+        assertTrue(draft.apply(edit));
+        assertEquals("XA", draft.getText());
+
+        Message negativeSequence = parseMessage("<rtt xmlns='urn:xmpp:rtt:0' seq='-1'><t>Z</t></rtt>");
+        assertNull(RttElement.from(negativeSequence));
+        assertTrue(draft.apply(parseRtt("seq='7'", "<t>Y</t>")));
+        assertEquals("XAY", draft.getText());
+    }
+
+    @Test
+    public void actionsAreCopiedAndRejectNullEntries() {
+        List<Action> actions = new ArrayList<>();
+        actions.add(Action.insert(null, "A"));
+        RttElement rtt = new RttElement(1, RttElement.Event.newMessage, null, actions);
+        actions.clear();
+        assertEquals(1, rtt.getActions().size());
+        assertThrows(UnsupportedOperationException.class, () -> rtt.getActions().clear());
+        assertThrows(NullPointerException.class,
+                () -> new RttElement(1, RttElement.Event.newMessage, null, Collections.singletonList(null)));
     }
 
     private static RttElement parseRtt(String attributes, String actions) throws Exception {

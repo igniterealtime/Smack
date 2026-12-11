@@ -91,14 +91,14 @@ public final class RttProvider extends ExtensionElementProvider<XmlElement> {
         switch (parser.getName()) {
         case "t":
             String insertPosition = parser.getAttributeValue("p");
-            return Action.insert(insertPosition == null ? null : nonNegativeInteger(insertPosition), readInsertText(parser));
+            return Action.insert(insertPosition == null ? null : clippedActionAttribute(insertPosition), readInsertText(parser));
         case "e":
             String erasePosition = parser.getAttributeValue("p");
             String count = parser.getAttributeValue("n");
-            return Action.erase(erasePosition == null ? null : nonNegativeInteger(erasePosition),
-                    count == null ? 1 : nonNegativeInteger(count));
+            return Action.erase(erasePosition == null ? null : clippedActionAttribute(erasePosition),
+                    count == null ? 1 : clippedActionAttribute(count));
         case "w":
-            return Action.waitFor(nonNegativeInteger(parser.getAttributeValue("n")));
+            return Action.waitFor(clippedActionAttribute(parser.getAttributeValue("n")));
         default:
             return null;
         }
@@ -119,6 +119,10 @@ public final class RttProvider extends ExtensionElementProvider<XmlElement> {
                 break;
             }
         }
+    }
+
+    private static int clippedActionAttribute(String value) {
+        return Math.max(0, Integer.parseInt(value));
     }
 
     private static int nonNegativeInteger(String value) {

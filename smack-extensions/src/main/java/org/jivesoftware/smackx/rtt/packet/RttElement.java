@@ -16,6 +16,8 @@
  */
 package org.jivesoftware.smackx.rtt.packet;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -140,7 +142,11 @@ public final class RttElement implements XmlElement {
         this.sequence = sequence;
         this.event = Objects.requireNonNull(event);
         this.id = id;
-        this.actions = List.copyOf(actions);
+        List<Action> actionCopy = new ArrayList<>(actions.size());
+        for (Action action : actions) {
+            actionCopy.add(Objects.requireNonNull(action));
+        }
+        this.actions = Collections.unmodifiableList(actionCopy);
         if ((event == Event.init || event == Event.cancel) && !this.actions.isEmpty()) {
             throw new IllegalArgumentException("RTT init and cancel must not contain actions");
         }

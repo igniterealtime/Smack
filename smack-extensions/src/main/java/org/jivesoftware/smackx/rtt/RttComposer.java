@@ -17,6 +17,7 @@
 package org.jivesoftware.smackx.rtt;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
@@ -91,7 +92,8 @@ public final class RttComposer {
 
     private RttElement snapshot(Event event, String text) {
         previousText = text;
-        List<Action> actions = text.isEmpty() ? List.of() : List.of(Action.insert(null, text));
+        List<Action> actions = text.isEmpty()
+                ? Collections.emptyList() : Collections.singletonList(Action.insert(null, text));
         return new RttElement(sequence, event, null, actions);
     }
 
