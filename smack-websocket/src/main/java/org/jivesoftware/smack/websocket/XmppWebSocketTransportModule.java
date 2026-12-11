@@ -18,7 +18,6 @@ package org.jivesoftware.smack.websocket;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.Queue;
 
 import javax.net.ssl.SSLSession;
 
@@ -146,7 +145,7 @@ public final class XmppWebSocketTransportModule
         }
     }
 
-    public EstablishingWebSocketConnectionState constructEstablishingWebSocketConnectionState(
+    private EstablishingWebSocketConnectionState constructEstablishingWebSocketConnectionState(
                     EstablishingWebSocketConnectionStateDescriptor establishingWebSocketConnectionStateDescriptor,
                     ModularXmppClientToServerConnectionInternal connectionInternal) {
         return new EstablishingWebSocketConnectionState(establishingWebSocketConnectionStateDescriptor,
@@ -169,11 +168,11 @@ public final class XmppWebSocketTransportModule
      */
     public final class XmppWebSocketTransport extends XmppClientToServerTransport {
 
-        AsyncButOrdered<Queue<TopLevelStreamElement>> asyncButOrderedOutgoingElementsQueue;
+        AsyncButOrdered<XmppWebSocketTransport> asyncButOrderedOutgoingElementsQueue;
 
         XmppWebSocketTransport(ModularXmppClientToServerConnectionInternal connectionInternal) {
             super(connectionInternal);
-            asyncButOrderedOutgoingElementsQueue = new AsyncButOrdered<Queue<TopLevelStreamElement>>();
+            asyncButOrderedOutgoingElementsQueue = new AsyncButOrdered<XmppWebSocketTransport>();
         }
 
         @Override
@@ -267,9 +266,8 @@ public final class XmppWebSocketTransportModule
 
         @Override
         protected void notifyAboutNewOutgoingElements() {
-            final Queue<TopLevelStreamElement> outgoingElementsQueue = connectionInternal.outgoingElementsQueue;
-            asyncButOrderedOutgoingElementsQueue.performAsyncButOrdered(outgoingElementsQueue, () -> {
-                for (TopLevelStreamElement topLevelStreamElement; (topLevelStreamElement = outgoingElementsQueue.poll()) != null;) {
+            asyncButOrderedOutgoingElementsQueue.performAsyncButOrdered(this, () -> {
+                for (TopLevelStreamElement topLevelStreamElement; (topLevelStreamElement = connectionInternal.pollNextOutgoingElement()) != null;) {
                     websocket.send(topLevelStreamElement);
                     connectionInternal.fireFirstLevelElementSendListeners(topLevelStreamElement);
                 }

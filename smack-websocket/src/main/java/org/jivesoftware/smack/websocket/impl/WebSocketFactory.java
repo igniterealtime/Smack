@@ -16,12 +16,18 @@
  */
 package org.jivesoftware.smack.websocket.impl;
 
-import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 
 public interface WebSocketFactory {
 
-    AbstractWebSocket create(WebSocketRemoteConnectionEndpoint endpoint,
-                    ModularXmppClientToServerConnectionInternal connectionInternal);
+    /**
+     * Create a new WebSocket for the given endpoint.
+     *
+     * @param endpoint the endpoint the WebSocket is going to connect to.
+     * @param connectionHandle the opaque connection handle, to be passed to the constructor of
+     *        {@link AbstractWebSocket}.
+     * @return a new WebSocket.
+     */
+    AbstractWebSocket create(WebSocketRemoteConnectionEndpoint endpoint, WebSocketConnectionHandle connectionHandle);
 
 }

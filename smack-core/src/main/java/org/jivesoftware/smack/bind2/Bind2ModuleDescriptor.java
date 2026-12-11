@@ -47,9 +47,11 @@ public class Bind2ModuleDescriptor extends ModularXmppClientToServerConnectionMo
         return new Bind2Module(this, connectionInternal);
     }
 
-    public static class Builder extends ModularXmppClientToServerConnectionModuleDescriptor.Builder {
+    public static final class Builder extends ModularXmppClientToServerConnectionModuleDescriptor.Builder {
 
-        protected Builder(ModularXmppClientToServerConnectionConfiguration.Builder connectionConfigurationBuilder) {
+        // Invoked via reflection.
+        @SuppressWarnings("UnusedMethod")
+        private Builder(ModularXmppClientToServerConnectionConfiguration.Builder connectionConfigurationBuilder) {
             super(connectionConfigurationBuilder);
         }
 

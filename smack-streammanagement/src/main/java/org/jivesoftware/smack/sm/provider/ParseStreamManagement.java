@@ -47,6 +47,7 @@ public class ParseStreamManagement {
 
     public static Failed failed(XmlPullParser parser) throws XmlPullParserException, IOException {
         ParserUtils.assertAtStartTag(parser);
+        Long handledCount = ParserUtils.getLongAttribute(parser, "h");
         String name;
         StanzaError.Condition condition = null;
         List<StanzaErrorTextElement> textElements = new ArrayList<>(4);
@@ -80,7 +81,7 @@ public class ParseStreamManagement {
             }
         }
         ParserUtils.assertAtEndTag(parser);
-        return new Failed(condition, textElements);
+        return new Failed(condition, textElements, handledCount);
     }
 
     public static Resumed resumed(XmlPullParser parser) throws XmlPullParserException, IOException {

@@ -25,6 +25,7 @@ import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionIn
 import org.jivesoftware.smack.fsm.StateTransitionResult;
 import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.websocket.impl.AbstractWebSocket;
+import org.jivesoftware.smack.websocket.impl.WebSocketConnectionHandle;
 import org.jivesoftware.smack.websocket.impl.WebSocketFactory;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpointLookup;
@@ -88,8 +89,11 @@ public final class WebSocketConnectionAttemptState {
         {
             List<AbstractWebSocket> webSockets = new ArrayList<>(endpointCount);
             // First only create the AbstractWebSocket instances, in case a constructor throws.
+            // The WebSocket factory may be provided by the user, hence we only hand out an opaque handle and not the
+            // internal connection interface.
+            WebSocketConnectionHandle connectionHandle = new WebSocketConnectionHandle(connectionInternal);
             for (WebSocketRemoteConnectionEndpoint endpoint : webSocketEndpoints) {
-                AbstractWebSocket webSocket = webSocketFactory.create(endpoint, connectionInternal);
+                AbstractWebSocket webSocket = webSocketFactory.create(endpoint, connectionHandle);
                 webSockets.add(webSocket);
             }
 

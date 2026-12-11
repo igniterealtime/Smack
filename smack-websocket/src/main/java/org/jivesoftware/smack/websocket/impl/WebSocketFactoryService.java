@@ -19,7 +19,6 @@ package org.jivesoftware.smack.websocket.impl;
 import java.util.Iterator;
 import java.util.ServiceLoader;
 
-import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 
 public final class WebSocketFactoryService {
@@ -27,8 +26,8 @@ public final class WebSocketFactoryService {
     private static final ServiceLoader<WebSocketFactory> SERVICE_LOADER = ServiceLoader.load(WebSocketFactory.class);
 
     public static AbstractWebSocket createWebSocket(WebSocketRemoteConnectionEndpoint endpoint,
-                    ModularXmppClientToServerConnectionInternal connectionInternal) {
-        assert connectionInternal != null;
+                    WebSocketConnectionHandle connectionHandle) {
+        assert connectionHandle != null;
 
         Iterator<WebSocketFactory> websocketFactories = SERVICE_LOADER.iterator();
         if (!websocketFactories.hasNext()) {
@@ -36,7 +35,7 @@ public final class WebSocketFactoryService {
         }
 
         WebSocketFactory websocketFactory = websocketFactories.next();
-        return websocketFactory.create(endpoint, connectionInternal);
+        return websocketFactory.create(endpoint, connectionHandle);
     }
 
 }

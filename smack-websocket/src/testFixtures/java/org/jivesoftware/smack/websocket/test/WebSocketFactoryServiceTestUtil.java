@@ -23,6 +23,7 @@ import java.net.URISyntaxException;
 
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.websocket.impl.AbstractWebSocket;
+import org.jivesoftware.smack.websocket.impl.WebSocketConnectionHandle;
 import org.jivesoftware.smack.websocket.impl.WebSocketFactoryService;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 
@@ -33,7 +34,9 @@ public class WebSocketFactoryServiceTestUtil {
 
         ModularXmppClientToServerConnectionInternal connectionInternal = mock(ModularXmppClientToServerConnectionInternal.class);
 
-        AbstractWebSocket websocket = WebSocketFactoryService.createWebSocket(endpoint, connectionInternal);
+        WebSocketConnectionHandle connectionHandle = new WebSocketConnectionHandle(connectionInternal);
+
+        AbstractWebSocket websocket = WebSocketFactoryService.createWebSocket(endpoint, connectionHandle);
         assertEquals(expected, websocket.getClass());
     }
 

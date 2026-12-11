@@ -15,6 +15,7 @@
         <className>org.jivesoftware.smack.experimental.ExperimentalInitializer</className>
         <className>org.jivesoftware.smack.legacy.LegacyInitializer</className>
         <className>org.jivesoftware.smack.tcp.TCPInitializer</className>
+        <className>org.jivesoftware.smack.sm.StreamManagementInitializer</className>
         <className>org.jivesoftware.smack.sasl.javax.SASLJavaXSmackInitializer</className>
         <className>org.jivesoftware.smack.sasl.provided.SASLProvidedSmackInitializer</className>
         <className>org.jivesoftware.smack.android.AndroidSmackInitializer</className>

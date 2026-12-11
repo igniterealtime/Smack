@@ -49,8 +49,7 @@ public class CompressionModule extends ModularXmppClientToServerConnectionModule
 
         @Override
         protected CompressionModule.CompressionState constructState(ModularXmppClientToServerConnectionInternal connectionInternal) {
-            CompressionModule compressionModule = connectionInternal.connection.getConnectionModuleFor(CompressionModuleDescriptor.class);
-            return compressionModule.constructCompressionState(this, connectionInternal);
+            return new CompressionState(this, connectionInternal);
         }
     }
 
@@ -120,10 +119,5 @@ public class CompressionModule extends ModularXmppClientToServerConnectionModule
         public String getCompressionMethod() {
             return compressionMethod;
         }
-    }
-
-    public CompressionState constructCompressionState(CompressionStateDescriptor compressionStateDescriptor,
-                    ModularXmppClientToServerConnectionInternal connectionInternal) {
-        return new CompressionState(compressionStateDescriptor, connectionInternal);
     }
 }

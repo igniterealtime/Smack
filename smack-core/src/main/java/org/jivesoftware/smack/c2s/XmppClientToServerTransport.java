@@ -50,6 +50,23 @@ public abstract class XmppClientToServerTransport {
      */
     protected abstract void disconnect();
 
+    /**
+     * Check if this transport is still processing its previous connection, for example because one of its threads
+     * still processes what was received via it. This is only asked while the connection is not connected, hence what
+     * is still processed belongs to a connection which was closed, or to an attempt to connect which failed. The
+     * connection is not connected again as long as this is the case.
+     * <p>
+     * This method is invoked while the monitor of the connection is held, repeatedly, every few milliseconds, as long
+     * as it returns <code>true</code>. It must not block, and it has to return <code>false</code> once the processing
+     * finished. The default implementation returns <code>false</code>.
+     * </p>
+     *
+     * @return <code>true</code> if this transport is still processing its previous connection.
+     */
+    protected boolean isStillProcessingPreviousConnection() {
+        return false;
+    }
+
     protected abstract void notifyAboutNewOutgoingElements();
 
     public abstract SSLSession getSslSession();

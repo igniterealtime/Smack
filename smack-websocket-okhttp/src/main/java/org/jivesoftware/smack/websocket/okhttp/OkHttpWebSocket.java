@@ -1,6 +1,6 @@
 /*
  *
- * Copyright 2020 Aditya Borikar, 2020-2025 Florian Schmaus
+ * Copyright 2020 Aditya Borikar, 2020-2026 Florian Schmaus
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,8 +20,8 @@ import java.util.logging.Level;
 
 import javax.net.ssl.SSLSession;
 
-import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.websocket.impl.AbstractWebSocket;
+import org.jivesoftware.smack.websocket.impl.WebSocketConnectionHandle;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 
 import okhttp3.OkHttpClient;
@@ -34,12 +34,21 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
 
     private final WebSocket okHttpWebSocket;
 
-    OkHttpWebSocket(WebSocketRemoteConnectionEndpoint endpoint,
-                    ModularXmppClientToServerConnectionInternal connectionInternal) {
-        super(endpoint, connectionInternal);
+    /**
+     * Set once this WebSocket got disconnected. OkHttp closes a WebSocket gracefully: it keeps reading, and invokes the
+     * listener, until the server answered the close frame, or until its close timeout expired, in which case it
+     * reports a failure. By then the connection may use a new WebSocket, and what this one reports would be attributed
+     * to the new one. Hence the listener ignores what OkHttp reports once this is set. Note that the connection waits
+     * for the closing stream element of the server, up to the reply timeout, before it disconnects the WebSocket. A
+     * listener invocation which is already in progress when this is set is not waited for.
+     */
+    private volatile boolean disconnected;
+
+    OkHttpWebSocket(WebSocketRemoteConnectionEndpoint endpoint, WebSocketConnectionHandle connectionHandle) {
+        super(endpoint, connectionHandle);
 
         var okHttpClientBuilder = new OkHttpClient.Builder();
-        var tlsContext = connectionInternal.getSmackTlsContext();
+        var tlsContext = getSmackTlsContext();
         if (tlsContext != null) {
             var customTrustManager = tlsContext.customTrustManager;
             if (customTrustManager != null) {
@@ -48,8 +57,9 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
         }
         // Checking if connection is not null is only necessary since we use mocked objects where it may be null in test
         // cases. Otherwise, the 'connection' field will always be non-null.
-        if (connectionInternal.connection != null) {
-            var customHostnameVerifier = connectionInternal.connection.getConfiguration().getHostnameVerifier();
+        var connection = getConnection();
+        if (connection != null) {
+            var customHostnameVerifier = connection.getConfiguration().getHostnameVerifier();
             if (customHostnameVerifier != null) {
                 okHttpClientBuilder.hostnameVerifier(customHostnameVerifier);
             }
@@ -65,7 +75,8 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
         okHttpWebSocket = okHttpClient.newWebSocket(request, listener);
     }
 
-    private final WebSocketListener listener = new WebSocketListener() {
+    // Package-private for testing.
+    final WebSocketListener listener = new WebSocketListener() {
 
         @Override
         public void onOpen(WebSocket webSocket, Response response) {
@@ -76,12 +87,20 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
 
         @Override
         public void onMessage(WebSocket webSocket, String text) {
+            if (disconnected) {
+                LOGGER.log(Level.FINER, "Ignoring a message which OkHttp reported for {0} after it got disconnected",
+                                webSocket);
+                return;
+            }
             onIncomingWebSocketElement(text);
         }
 
         @Override
         public void onFailure(WebSocket webSocket, Throwable throwable, Response response) {
             LOGGER.log(Level.FINER, "OkHttp invoked onFailure() for " + webSocket + ". Response: " + response, throwable);
+            if (disconnected) {
+                return;
+            }
             onWebSocketFailure(throwable);
         }
 
@@ -104,6 +123,8 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
 
     @Override
     public void disconnect(int code, String message) {
+        // Set this before the WebSocket is closed, so that nothing which OkHttp reports after the close is processed.
+        disconnected = true;
         okHttpWebSocket.close(code, message);
     }
 

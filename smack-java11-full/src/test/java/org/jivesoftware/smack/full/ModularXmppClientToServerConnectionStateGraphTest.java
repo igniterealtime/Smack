@@ -36,6 +36,8 @@ import java.util.regex.Pattern;
 import org.jivesoftware.smack.bind2.Bind2ModuleDescriptor;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.compression.CompressionModuleDescriptor;
+import org.jivesoftware.smack.fast.FastModuleDescriptor;
+import org.jivesoftware.smack.sm.StreamManagementModuleDescriptor;
 import org.jivesoftware.smack.util.EqualsUtil;
 import org.jivesoftware.smack.util.HashCode;
 
@@ -155,10 +157,14 @@ public class ModularXmppClientToServerConnectionStateGraphTest {
             .build();
 
         String stateGraphDot = getStateGraphDot(configuration);
-        assertEquals(Arrays.asList("Bind2 (XEP-0386)", "Fast (XEP-0484)", "Sasl2Auth (XEP-0388)"),
+        assertEquals(Arrays.asList("Bind2 (XEP-0386)", "Fast (XEP-0484)", "InlineStreamManagement (XEP-0198)",
+                        "Sasl2Auth (XEP-0388)"),
                         getOrderedSuccessors(stateGraphDot, "Sasl2Init (XEP-0388)"), stateGraphDot);
-        assertEquals(Arrays.asList("Fast (XEP-0484)", "Sasl2Auth (XEP-0388)"),
+        assertEquals(Arrays.asList("Fast (XEP-0484)", "InlineStreamManagement (XEP-0198)", "Sasl2Auth (XEP-0388)"),
                         getOrderedSuccessors(stateGraphDot, "Bind2 (XEP-0386)"), stateGraphDot);
+        // The state of inline stream management is tried after Bind2 and FAST, as those would be skipped otherwise.
+        assertEquals(Arrays.asList("InlineStreamManagement (XEP-0198)", "Sasl2Auth (XEP-0388)"),
+                        getOrderedSuccessors(stateGraphDot, "Fast (XEP-0484)"), stateGraphDot);
     }
 
     @Test
@@ -170,7 +176,38 @@ public class ModularXmppClientToServerConnectionStateGraphTest {
             .build();
 
         String stateGraphDot = getStateGraphDot(configuration);
-        assertEquals(Arrays.asList("Fast (XEP-0484)", "Sasl2Auth (XEP-0388)"),
+        assertEquals(Arrays.asList("Fast (XEP-0484)", "InlineStreamManagement (XEP-0198)", "Sasl2Auth (XEP-0388)"),
                         getOrderedSuccessors(stateGraphDot, "Sasl2Init (XEP-0388)"), stateGraphDot);
+    }
+
+    @Test
+    public void testInlineStreamManagementWithoutBind2AndFast() throws XmppStringprepException {
+        var configuration = ModularXmppClientToServerConnectionConfiguration.builder()
+            .setUsernameAndPassword("user", "password")
+            .setXmppDomain("example.org")
+            .removeModule(Bind2ModuleDescriptor.class)
+            .removeModule(FastModuleDescriptor.class)
+            .build();
+
+        String stateGraphDot = getStateGraphDot(configuration);
+        assertEquals(Arrays.asList("InlineStreamManagement (XEP-0198)", "Sasl2Auth (XEP-0388)"),
+                        getOrderedSuccessors(stateGraphDot, "Sasl2Init (XEP-0388)"), stateGraphDot);
+    }
+
+    @Test
+    public void testWithoutStreamManagement() throws XmppStringprepException {
+        // Bind2 and FAST declare their precedence over the state of inline stream management by name. This must not
+        // have an effect if the stream management module is not used.
+        var configuration = ModularXmppClientToServerConnectionConfiguration.builder()
+            .setUsernameAndPassword("user", "password")
+            .setXmppDomain("example.org")
+            .removeModule(StreamManagementModuleDescriptor.class)
+            .build();
+
+        String stateGraphDot = getStateGraphDot(configuration);
+        assertEquals(Arrays.asList("Bind2 (XEP-0386)", "Fast (XEP-0484)", "Sasl2Auth (XEP-0388)"),
+                        getOrderedSuccessors(stateGraphDot, "Sasl2Init (XEP-0388)"), stateGraphDot);
+        assertEquals(Arrays.asList("Fast (XEP-0484)", "Sasl2Auth (XEP-0388)"),
+                        getOrderedSuccessors(stateGraphDot, "Bind2 (XEP-0386)"), stateGraphDot);
     }
 }

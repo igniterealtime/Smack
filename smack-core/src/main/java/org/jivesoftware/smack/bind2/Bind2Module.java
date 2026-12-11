@@ -46,6 +46,8 @@ public class Bind2Module extends ModularXmppClientToServerConnectionModule<Bind2
         return bind2SuccessResult;
     }
 
+    private static final String INLINE_STREAM_MANAGEMENT_STATE_DESCRIPTOR = "org.jivesoftware.smack.sm.StreamManagementModule$InlineStreamManagementStateDescriptor";
+
     public static final class Bind2StateDescriptor extends StateDescriptor {
         private Bind2StateDescriptor() {
             super(Bind2State.class, 386);
@@ -56,6 +58,9 @@ public class Bind2Module extends ModularXmppClientToServerConnectionModule<Bind2
             // FAST can be reached from Sasl2Init and from Bind2. As the walk does not backtrack and FAST's only
             // successor is Sasl2Auth, Bind2 would be skipped if FAST was entered first.
             declarePrecedenceOver(FastStateDescriptor.class);
+            // The same is true for the state of inline stream management. Its descriptor is referenced by name, as
+            // it is part of smack-streammanagement.
+            declarePrecedenceOver(INLINE_STREAM_MANAGEMENT_STATE_DESCRIPTOR);
         }
 
         @Override
