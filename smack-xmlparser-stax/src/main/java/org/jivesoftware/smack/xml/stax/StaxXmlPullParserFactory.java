@@ -73,6 +73,16 @@ public class StaxXmlPullParserFactory implements XmlPullParserFactory {
         // against nothing here. Therefore lift them too.
         liftJdkLimit("maxGeneralEntitySizeLimit");
         liftJdkLimit("totalEntitySizeLimit");
+
+        // And the StAX parser of the JDK limits the length of a name, to 1000 by default, which includes the names
+        // of elements and attributes and the namespaces, and the number of attributes of an element, to 200 by
+        // default since Java 24 and to 10000 before. Once a stanza exceeds one of these limits, the parser throws,
+        // and what it delivers afterwards does not match the stream any more. Hence the stanza can not be skipped,
+        // and the connection is closed. Those limits bound what is already bound by the size of a stanza, which the
+        // server restricts. Therefore lift them too. Unlike for the limits above, zero does not mean that there is
+        // no limit for every Java version: older ones, like Java 11, would reject every name.
+        liftJdkLimit("maxXMLNameLimit", Integer.MAX_VALUE);
+        liftJdkLimit("elementAttributeLimit", Integer.MAX_VALUE);
     }
 
     /**
@@ -82,6 +92,17 @@ public class StaxXmlPullParserFactory implements XmlPullParserFactory {
      * @param limit the name of the limit, without the prefix of the property.
      */
     private static void liftJdkLimit(String limit) {
+        liftJdkLimit(limit, 0);
+    }
+
+    /**
+     * Lift a limit of the JDK's StAX implementation for the parsers created by this factory, by setting it to the
+     * given value.
+     *
+     * @param limit the name of the limit, without the prefix of the property.
+     * @param value the value which lifts the limit.
+     */
+    private static void liftJdkLimit(String limit, int value) {
         for (String prefix : JDK_LIMIT_PROPERTY_PREFIXES) {
             String property = prefix + limit;
             if (!xmlInputFactory.isPropertySupported(property)) {
@@ -90,7 +111,7 @@ public class StaxXmlPullParserFactory implements XmlPullParserFactory {
                 continue;
             }
             try {
-                xmlInputFactory.setProperty(property, 0);
+                xmlInputFactory.setProperty(property, value);
                 break;
             } catch (IllegalArgumentException e) {
                 LOGGER.log(Level.FINE, "Could not set the StAX property " + property, e);
