@@ -23,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
+import org.jivesoftware.smack.Smack;
 import org.jivesoftware.smack.SmackConfiguration;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.StandardExtensionElement;
@@ -49,6 +51,11 @@ public class ElementDepthLimitTest {
      * depth of 100, as the StAX parser of newer JDKs has an own limit of 100 by default.
      */
     private static final int LOWERED_MAX_ELEMENT_DEPTH = 16;
+
+    /**
+     * The maximum element depth which is used by default.
+     */
+    private static final int DEFAULT_MAX_ELEMENT_DEPTH = 128;
 
     private static final String DEEP_ELEMENT = "a";
     private static final String DEEP_NAMESPACE = "urn:example:deep";
@@ -206,6 +213,58 @@ public class ElementDepthLimitTest {
             assertStanzaCanBeSkippedAndNextMessageParses(parser);
         } finally {
             SmackConfiguration.setMaxElementDepth(previousMaxElementDepth);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void elementAtDefaultMaxElementDepthTest(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        assertEquals(DEFAULT_MAX_ELEMENT_DEPTH, SmackConfiguration.getMaxElementDepth());
+        // The innermost element has exactly the depth of the default limit. This is deeper than what the StAX parser
+        // of newer JDKs accepts by default.
+        final int nestedElements = DEFAULT_MAX_ELEMENT_DEPTH - STANZA_DEPTH;
+        final String stream = streamWithDeepMessage(nestedElements);
+
+        XmlPullParser parser = SmackTestUtil.getParserFor(stream, Message.ELEMENT, parserKind);
+
+        Message message = (Message) parseStanza(parser);
+        assertEquals("deep", message.getStanzaId());
+        assertEquals("x", message.getBody());
+
+        assertEquals(nestedElements, countNestedElements(message));
+
+        assertStanzaCanBeSkippedAndNextMessageParses(parser);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void messageWithThousandsOfNestedElementsTest(SmackTestUtil.XmlPullParserKind parserKind) throws Throwable {
+        assertEquals(DEFAULT_MAX_ELEMENT_DEPTH, SmackConfiguration.getMaxElementDepth());
+        final String stream = streamWithDeepMessage(20000);
+
+        // Smack should not be initialized by the thread with the small stack.
+        Smack.ensureInitialized();
+
+        // Parse in a thread with a small stack, so that the outcome does not depend on the stack size of the thread
+        // which runs the test: descending into all nested elements exhausts this stack for sure.
+        final AtomicReference<Throwable> throwable = new AtomicReference<>();
+        Thread thread = new Thread(null, () -> {
+            try {
+                XmlPullParser parser = SmackTestUtil.getParserFor(stream, Message.ELEMENT, parserKind);
+
+                assertThrows(XmlPullParserException.class, () -> parseStanza(parser));
+                assertEquals(DEFAULT_MAX_ELEMENT_DEPTH + 1, parser.getDepth());
+
+                assertStanzaCanBeSkippedAndNextMessageParses(parser);
+            } catch (Throwable t) {
+                throwable.set(t);
+            }
+        }, "deep-nesting", 256 * 1024);
+        thread.start();
+        thread.join();
+
+        if (throwable.get() != null) {
+            throw throwable.get();
         }
     }
 
