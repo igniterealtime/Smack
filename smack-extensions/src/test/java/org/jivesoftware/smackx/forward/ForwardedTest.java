@@ -23,7 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.Properties;
+import java.util.logging.Level;
 
+import org.jivesoftware.smack.test.util.LogRecordCounter;
+import org.jivesoftware.smack.test.util.SmackTestUtil;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 
@@ -33,6 +36,8 @@ import org.jivesoftware.smackx.forward.provider.ForwardedProvider;
 
 import com.jamesmurty.utils.XMLBuilder;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 public class ForwardedTest {
 
@@ -108,5 +113,43 @@ public class ForwardedTest {
         assertThrows(Exception.class, () -> {
             new ForwardedProvider().parse(parser);
         });
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void forwardedWithManyUnknownChildElementsTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws Exception {
+        assertNoLogRecordPerChildElement("<foo/>", parserKind);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void forwardedWithManyDelayElementsOfOtherNamespaceTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws Exception {
+        assertNoLogRecordPerChildElement("<delay xmlns='urn:example:not-delay'/>", parserKind);
+    }
+
+    private static void assertNoLogRecordPerChildElement(String childElement,
+                    SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        sb.append("<forwarded xmlns='urn:xmpp:forwarded:0'>");
+        for (int i = 0; i < 1000; i++) {
+            sb.append(childElement);
+        }
+        sb.append("<message from='romeo@montague.com'/>");
+        sb.append("</forwarded>");
+
+        Forwarded<?> fwd;
+        int logRecordCount;
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(ForwardedProvider.class, Level.INFO)) {
+            fwd = SmackTestUtil.parse(sb, ForwardedProvider.class, parserKind);
+            logRecordCount = counter.getCount();
+        }
+
+        // The sender chooses the number of child elements, hence it must not determine the number of log records.
+        assertEquals(0, logRecordCount);
+
+        assertEquals(null, fwd.getDelayInformation());
+        assertThat("romeo@montague.com", equalsCharSequence(fwd.getForwardedStanza().getFrom()));
     }
 }

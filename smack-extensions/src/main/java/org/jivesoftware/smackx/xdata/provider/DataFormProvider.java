@@ -214,7 +214,8 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
                     FormFieldChildElementProvider<?> provider = FormFieldChildElementProviderManager.getFormFieldChildElementProvider(
                                     qname);
                     if (provider == null) {
-                        LOGGER.warning("Unknown form field child element " + qname + " ignored");
+                        // Not logged at a higher level, as the remote entity chooses the number of those elements.
+                        LOGGER.fine("Unknown form field child element " + qname + " ignored");
                         continue;
                     }
                     FormFieldChildElement formFieldChildElement = provider.parse(parser,

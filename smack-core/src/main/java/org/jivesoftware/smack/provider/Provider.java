@@ -50,6 +50,10 @@ public abstract class Provider<E extends Element> extends AbstractProvider<E> {
         // XPP3 calling convention assert: Parser should be at start tag
         ParserUtils.assertAtStartTag(parser);
 
+        // Providers which parse nested elements, for example via PacketParserUtils.parseExtensionElement(), recurse
+        // through this method. Bound the recursion, so that deeply nested elements can not exhaust the stack.
+        ParserUtils.checkElementDepth(parser);
+
         final int initialDepth = parser.getDepth();
         final XmlEnvironment xmlEnvironment = XmlEnvironment.from(parser, outerXmlEnvironment);
 

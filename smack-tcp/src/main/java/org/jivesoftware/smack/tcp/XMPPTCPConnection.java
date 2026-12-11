@@ -22,6 +22,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
+import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -1161,11 +1162,23 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                     eventType = parser.next();
                 }
             }
-            catch (Exception e) {
+            catch (Throwable t) {
                 // Set running to false since this thread will exit here and notifyConnectionError() will wait until
                 // the reader and writer thread's 'running' value is false. Hence, we need to set it to false before calling
                 // notifyConnectionError() below, even though run() also sets it to false. Therefore, do not remove this.
                 running = false;
+
+                final Exception e;
+                if (t instanceof Exception) {
+                    e = (Exception) t;
+                } else {
+                    // An error, for example a StackOverflowError caused by a deeply nested element, or an
+                    // AssertionError. This thread exits in any case, and nothing reads from the connection any more.
+                    // Hence the error must not simply propagate: the connection would stay connected without anyone
+                    // noticing that it is dead. Report it like an exception, which closes the connection.
+                    LOGGER.log(Level.SEVERE, "The reader thread of " + XMPPTCPConnection.this + " failed with an error", t);
+                    e = new IllegalStateException("The reader thread of " + XMPPTCPConnection.this + " failed with " + t, t);
+                }
 
                 String ignoreReasonThread = null;
 
@@ -1181,8 +1194,16 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                     return;
                 }
 
+                Exception connectionException = e;
+                if (e instanceof UncheckedIOException) {
+                    // An I/O exception which was thrown where no checked exception could be thrown, for example
+                    // because the connection got lost while the remainder of an unparsable stanza was skipped.
+                    // Report the I/O exception itself, like the ones which are thrown while reading other elements.
+                    connectionException = ((UncheckedIOException) e).getCause();
+                }
+
                 // Close the connection and notify connection listeners of the error.
-                notifyConnectionError(e);
+                notifyConnectionError(connectionException);
             }
         }
     }

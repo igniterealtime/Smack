@@ -18,6 +18,7 @@ package org.jivesoftware.smack;
 
 import java.io.IOException;
 import java.io.Reader;
+import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -1566,11 +1567,13 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
 
     private void handleParsingException(Exception exception, XmlPullParser parser, int parserDepth) {
         CharSequence content;
+        Exception skipException = null;
         try {
             content = PacketParserUtils.parseContentDepth(parser, parserDepth);
-        } catch (XmlPullParserException | IOException e) {
+        } catch (XmlPullParserException | IOException | RuntimeException e) {
             LOGGER.log(Level.WARNING, "Exception while parsing remaining content of unparsable stanza", e);
             content = "[Could not parse: " + e.getMessage() + "]";
+            skipException = e;
         }
         UnparseableStanza message = new UnparseableStanza(content, exception);
         ParsingExceptionCallback callback = getParsingExceptionCallback();
@@ -1583,6 +1586,22 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
         } else {
             LOGGER.log(Level.WARNING, "Unhandled parsing exception. Consider adding a parsing exception callback",
                             exception);
+        }
+
+        if (skipException != null) {
+            // The remainder of the stanza could not be skipped, hence the parser is somewhere within the stanza. The
+            // stream must not be processed any further: if the parser is still able to deliver events, then the
+            // elements which follow within the stanza, whose content is controlled by the sender of the stanza,
+            // would be processed as if they were elements of the stream. Therefore throw, which the connections
+            // report as connection error. This has to be an unchecked exception, as parseAndProcessStanza() does not
+            // declare a suitable checked one.
+            final String skipExceptionMessage = "Could not skip the remainder of a stanza which failed to parse, the stream can not be processed any further";
+            if (skipException instanceof IOException) {
+                // This is usually not caused by the stanza, but by the connection being lost while the stanza is
+                // read. Hence keep it distinguishable.
+                throw new UncheckedIOException(skipExceptionMessage, (IOException) skipException);
+            }
+            throw new IllegalStateException(skipExceptionMessage, skipException);
         }
     }
 
@@ -2351,15 +2370,18 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
         Runnable wrappedRunnable = new Runnable() {
             @Override
             public void run() {
-                runnable.run();
-
-                synchronized (deferredAsyncRunnables) {
-                    Runnable defferredRunnable = deferredAsyncRunnables.poll();
-                    if (defferredRunnable == null) {
-                        currentAsyncRunnables--;
-                    } else {
-                        deferredAsyncRunnablesCount--;
-                        asyncGo(defferredRunnable);
+                try {
+                    runnable.run();
+                } finally {
+                    // The slot has to be released even if the runnable throws, as otherwise it would be lost for good.
+                    synchronized (deferredAsyncRunnables) {
+                        Runnable defferredRunnable = deferredAsyncRunnables.poll();
+                        if (defferredRunnable == null) {
+                            currentAsyncRunnables--;
+                        } else {
+                            deferredAsyncRunnablesCount--;
+                            asyncGo(defferredRunnable);
+                        }
                     }
                 }
             }

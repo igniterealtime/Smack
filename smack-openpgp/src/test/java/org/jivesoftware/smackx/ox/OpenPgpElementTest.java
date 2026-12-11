@@ -27,10 +27,13 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.logging.Level;
 
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.test.util.SmackTestUtil;
 import org.jivesoftware.smack.test.util.TestUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
@@ -43,6 +46,8 @@ import org.jivesoftware.smackx.ox.provider.OpenPgpContentElementProvider;
 import org.jivesoftware.smackx.ox.provider.OpenPgpElementProvider;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.jxmpp.jid.Jid;
 import org.jxmpp.jid.impl.JidCreate;
 import org.jxmpp.stringprep.XmppStringprepException;
@@ -186,6 +191,40 @@ public class OpenPgpElementTest extends SmackTestSuite {
                 "</payload>";
         assertThrows(XmlPullParserException.class, () ->
         OpenPgpContentElementProvider.parseOpenPgpContentElement(invalidElementXML));
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void manyPayloadElementsWithoutProviderTest(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        sb.append("<sign xmlns='urn:xmpp:openpgp:0'>");
+        sb.append("<to jid='alice@wonderland.lit'/>");
+        sb.append("<to jid='bob@builder.lit'/>");
+        sb.append("<time stamp='2014-07-10T15:06:00.000+00:00'/>");
+        for (int i = 0; i < 1000; i++) {
+            sb.append("<payload><unknown xmlns='urn:example:no-provider'/></payload>");
+        }
+        sb.append("<payload>");
+        sb.append("<body xmlns='jabber:client' xml:lang='en'>Hello World!</body>");
+        sb.append("</payload>");
+        sb.append("</sign>");
+
+        XmlPullParser parser = SmackTestUtil.getParserFor(sb.toString(), parserKind);
+
+        SignElement parsed;
+        int logRecordCount;
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(OpenPgpContentElementProvider.class, Level.INFO)) {
+            parsed = (SignElement) OpenPgpContentElementProvider.parseOpenPgpContentElement(parser);
+            logRecordCount = counter.getCount();
+        }
+
+        // The sender chooses the number of elements, hence it must not determine the number of log records.
+        assertEquals(0, logRecordCount);
+
+        assertEquals(recipients, parsed.getTo());
+        assertEquals(testDate, parsed.getTimestamp());
+        assertEquals(1, parsed.getExtensions().size());
+        assertNotNull(parsed.getExtension(Message.Body.ELEMENT, Message.Body.NAMESPACE));
     }
 
 }

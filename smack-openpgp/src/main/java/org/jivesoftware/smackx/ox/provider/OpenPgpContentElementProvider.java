@@ -120,7 +120,9 @@ public abstract class OpenPgpContentElementProvider<O extends OpenPgpContentElem
                                     case START_ELEMENT:
                                         var provider = ProviderManager.getExtensionProvider(pname, pns);
                                         if (provider == null) {
-                                            LOGGER.log(Level.INFO, "No provider found for " + pname + " " + pns);
+                                            // Not logged at a higher level, as the sender chooses the number of
+                                            // those elements.
+                                            LOGGER.log(Level.FINE, "No provider found for " + pname + " " + pns);
                                             continue innerloop;
                                         }
                                         payload.add(provider.parse(parser));
