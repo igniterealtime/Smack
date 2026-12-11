@@ -103,7 +103,27 @@ public abstract class ModularXmppClientToServerConnectionInternal {
 
     public abstract String onStreamOpen(XmlPullParser parser);
 
+    /**
+     * Invoked by the transport if the server closed its stream. This refers to the connection which the transport
+     * announced by its most recent invocation of {@link #setTransport(XmppClientToServerTransport)}, see there.
+     */
     public abstract void onStreamClosed();
+
+    /**
+     * Invoked by the transport if it lost the connection to the server after the server closed its stream. This is not
+     * a connection error, as the server is free to close the connection once it closed its stream. However, the
+     * transport is no longer able to send elements, including our closing stream element. Hence the connection shuts
+     * its outgoing queue down. And if it was the server which started to close the stream, then the given exception
+     * becomes the current connection exception, so that threads which wait for the server fail, without the connection
+     * listeners being notified: the connection gets disconnected in response to the server closing its stream.
+     * <p>
+     * This refers to the connection which the transport announced by its most recent invocation of
+     * {@link #setTransport(XmppClientToServerTransport)}, see there.
+     * </p>
+     *
+     * @param e the I/O exception which revealed that the connection was lost.
+     */
+    public abstract void onConnectionLostAfterStreamClosed(IOException e);
 
     public abstract void fireFirstLevelElementSendListeners(TopLevelStreamElement element);
 
@@ -138,6 +158,14 @@ public abstract class ModularXmppClientToServerConnectionInternal {
     /**
      * Set the active transport (TCP, BOSH, WebSocket, …) to be used for the XMPP connection. Also marks the connection
      * as connected.
+     * <p>
+     * What a transport reports via {@link #onStreamClosed()} and {@link #onConnectionLostAfterStreamClosed(IOException)}
+     * refers to the connection which was announced by the most recent invocation of this method. Reports which were
+     * made before are discarded by this method. Note that the outgoing queue is not started again, though: if a
+     * transport reports the loss of a previous connection once the connection is being connected again, then the
+     * attempt to connect fails. Hence a transport must not report something for a previous connection after it invoked
+     * this method for a new one.
+     * </p>
      *
      * @param xmppTransport the active transport.
      */

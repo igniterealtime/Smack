@@ -59,6 +59,11 @@ public class ArrayBlockingQueueWithShutdown<E> extends AbstractQueue<E> implemen
     private volatile boolean isShutdown = false;
 
     /**
+     * The number of times this queue was shut down. Guarded by {@link #lock}.
+     */
+    private int shutdownCount;
+
+    /**
      * Set by {@link #wakeUp()} and cleared by {@link #take()}. Guarded by {@link #lock}.
      */
     private boolean wakeUpPending;
@@ -162,6 +167,7 @@ public class ArrayBlockingQueueWithShutdown<E> extends AbstractQueue<E> implemen
         lock.lock();
         try {
             isShutdown = true;
+            shutdownCount++;
             notEmpty.signalAll();
             notFull.signalAll();
         }
@@ -304,10 +310,16 @@ public class ArrayBlockingQueueWithShutdown<E> extends AbstractQueue<E> implemen
     }
 
     /**
-     * Put if the queue has not been shutdown yet.
+     * Put if the queue has not been shutdown yet, waiting if necessary for space to become available.
+     * <p>
+     * Unlike {@link #put(Object)}, this method does not throw an {@link InterruptedException} if the queue is shut
+     * down while it is waiting for space. It returns <code>false</code> in this case. Hence an
+     * {@link InterruptedException} thrown by this method always means that the calling thread was interrupted.
+     * </p>
      *
      * @param e the element to put into the queue.
-     * @return <code>true</code> if the element has been put into the queue, <code>false</code> if the queue was shutdown.
+     * @return <code>true</code> if the element has been put into the queue, <code>false</code> if the queue was
+     *         shutdown, either before or while this method was waiting for space.
      * @throws InterruptedException if the calling thread was interrupted.
      * @since 4.4
      */
@@ -320,7 +332,24 @@ public class ArrayBlockingQueueWithShutdown<E> extends AbstractQueue<E> implemen
                 return false;
             }
 
-            putInternal(e, true);
+            // Note that we can not use isShutdown to determine if the queue was shut down while we were waiting, as
+            // the queue may already have been started again once we are able to check.
+            final int shutdownCountBeforeWaiting = shutdownCount;
+            while (isFull()) {
+                try {
+                    notFull.await();
+                }
+                catch (InterruptedException ie) {
+                    // Propagate the signal to a non-interrupted thread, like putInternal() does.
+                    notFull.signal();
+                    throw ie;
+                }
+                if (shutdownCount != shutdownCountBeforeWaiting) {
+                    return false;
+                }
+            }
+
+            insert(e, true);
             return true;
         } finally {
             lock.unlock();

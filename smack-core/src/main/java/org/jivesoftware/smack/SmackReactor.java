@@ -28,6 +28,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -129,6 +130,8 @@ public class SmackReactor {
     }
 
     public void setInterestOps(SelectionKey selectionKey, int interestOps) {
+        // Fail in the calling thread, and not later on in the reactor thread, if there is no selection key.
+        Objects.requireNonNull(selectionKey, "selectionKey must not be null");
         SetInterestOps setInterestOps = new SetInterestOps(selectionKey, interestOps);
         pendingSetInterestOps.add(setInterestOps);
         selector.wakeup();
@@ -373,7 +376,14 @@ public class SmackReactor {
             SelectableChannel channel = selectionKey.channel();
             SelectionKeyAttachment selectionKeyAttachment = (SelectionKeyAttachment) selectionKey.attachment();
             ChannelSelectedCallback channelSelectedCallback = selectionKeyAttachment.channelSelectedCallback;
-            channelSelectedCallback.onChannelSelected(channel, selectionKey);
+            try {
+                channelSelectedCallback.onChannelSelected(channel, selectionKey);
+            } catch (RuntimeException e) {
+                // A callback is supposed to handle its exceptions. This is the last line of defense, as the reactor
+                // threads are shared: an exception of one callback must not terminate the thread, which also serves
+                // the other channels.
+                LOGGER.log(Level.SEVERE, "The channel selected callback of " + channel + " threw", e);
+            }
         }
     }
 

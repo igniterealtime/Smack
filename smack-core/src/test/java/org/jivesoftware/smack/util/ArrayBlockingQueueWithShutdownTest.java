@@ -93,6 +93,71 @@ public class ArrayBlockingQueueWithShutdownTest {
         assertThrows(InterruptedException.class, () -> queue.take());
     }
 
+    @Test
+    public void putIfNotShutdownReturnsFalseIfShutdownWhileWaitingTest() throws InterruptedException {
+        final Thread producer = startProducerWaitingForSpace();
+
+        queue.shutdown();
+        // The producer must notice the shutdown even if the queue is started again right away.
+        queue.start();
+
+        producer.join(5000);
+        assertFalse(producer.isAlive(), "The producer did not return");
+        assertEquals(false, producerResult.get());
+        assertEquals(2, queue.size());
+    }
+
+    @Test
+    public void putIfNotShutdownThrowsIfInterruptedWhileWaitingTest() throws InterruptedException {
+        final Thread producer = startProducerWaitingForSpace();
+
+        producer.interrupt();
+
+        producer.join(5000);
+        assertFalse(producer.isAlive(), "The producer did not return");
+        assertEquals(InterruptedException.class, producerResult.get().getClass());
+        assertFalse(queue.isShutdown());
+        assertEquals(2, queue.size());
+    }
+
+    @Test
+    public void putIfNotShutdownPutsOnceSpaceIsAvailableTest() throws InterruptedException {
+        final Thread producer = startProducerWaitingForSpace();
+
+        assertEquals("a", queue.take());
+
+        producer.join(5000);
+        assertFalse(producer.isAlive(), "The producer did not return");
+        assertEquals(true, producerResult.get());
+        assertEquals("b", queue.take());
+        assertEquals("c", queue.take());
+    }
+
+    private final AtomicReference<Object> producerResult = new AtomicReference<>();
+
+    /**
+     * Fill the queue and start a thread which invokes putIfNotShutdown(), hence has to wait for space.
+     *
+     * @return the thread, which is waiting for space in the queue.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private Thread startProducerWaitingForSpace() throws InterruptedException {
+        queue.put("a");
+        queue.put("b");
+
+        Thread producer = new Thread(() -> {
+            try {
+                producerResult.set(queue.putIfNotShutdown("c"));
+            }
+            catch (InterruptedException e) {
+                producerResult.set(e);
+            }
+        });
+        producer.start();
+        awaitWaiting(producer);
+        return producer;
+    }
+
     private static void awaitWaiting(Thread thread) throws InterruptedException {
         final long deadline = System.currentTimeMillis() + 5000;
         while (thread.getState() != Thread.State.WAITING) {
