@@ -17,8 +17,8 @@
 package org.jivesoftware.smack.packet;
 
 import java.util.Objects;
-
-import javax.xml.namespace.QName;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * An XMPP error IQ.
@@ -30,12 +30,14 @@ public final class ErrorIQ extends IQ {
 
     public static final String ELEMENT = StanzaError.ERROR;
 
+    private static final Logger LOGGER = Logger.getLogger(ErrorIQ.class.getName());
+
     private final IQ request;
 
-    private ErrorIQ(Builder builder, QName childElementQName) {
-        super(builder, childElementQName);
+    private ErrorIQ(Builder builder, IQ request) {
+        super(builder, request != null ? request.getChildElementQName() : null);
         Objects.requireNonNull(builder.getError(), "Must provide an stanza error when building error IQs");
-        this.request = builder.request;
+        this.request = request;
     }
 
     public static ErrorIQ createErrorResponse(final IQ request, final StanzaError error) {
@@ -86,11 +88,29 @@ public final class ErrorIQ extends IQ {
 
         @Override
         public ErrorIQ build() {
-            QName childElementQname = null;
-            if (request != null) {
-                childElementQname = request.getChildElementQName();
+            ErrorIQ errorIq = new ErrorIQ(this, request);
+            if (request == null) {
+                return errorIq;
             }
-            return new ErrorIQ(this, childElementQname);
+
+            // The error IQ includes the child element of the request, which the request serializes. But not every child
+            // element which can be parsed can also be serialized, for example one which is in no namespace, or one
+            // which lacks a required attribute. As the request typically originates from a remote entity, and as the
+            // error IQ is typically serialized by the thread which writes to the stream, where an exception terminates
+            // the connection, determine now if the child element can be serialized. If not, then build the error IQ
+            // without it: including the child element of the request is optional (RFC 6120 § 8.3.1).
+            try {
+                // Determining the length visits every part of the serialized child element. This is required, as
+                // XmlStringBuilder only asserts that what is appended to it is not null: without assertions, a
+                // missing value becomes a null part, which only throws once the parts are consumed.
+                errorIq.getChildElementXML().length();
+            } catch (RuntimeException | AssertionError e) {
+                LOGGER.log(Level.FINE, "Not including the child element of the request in the error IQ,"
+                                + " as it can not be serialized: " + request, e);
+                return new ErrorIQ(this, null);
+            }
+
+            return errorIq;
         }
 
     }
