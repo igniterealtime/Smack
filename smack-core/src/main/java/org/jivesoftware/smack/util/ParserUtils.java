@@ -34,6 +34,7 @@ import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jxmpp.JxmppContext;
+import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.EntityFullJid;
 import org.jxmpp.jid.EntityJid;
@@ -128,11 +129,23 @@ public class ParserUtils {
         return JidCreate.from(jidString, jxmppContext);
     }
 
-    public static EntityBareJid getBareJidAttribute(XmlPullParser parser, JxmppContext jxmppContext) throws XmppStringprepException {
+    public static BareJid getBareJidAttribute(XmlPullParser parser, JxmppContext jxmppContext) throws XmppStringprepException {
         return getBareJidAttribute(parser, JID, jxmppContext);
     }
 
-    public static EntityBareJid getBareJidAttribute(XmlPullParser parser, String name, JxmppContext jxmppContext) throws XmppStringprepException {
+    public static BareJid getBareJidAttribute(XmlPullParser parser, String name, JxmppContext jxmppContext) throws XmppStringprepException {
+        final String jidString = parser.getAttributeValue("", name);
+        if (jidString == null) {
+            return null;
+        }
+        return JidCreate.bareFrom(jidString, jxmppContext);
+    }
+
+    public static EntityBareJid getEntityBareJidAttribute(XmlPullParser parser, JxmppContext jxmppContext) throws XmppStringprepException {
+        return getEntityBareJidAttribute(parser, JID, jxmppContext);
+    }
+
+    public static EntityBareJid getEntityBareJidAttribute(XmlPullParser parser, String name, JxmppContext jxmppContext) throws XmppStringprepException {
         final String jidString = parser.getAttributeValue("", name);
         if (jidString == null) {
             return null;
