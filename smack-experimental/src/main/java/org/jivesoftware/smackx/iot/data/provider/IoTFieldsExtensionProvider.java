@@ -129,7 +129,8 @@ public class IoTFieldsExtensionProvider extends ExtensionElementProvider<IoTFiel
                     }
                     break;
                 default:
-                    LOGGER.warning("IoT Data field type '" + name + "' not implement yet. Ignoring.");
+                    // Not logged at a higher level, as the remote entity chooses the number of those elements.
+                    LOGGER.fine("IoT Data field type '" + name + "' not implement yet. Ignoring.");
                     break;
                 }
                 if (field != null) {
