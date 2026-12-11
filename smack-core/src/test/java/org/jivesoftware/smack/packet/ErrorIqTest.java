@@ -29,6 +29,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import javax.xml.XMLConstants;
 import javax.xml.namespace.QName;
 
 import org.jivesoftware.smack.DummyConnection;
@@ -142,9 +143,9 @@ public class ErrorIqTest extends SmackTestSuite {
 
     /**
      * The child element of the request is also omitted if it serializes to a part which is null. Such a part does not
-     * cause an exception when it is appended, unless assertions are enabled, but only once the parts are consumed,
-     * which is what the thread which writes to the stream does. This happens, for example, if the request lacks an
-     * attribute which the element serializes unconditionally.
+     * cause an exception when it is appended, unless assertions are enabled. Depending on what consumes the parts
+     * later, it is either written as the text "null" or causes an exception. This happens, for example, if the request
+     * lacks an attribute which the element serializes unconditionally.
      */
     @Test
     public void errorResponseOmitsRequestChildWithNullPart() {
@@ -153,6 +154,51 @@ public class ErrorIqTest extends SmackTestSuite {
             protected IQChildElementXmlStringBuilder getIQChildElementBuilder(IQChildElementXmlStringBuilder xml) {
                 xml.rightAngleBracket();
                 xml.escape((String) null);
+                return xml;
+            }
+        };
+        request.setStanzaId("r");
+
+        ErrorIQ errorIq = IQ.createErrorResponse(request, StanzaError.Condition.service_unavailable);
+
+        assertNull(errorIq.getChildElementQName());
+        String xml = errorIq.toXML(StreamOpen.CLIENT_NAMESPACE).toString();
+        assertTrue(xml.contains("service-unavailable"), xml);
+        assertEquals("r", errorIq.getStanzaId());
+    }
+
+    /**
+     * Like {@link #errorResponseOmitsRequestChildWithNullPart()}, but the part which is null is appended in a way which
+     * is not guarded by an assertion. Hence this test covers what happens if assertions are disabled.
+     */
+    @Test
+    public void errorResponseOmitsRequestChildWithNullPartWhichIsNotAsserted() {
+        final CharSequence nullSubSequence = new CharSequence() {
+            @Override
+            public int length() {
+                return 0;
+            }
+
+            @Override
+            public char charAt(int index) {
+                throw new IndexOutOfBoundsException();
+            }
+
+            @Override
+            public CharSequence subSequence(int start, int end) {
+                return null;
+            }
+
+            @Override
+            public String toString() {
+                return "";
+            }
+        };
+        IQ request = new IQ("x", "urn:example:x") {
+            @Override
+            protected IQChildElementXmlStringBuilder getIQChildElementBuilder(IQChildElementXmlStringBuilder xml) {
+                xml.rightAngleBracket();
+                xml.append(nullSubSequence, 0, 0);
                 return xml;
             }
         };
@@ -258,6 +304,82 @@ public class ErrorIqTest extends SmackTestSuite {
             assertEquals(Collections.singletonList("iq"), streamElements, errorIqXml);
             assertEquals(namespace, childNamespace, errorIqXml);
         }
+    }
+
+    /**
+     * Not every element escapes all the values it serializes. If the XML of the child element of the request ends the
+     * child element and the IQ early, and continues with further elements, then the connection would send those
+     * elements as its own. Such a child element must not be included in the error response.
+     */
+    @Test
+    public void errorResponseOmitsRequestChildWhichSerializesToFurtherElements() {
+        IQ request = new IQ("x", "urn:example:x") {
+            @Override
+            protected IQChildElementXmlStringBuilder getIQChildElementBuilder(IQChildElementXmlStringBuilder xml) {
+                xml.rightAngleBracket();
+                // What an element which does not escape a value chosen by the sender of the request appends.
+                xml.append("</x></iq>"
+                                + "<message to='victim@example.org'><body>injected</body></message>"
+                                + "<iq type='error' id='z'><x xmlns='urn:example:x'>");
+                return xml;
+            }
+        };
+        request.setStanzaId("r");
+
+        ErrorIQ errorIq = IQ.createErrorResponse(request, StanzaError.Condition.service_unavailable);
+
+        assertNull(errorIq.getChildElementQName());
+        String xml = errorIq.toXML(StreamOpen.CLIENT_NAMESPACE).toString();
+        assertTrue(xml.contains("service-unavailable"), xml);
+        assertTrue(!xml.contains("injected"), xml);
+        assertEquals("r", errorIq.getStanzaId());
+    }
+
+    /**
+     * The child element of the request is also omitted if its XML is not well-formed, since a server closes a stream
+     * which is not well-formed.
+     */
+    @Test
+    public void errorResponseOmitsRequestChildWhichIsNotWellFormed() {
+        IQ request = new IQ("x", "urn:example:x") {
+            @Override
+            protected IQChildElementXmlStringBuilder getIQChildElementBuilder(IQChildElementXmlStringBuilder xml) {
+                xml.rightAngleBracket();
+                xml.append("<y attribute='a'b'/>");
+                return xml;
+            }
+        };
+        request.setStanzaId("r");
+
+        ErrorIQ errorIq = IQ.createErrorResponse(request, StanzaError.Condition.service_unavailable);
+
+        assertNull(errorIq.getChildElementQName());
+        String xml = errorIq.toXML(StreamOpen.CLIENT_NAMESPACE).toString();
+        assertTrue(xml.contains("service-unavailable"), xml);
+        assertEquals("r", errorIq.getStanzaId());
+    }
+
+    /**
+     * The reserved namespaces must not be declared, which not every parser enforces. Hence a child element in such a
+     * namespace is not included in the error response.
+     */
+    @Test
+    public void errorResponseOmitsRequestChildInReservedNamespace() {
+        IQ request = new IQ("x", XMLConstants.XML_NS_URI) {
+            @Override
+            protected IQChildElementXmlStringBuilder getIQChildElementBuilder(IQChildElementXmlStringBuilder xml) {
+                xml.setEmptyElement();
+                return xml;
+            }
+        };
+        request.setStanzaId("r");
+
+        ErrorIQ errorIq = IQ.createErrorResponse(request, StanzaError.Condition.service_unavailable);
+
+        assertNull(errorIq.getChildElementQName());
+        String xml = errorIq.toXML(StreamOpen.CLIENT_NAMESPACE).toString();
+        assertTrue(xml.contains("service-unavailable"), xml);
+        assertEquals("r", errorIq.getStanzaId());
     }
 
     /**
