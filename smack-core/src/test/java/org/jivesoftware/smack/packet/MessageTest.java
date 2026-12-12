@@ -93,6 +93,11 @@ public class MessageTest {
                         .build();
         assertEquals(messageSubject, message.getSubject());
         assertXmlSimilar(control, message.toXML(StreamOpen.CLIENT_NAMESPACE).toString());
+
+        var newMessage = StanzaBuilder.buildMessageFrom(message, (String) null)
+                .clearSubjects()
+                .build();
+        assertNull(newMessage.getSubject());
     }
 
     @Test
@@ -151,6 +156,11 @@ public class MessageTest {
 
         Collection<String> languages = message.getBodyLanguages();
         assertIterableEquals(List.of(lang2, lang3), languages);
+
+        var newMessage = StanzaBuilder.buildMessageFrom(message, (String) null)
+                .clearBodies()
+                .build();
+        assertNull(newMessage.getBody());
     }
 
     @Test
