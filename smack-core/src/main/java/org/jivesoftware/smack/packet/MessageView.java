@@ -82,11 +82,7 @@ public interface MessageView extends StanzaView {
      */
     default Set<Message.Subject> getSubjects() {
         List<Message.Subject> subjectList = getExtensions(Subject.class);
-
-        Set<Message.Subject> subjects = new HashSet<>(subjectList.size());
-        subjects.addAll(subjectList);
-
-        return subjects;
+        return new HashSet<>(subjectList);
     }
 
     /**
@@ -153,13 +149,8 @@ public interface MessageView extends StanzaView {
      * @since 3.0.2
      */
     default Set<Message.Body> getBodies() {
-        List<XmlElement> bodiesList = getExtensions(Message.Body.QNAME);
-        Set<Message.Body> resultSet = new HashSet<>(bodiesList.size());
-        for (XmlElement extensionElement : bodiesList) {
-            Message.Body body = (Message.Body) extensionElement;
-            resultSet.add(body);
-        }
-        return resultSet;
+        var bodiesList = getExtensions(Message.Body.class);
+        return new HashSet<>(bodiesList);
     }
 
     /**
