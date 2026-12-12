@@ -64,7 +64,8 @@ public interface MessageView extends StanzaView {
 
     default Message.Subject getMessageSubject(String language) {
         language = Stanza.determineLanguage(this, language);
-        for (Message.Subject subject : getSubjects()) {
+        List<Subject> subjects = getExtensions(Subject.class);
+        for (Message.Subject subject : subjects) {
             if (Objects.equals(language, subject.getLanguage())
                             || (subject.getLanguage() == null && Objects.equals(getLanguage(), language))) {
                 return subject;
@@ -95,8 +96,9 @@ public interface MessageView extends StanzaView {
      */
     default List<String> getSubjectLanguages() {
         Message.Subject defaultSubject = getMessageSubject(null);
-        List<String> languages = new ArrayList<String>();
-        for (Message.Subject subject : getExtensions(Message.Subject.class)) {
+        List<Subject> subjects = getExtensions(Subject.class);
+        List<String> languages = new ArrayList<>(subjects.size());
+        for (Message.Subject subject : subjects) {
             if (!subject.equals(defaultSubject)) {
                 languages.add(subject.getLanguage());
             }
@@ -134,7 +136,8 @@ public interface MessageView extends StanzaView {
 
     default Message.Body getMessageBody(String language) {
         language = Stanza.determineLanguage(this, language);
-        for (Message.Body body : getBodies()) {
+        var bodies = getExtensions(Message.Body.class);
+        for (Message.Body body : bodies) {
             if (Objects.equals(language, body.getLanguage()) || (language != null && language.equals(getLanguage()) && body.getLanguage() == null)) {
                 return body;
             }
@@ -167,8 +170,9 @@ public interface MessageView extends StanzaView {
      */
     default List<String> getBodyLanguages() {
         Message.Body defaultBody = getMessageBody(null);
-        List<String> languages = new ArrayList<String>();
-        for (Message.Body body : getBodies()) {
+        var bodies = getExtensions(Message.Body.class);
+        List<String> languages = new ArrayList<>(bodies.size());
+        for (Message.Body body : bodies) {
             if (!body.equals(defaultBody)) {
                 languages.add(body.getLanguage());
             }
