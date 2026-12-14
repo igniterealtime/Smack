@@ -272,6 +272,101 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
     }
 
     /**
+     * A runtime exception which is thrown within the channel selected callback, but not while an incoming element is
+     * processed, must be reported as connection error too. Otherwise the connection would no longer read or write,
+     * without anyone noticing. An example is an outgoing element which throws when it is serialized.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void runtimeExceptionInChannelSelectedCallbackIsReportedAsConnectionError() throws Exception {
+        final IllegalStateException toXmlException = new IllegalStateException("Thrown by test nonza");
+        final Nonza throwingNonza = new Nonza() {
+            @Override
+            public String getElementName() {
+                return "throwing";
+            }
+
+            @Override
+            public String getNamespace() {
+                return "https://igniterealtime.org/projects/smack/test";
+            }
+
+            @Override
+            public CharSequence toXML(XmlEnvironment xmlEnvironment) {
+                throw toXmlException;
+            }
+        };
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                // The nonza is serialized by the thread which writes to the connection.
+                connection.sendNonza(throwingNonza);
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertSame(toXmlException, exception);
+                assertFalse(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A runtime exception which is thrown while an incoming element is processed, for example by a stanza filter, must
+     * be reported as connection error. And it especially must not terminate the reactor thread.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void runtimeExceptionWhileProcessingElementIsReportedAsConnectionError() throws Exception {
+        final IllegalStateException filterException = new IllegalStateException("Thrown by test stanza filter");
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            // Stanza filters are invoked by the thread which reads from the connection.
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                throw filterException;
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String message = "<message from='example.org'><body>Hi</body></message>";
+                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertSame(filterException, exception);
+                assertFalse(connection.isConnected());
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
      * An error, in contrast to an exception, which is thrown within the channel selected callback, but not while an
      * incoming element is processed, must be reported as connection error too, and must not terminate the reactor
      * thread. An example is an outgoing element which throws an error when it is serialized.
@@ -1555,101 +1650,6 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 server.expectEndOfStream();
             } finally {
                 connection.instantShutdown();
-            }
-        }
-    }
-
-    /**
-     * A runtime exception which is thrown within the channel selected callback, but not while an incoming element is
-     * processed, must be reported as connection error too. Otherwise the connection would no longer read or write,
-     * without anyone noticing. An example is an outgoing element which throws when it is serialized.
-     *
-     * @throws Exception if an exception occurs.
-     */
-    @Test
-    public void runtimeExceptionInChannelSelectedCallbackIsReportedAsConnectionError() throws Exception {
-        final IllegalStateException toXmlException = new IllegalStateException("Thrown by test nonza");
-        final Nonza throwingNonza = new Nonza() {
-            @Override
-            public String getElementName() {
-                return "throwing";
-            }
-
-            @Override
-            public String getNamespace() {
-                return "https://igniterealtime.org/projects/smack/test";
-            }
-
-            @Override
-            public CharSequence toXML(XmlEnvironment xmlEnvironment) {
-                throw toXmlException;
-            }
-        };
-
-        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
-            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
-            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
-            connection.addConnectionListener(new ConnectionListener() {
-                @Override
-                public void connectionClosedOnError(Exception e) {
-                    connectionClosedOnError.complete(e);
-                }
-            });
-            connection.connect();
-            Socket socket = server.get();
-            try {
-                // The nonza is serialized by the thread which writes to the connection.
-                connection.sendNonza(throwingNonza);
-
-                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
-                assertSame(toXmlException, exception);
-                assertFalse(connection.isConnected());
-            } finally {
-                connection.instantShutdown();
-                socket.close();
-            }
-        }
-    }
-
-    /**
-     * A runtime exception which is thrown while an incoming element is processed, for example by a stanza filter, must
-     * be reported as connection error. And it especially must not terminate the reactor thread.
-     *
-     * @throws Exception if an exception occurs.
-     */
-    @Test
-    public void runtimeExceptionWhileProcessingElementIsReportedAsConnectionError() throws Exception {
-        final IllegalStateException filterException = new IllegalStateException("Thrown by test stanza filter");
-
-        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
-            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
-            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
-            connection.addConnectionListener(new ConnectionListener() {
-                @Override
-                public void connectionClosedOnError(Exception e) {
-                    connectionClosedOnError.complete(e);
-                }
-            });
-            // Stanza filters are invoked by the thread which reads from the connection.
-            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
-                throw filterException;
-            });
-            connection.connect();
-            Socket socket = server.get();
-            try {
-                OutputStream outputStream = socket.getOutputStream();
-                String message = "<message from='example.org'><body>Hi</body></message>";
-                outputStream.write(message.getBytes(StandardCharsets.UTF_8));
-                outputStream.flush();
-
-                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
-                assertSame(filterException, exception);
-                assertFalse(connection.isConnected());
-            } finally {
-                connection.instantShutdown();
-                socket.close();
             }
         }
     }
