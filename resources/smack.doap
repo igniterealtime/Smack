@@ -433,6 +433,13 @@
         </implements>
         <implements>
             <xmpp:SupportedXep>
+                <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0301.html"/>
+                <xmpp:status>partial</xmpp:status>
+                <xmpp:note>smack-extensions. Provides RTT stanza parsing, serialization, and draft state. Applications handle discovery, transmission timing, and presentation.</xmpp:note>
+            </xmpp:SupportedXep>
+        </implements>
+        <implements>
+            <xmpp:SupportedXep>
                 <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0308.html"/>
                 <xmpp:status>complete</xmpp:status>
                 <xmpp:note>smack-extensions</xmpp:note>
