@@ -27,7 +27,7 @@ import org.jivesoftware.smack.packet.TopLevelStreamElement;
  * this hook, with the exception of {@link #acceptsElementsWhileDisconnected()} and
  * {@link #offerWhileDisconnected(TopLevelStreamElement)}, are invoked when the transport does so. This means they
  * are invoked by the thread of the transport which writes, which is typically a thread shared by multiple
- * connections. A runtime exception thrown by one of those methods is reported as connection error.
+ * connections. A runtime exception or an error thrown by one of those methods is reported as connection error.
  * </p>
  * <p>
  * {@link #acceptsElementsWhileDisconnected()} and {@link #offerWhileDisconnected(TopLevelStreamElement)} are invoked

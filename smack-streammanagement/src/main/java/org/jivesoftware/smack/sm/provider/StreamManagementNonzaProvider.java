@@ -19,6 +19,7 @@ package org.jivesoftware.smack.sm.provider;
 import java.io.IOException;
 
 import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.parsing.SmackParsingException;
 import org.jivesoftware.smack.provider.NonzaProvider;
 import org.jivesoftware.smack.sm.packet.StreamManagement.AckAnswer;
 import org.jivesoftware.smack.sm.packet.StreamManagement.AckRequest;
@@ -75,7 +76,7 @@ public final class StreamManagementNonzaProvider {
 
         @Override
         public Resumed parse(XmlPullParser parser, int initialDepth, XmlEnvironment xmlEnvironment,
-                        JxmppContext jxmppContext) throws XmlPullParserException, IOException {
+                        JxmppContext jxmppContext) throws XmlPullParserException, IOException, SmackParsingException {
             return ParseStreamManagement.resumed(parser);
         }
     }
@@ -89,7 +90,7 @@ public final class StreamManagementNonzaProvider {
 
         @Override
         public AckAnswer parse(XmlPullParser parser, int initialDepth, XmlEnvironment xmlEnvironment,
-                        JxmppContext jxmppContext) throws XmlPullParserException, IOException {
+                        JxmppContext jxmppContext) throws XmlPullParserException, IOException, SmackParsingException {
             return ParseStreamManagement.ackAnswer(parser);
         }
     }

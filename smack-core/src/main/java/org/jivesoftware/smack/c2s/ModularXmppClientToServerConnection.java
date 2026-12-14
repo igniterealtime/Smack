@@ -868,8 +868,8 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
                 return !isOutgoingQueueOnHold();
             }
-        } catch (RuntimeException e) {
-            handleRuntimeExceptionOfOutgoingElementHook(e);
+        } catch (RuntimeException | Error e) {
+            handleThrowableOfOutgoingElementHook(e);
             return false;
         }
     }
@@ -912,22 +912,32 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
                 return element;
             }
-        } catch (RuntimeException e) {
-            handleRuntimeExceptionOfOutgoingElementHook(e);
+        } catch (RuntimeException | Error e) {
+            handleThrowableOfOutgoingElementHook(e);
             return null;
         }
     }
 
     /**
-     * Handle a runtime exception thrown by an outgoing element hook. The hooks are invoked by the thread of the
-     * transport which writes, which is typically a thread shared by multiple connections. Hence the exception must
-     * not propagate. Note that this method must not be invoked while the outgoing elements handover lock is held.
+     * Handle a runtime exception or an error thrown by an outgoing element hook. The hooks are invoked by the thread
+     * of the transport which writes, which is typically a thread shared by multiple connections. Hence neither must
+     * propagate: the thread would not finish what it does for this connection, for example request the interest ops
+     * of the channel again, or it would even terminate. Both are reported as connection error instead. Note that
+     * this method must not be invoked while the outgoing elements handover lock is held.
      *
-     * @param e the runtime exception.
+     * @param throwable the runtime exception or the error.
      */
-    private void handleRuntimeExceptionOfOutgoingElementHook(RuntimeException e) {
-        LOGGER.log(Level.WARNING, "Runtime exception while handling the outgoing elements of " + this, e);
-        notifyConnectionError(e);
+    private void handleThrowableOfOutgoingElementHook(Throwable throwable) {
+        if (throwable instanceof Exception) {
+            LOGGER.log(Level.WARNING, "Runtime exception while handling the outgoing elements of " + this, throwable);
+            notifyConnectionError((Exception) throwable);
+            return;
+        }
+
+        // A connection error has to be an exception, hence the error is wrapped.
+        LOGGER.log(Level.SEVERE, "Error while handling the outgoing elements of " + this, throwable);
+        notifyConnectionError(new IllegalStateException(
+                        "Handling the outgoing elements of " + this + " failed with " + throwable, throwable));
     }
 
     @Override

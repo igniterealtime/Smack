@@ -19,7 +19,9 @@ package org.jivesoftware.smack.test.util;
 import java.io.IOException;
 import java.net.BindException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -49,5 +51,25 @@ public class NetworkUtil {
         }
 
         return serverSocket;
+    }
+
+    /**
+     * Returns a socket bound to an ephemeral port on the loopback address that does not listen. Connection attempts to
+     * that port are refused, and as long as the socket is not closed, no other socket can listen on the port. Use it as
+     * the address of a host that is known to be unreachable, instead of a fixed port that something else may listen on.
+     *
+     * @return a bound, not listening socket on the loopback address.
+     * @throws IOException if the socket could not be bound.
+     */
+    public static Socket getRefusingSocketOnLoopback() throws IOException {
+        Socket socket = new Socket();
+        try {
+            socket.setReuseAddress(false);
+            socket.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+        } catch (IOException e) {
+            socket.close();
+            throw e;
+        }
+        return socket;
     }
 }

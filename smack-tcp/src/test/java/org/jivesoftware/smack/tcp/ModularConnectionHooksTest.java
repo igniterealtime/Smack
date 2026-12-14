@@ -45,9 +45,11 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.SmackException.OutgoingQueueFullException;
@@ -248,6 +250,88 @@ public class ModularConnectionHooksTest extends SmackTestSuite {
                 // The rest of the message is written once the server reads.
                 XmppTcpTransportModuleTest.startDraining(socket);
                 assertSame(largeMessage, sent.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * An error which is thrown by an outgoing element hook has to be reported as connection error, also if the hook
+     * is invoked after the channel selected callback released its lock, when the transport checks whether the write
+     * interest is required. Otherwise the transport would not request the interest ops of the channel any more, and
+     * the connection would stay connected without being read.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void errorOfOutgoingElementHookIsReportedAsConnectionError() throws Exception {
+        AssertionError hookError = new AssertionError("Deliberately thrown by test");
+
+        Exception connectionException = connectionExceptionAfterOutgoingElementHookThrew(hookError);
+
+        // A connection error has to be an exception, hence the error is wrapped.
+        assertInstanceOf(IllegalStateException.class, connectionException);
+        assertSame(hookError, connectionException.getCause());
+    }
+
+    /**
+     * Like {@link #errorOfOutgoingElementHookIsReportedAsConnectionError()}, but the hook throws a runtime exception,
+     * which is reported as it is.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void runtimeExceptionOfOutgoingElementHookIsReportedAsConnectionError() throws Exception {
+        IllegalStateException hookException = new IllegalStateException("Deliberately thrown by test");
+
+        Exception connectionException = connectionExceptionAfterOutgoingElementHookThrew(hookException);
+
+        assertSame(hookException, connectionException);
+    }
+
+    /**
+     * Let an outgoing element hook throw when the transport checks whether the write interest is required, after the
+     * channel selected callback which read a stanza released its lock, and return the exception with which the
+     * connection got closed.
+     *
+     * @param throwable the runtime exception or the error to throw.
+     * @return the exception the connection listener was notified about.
+     * @throws Exception if an exception occurs.
+     */
+    private static Exception connectionExceptionAfterOutgoingElementHookThrew(Throwable throwable) throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            HooksModule module = connection.getConnectionModuleFor(HooksModuleDescriptor.class);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+
+            FutureTask<Socket> server = XmppTcpTransportModuleTest.acceptAndOpenStream(serverSocket);
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                AtomicBoolean thrownInWriteInterestCheck = new AtomicBoolean();
+                module.runAfterCallbackOfNextIncomingStanza = () -> {
+                    thrownInWriteInterestCheck.set(HooksModule.isInvokedByWriteInterestCheck());
+                    if (throwable instanceof Error) {
+                        throw (Error) throwable;
+                    }
+                    throw (RuntimeException) throwable;
+                };
+                write(socket, "<message from='example.org'><body>Hi</body></message>");
+
+                Exception connectionException = connectionClosedOnError.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                // The hook threw outside of the part of the callback in which the transport itself reports what is
+                // thrown.
+                assertTrue(thrownInWriteInterestCheck.get());
+                assertFalse(connection.isConnected());
+                return connectionException;
             } finally {
                 connection.instantShutdown();
                 socket.close();
