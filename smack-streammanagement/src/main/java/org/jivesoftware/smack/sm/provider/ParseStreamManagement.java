@@ -23,6 +23,8 @@ import java.util.List;
 import org.jivesoftware.smack.packet.AbstractTextElement;
 import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smack.packet.StanzaErrorTextElement;
+import org.jivesoftware.smack.parsing.SmackParsingException;
+import org.jivesoftware.smack.parsing.SmackParsingException.RequiredAttributeMissingException;
 import org.jivesoftware.smack.sm.packet.StreamManagement.AckAnswer;
 import org.jivesoftware.smack.sm.packet.StreamManagement.AckRequest;
 import org.jivesoftware.smack.sm.packet.StreamManagement.Enabled;
@@ -36,19 +38,19 @@ public class ParseStreamManagement {
 
     public static Enabled enabled(XmlPullParser parser) throws XmlPullParserException, IOException {
         ParserUtils.assertAtStartTag(parser);
+        final int initialDepth = parser.getDepth();
         boolean resume = ParserUtils.getBooleanAttribute(parser, "resume", false);
         String id = parser.getAttributeValue("", "id");
         String location = parser.getAttributeValue("", "location");
         int max = ParserUtils.getIntegerAttribute(parser, "max", -1);
-        parser.next();
-        ParserUtils.assertAtEndTag(parser);
+        forwardToEndTag(parser, initialDepth);
         return new Enabled(id, resume, location, max);
     }
 
     public static Failed failed(XmlPullParser parser) throws XmlPullParserException, IOException {
         ParserUtils.assertAtStartTag(parser);
+        final int initialDepth = parser.getDepth();
         Long handledCount = ParserUtils.getLongAttribute(parser, "h");
-        String name;
         StanzaError.Condition condition = null;
         List<StanzaErrorTextElement> textElements = new ArrayList<>(4);
         outerloop:
@@ -56,7 +58,7 @@ public class ParseStreamManagement {
             XmlPullParser.Event event = parser.next();
             switch (event) {
             case START_ELEMENT:
-                name = parser.getName();
+                String name = parser.getName();
                 String namespace = parser.getNamespace();
                 if (StanzaError.ERROR_CONDITION_AND_TEXT_NAMESPACE.equals(namespace)) {
                     if (name.equals(AbstractTextElement.ELEMENT)) {
@@ -70,8 +72,8 @@ public class ParseStreamManagement {
                 }
                 break;
             case END_ELEMENT:
-                name = parser.getName();
-                if (Failed.ELEMENT.equals(name)) {
+                // Note that we do not compare the name of the element, as it may contain elements of the same name.
+                if (parser.getDepth() == initialDepth) {
                     break outerloop;
                 }
                 break;
@@ -84,27 +86,54 @@ public class ParseStreamManagement {
         return new Failed(condition, textElements, handledCount);
     }
 
-    public static Resumed resumed(XmlPullParser parser) throws XmlPullParserException, IOException {
+    public static Resumed resumed(XmlPullParser parser)
+                    throws XmlPullParserException, IOException, SmackParsingException {
         ParserUtils.assertAtStartTag(parser);
-        long h = ParserUtils.getLongAttribute(parser, "h");
+        final int initialDepth = parser.getDepth();
+        long h = getRequiredHandledCount(parser);
         String previd = parser.getAttributeValue("", "previd");
-        parser.next();
-        ParserUtils.assertAtEndTag(parser);
+        forwardToEndTag(parser, initialDepth);
         return new Resumed(h, previd);
     }
 
-    public static AckAnswer ackAnswer(XmlPullParser parser) throws XmlPullParserException, IOException {
+    public static AckAnswer ackAnswer(XmlPullParser parser)
+                    throws XmlPullParserException, IOException, SmackParsingException {
         ParserUtils.assertAtStartTag(parser);
-        long h = ParserUtils.getLongAttribute(parser, "h");
-        parser.next();
-        ParserUtils.assertAtEndTag(parser);
+        final int initialDepth = parser.getDepth();
+        long h = getRequiredHandledCount(parser);
+        forwardToEndTag(parser, initialDepth);
         return new AckAnswer(h);
     }
 
     public static AckRequest ackRequest(XmlPullParser parser) throws XmlPullParserException, IOException {
         ParserUtils.assertAtStartTag(parser);
-        parser.next();
-        ParserUtils.assertAtEndTag(parser);
+        final int initialDepth = parser.getDepth();
+        forwardToEndTag(parser, initialDepth);
         return AckRequest.INSTANCE;
+    }
+
+    /**
+     * Forward the parser to the end tag of the element which is parsed, skipping its content, if there is any. The
+     * elements parsed here are not supposed to have content, but this must not be asserted: besides the nonzas sent
+     * by the server, also child elements of stanzas, which are sent by arbitrary entities, are parsed here, as some
+     * of the elements are registered as extension elements, for the results of requests which were issued inline with
+     * SASL2 and Bind 2.
+     *
+     * @param parser the parser.
+     * @param initialDepth the depth of the element which is parsed.
+     * @throws XmlPullParserException if an error in the XML parser occurred.
+     * @throws IOException if an I/O error occurred.
+     */
+    private static void forwardToEndTag(XmlPullParser parser, int initialDepth)
+                    throws XmlPullParserException, IOException {
+        ParserUtils.forwardToEndTagOfDepth(parser, initialDepth);
+    }
+
+    private static long getRequiredHandledCount(XmlPullParser parser) throws RequiredAttributeMissingException {
+        Long handledCount = ParserUtils.getLongAttribute(parser, "h");
+        if (handledCount == null) {
+            throw new RequiredAttributeMissingException("h");
+        }
+        return handledCount;
     }
 }

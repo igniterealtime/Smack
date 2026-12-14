@@ -19,6 +19,7 @@ package org.jivesoftware.smack.sm.provider;
 import java.io.IOException;
 
 import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.parsing.SmackParsingException;
 import org.jivesoftware.smack.provider.ExtensionElementProvider;
 import org.jivesoftware.smack.sm.packet.StreamManagement.Enabled;
 import org.jivesoftware.smack.sm.packet.StreamManagement.Failed;
@@ -75,7 +76,7 @@ public final class StreamManagementInlineResultProvider {
 
         @Override
         public Resumed parse(XmlPullParser parser, int initialDepth, XmlEnvironment xmlEnvironment,
-                        JxmppContext jxmppContext) throws XmlPullParserException, IOException {
+                        JxmppContext jxmppContext) throws XmlPullParserException, IOException, SmackParsingException {
             return ParseStreamManagement.resumed(parser);
         }
     }

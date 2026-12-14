@@ -18,6 +18,7 @@ package org.jivesoftware.smack.sm.provider;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -26,13 +27,17 @@ import java.util.Properties;
 
 import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smack.packet.StanzaErrorTextElement;
+import org.jivesoftware.smack.parsing.SmackParsingException.RequiredAttributeMissingException;
 import org.jivesoftware.smack.sm.packet.StreamManagement;
+import org.jivesoftware.smack.test.util.SmackTestUtil;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import com.jamesmurty.utils.XMLBuilder;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 public class ParseStreamManagementTest {
     private static final Properties outputProperties = initOutputProperties();
@@ -158,6 +163,131 @@ public class ParseStreamManagementTest {
 
         assertNotNull(acknowledgementPacket);
         assertEquals(handledPackets, acknowledgementPacket.getHandledCount());
+    }
+
+    /**
+     * The stream management elements are not supposed to have content. But if one has, then its content is skipped:
+     * the parser is forwarded to the end tag of the element, and not just to the next event.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testParseEnabledWithContent(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        XmlPullParser parser = getParserFor("<enabled id='some-id' resume='true'><x><enabled/></x>text</enabled>",
+                        "enabled", parserKind);
+        final int depth = parser.getDepth();
+
+        StreamManagement.Enabled enabled = ParseStreamManagement.enabled(parser);
+
+        assertEquals("some-id", enabled.getId());
+        assertTrue(enabled.isResumeSet());
+        assertAtEndTagFollowedBySibling(parser, "enabled", depth);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testParseResumedWithContent(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        XmlPullParser parser = getParserFor("<resumed h='5' previd='some-id'><x><resumed/></x>text</resumed>",
+                        "resumed", parserKind);
+        final int depth = parser.getDepth();
+
+        StreamManagement.Resumed resumed = ParseStreamManagement.resumed(parser);
+
+        assertEquals(5, resumed.getHandledCount());
+        assertEquals("some-id", resumed.getPrevId());
+        assertAtEndTagFollowedBySibling(parser, "resumed", depth);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testParseAckAnswerWithContent(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        XmlPullParser parser = getParserFor("<a h='7'><x><a/></x>text</a>", "a", parserKind);
+        final int depth = parser.getDepth();
+
+        StreamManagement.AckAnswer ackAnswer = ParseStreamManagement.ackAnswer(parser);
+
+        assertEquals(7, ackAnswer.getHandledCount());
+        assertAtEndTagFollowedBySibling(parser, "a", depth);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testParseAckRequestWithContent(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        XmlPullParser parser = getParserFor("<r><x><r/></x>text</r>", "r", parserKind);
+        final int depth = parser.getDepth();
+
+        ParseStreamManagement.ackRequest(parser);
+
+        assertAtEndTagFollowedBySibling(parser, "r", depth);
+    }
+
+    /**
+     * The failed element ends at its own end tag, and not at the first end tag of an element named 'failed'.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testParseFailedWithNestedFailedElement(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        XmlPullParser parser = getParserFor("<failed h='3'>"
+                        + "<x xmlns='urn:example:other'><failed/></x>"
+                        + "<item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>"
+                        + "text"
+                        + "</failed>", "failed", parserKind);
+        final int depth = parser.getDepth();
+
+        StreamManagement.Failed failed = ParseStreamManagement.failed(parser);
+
+        assertEquals(StanzaError.Condition.item_not_found, failed.getStanzaErrorCondition());
+        assertEquals(Long.valueOf(3), failed.getHandledCount());
+        assertAtEndTagFollowedBySibling(parser, "failed", depth);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testParseResumedWithoutHandledCount(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        XmlPullParser parser = getParserFor("<resumed previd='some-id'/>", "resumed", parserKind);
+
+        assertThrows(RequiredAttributeMissingException.class, () -> ParseStreamManagement.resumed(parser));
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testParseAckAnswerWithoutHandledCount(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        XmlPullParser parser = getParserFor("<a/>", "a", parserKind);
+
+        assertThrows(RequiredAttributeMissingException.class, () -> ParseStreamManagement.ackAnswer(parser));
+    }
+
+    /**
+     * Get a parser which is positioned at the start tag of the given stream management element, which is followed by
+     * a sibling element.
+     *
+     * @param element the stream management element.
+     * @param elementName the name of the stream management element.
+     * @param parserKind the kind of the parser.
+     * @return the parser.
+     * @throws XmlPullParserException if an error in the XML parser occurred.
+     * @throws IOException if an I/O error occurred.
+     */
+    private static XmlPullParser getParserFor(String element, String elementName,
+                    SmackTestUtil.XmlPullParserKind parserKind) throws XmlPullParserException, IOException {
+        String xml = "<root xmlns='urn:xmpp:sm:3'>" + element + "<sibling/></root>";
+        return SmackTestUtil.getParserFor(xml, elementName, parserKind);
+    }
+
+    private static void assertAtEndTagFollowedBySibling(XmlPullParser parser, String elementName, int depth)
+                    throws XmlPullParserException, IOException {
+        assertEquals(XmlPullParser.Event.END_ELEMENT, parser.getEventType());
+        assertEquals(elementName, parser.getName());
+        assertEquals(depth, parser.getDepth());
+
+        assertEquals(XmlPullParser.Event.START_ELEMENT, parser.next());
+        assertEquals("sibling", parser.getName());
+        assertEquals(depth, parser.getDepth());
     }
 
     private static Properties initOutputProperties() {
