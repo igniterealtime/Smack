@@ -58,6 +58,11 @@ public class ParseStreamManagement {
             XmlPullParser.Event event = parser.next();
             switch (event) {
             case START_ELEMENT:
+                // The condition and the texts are child elements of the failed element. Elements which are nested
+                // deeper, for example within a child element of another namespace, must not be mistaken for them.
+                if (parser.getDepth() != initialDepth + 1) {
+                    break;
+                }
                 String name = parser.getName();
                 String namespace = parser.getNamespace();
                 if (StanzaError.ERROR_CONDITION_AND_TEXT_NAMESPACE.equals(namespace)) {

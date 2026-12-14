@@ -246,6 +246,39 @@ public class ParseStreamManagementTest {
         assertAtEndTagFollowedBySibling(parser, "failed", depth);
     }
 
+    /**
+     * The condition and the texts of a failed element are its child elements. A condition and a text which are nested
+     * deeper, here within a child element of another namespace and after an element named 'failed', are not the ones
+     * of the failed element.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testParseFailedWithConditionAndTextInNestedElement(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws Exception {
+        XmlPullParser parser = getParserFor("<failed h='3'>"
+                        + "<unexpected-request xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>"
+                        + "<text xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'>direct</text>"
+                        + "<x xmlns='urn:example:other'>"
+                        + "<failed/>"
+                        + "<item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>"
+                        + "<text xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'>nested</text>"
+                        + "</x>"
+                        + "</failed>", "failed", parserKind);
+        final int depth = parser.getDepth();
+
+        StreamManagement.Failed failed = ParseStreamManagement.failed(parser);
+
+        assertEquals(StanzaError.Condition.unexpected_request, failed.getStanzaErrorCondition());
+        List<StanzaErrorTextElement> textElements = failed.getTextElements();
+        assertEquals(1, textElements.size());
+        assertEquals("direct", textElements.get(0).getText());
+        assertEquals(Long.valueOf(3), failed.getHandledCount());
+        assertAtEndTagFollowedBySibling(parser, "failed", depth);
+    }
+
     @ParameterizedTest
     @EnumSource(SmackTestUtil.XmlPullParserKind.class)
     public void testParseResumedWithoutHandledCount(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
