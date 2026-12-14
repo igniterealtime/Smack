@@ -105,23 +105,26 @@ public class Socks5ByteStreamRequestTest {
         final Protocol protocol = new Protocol();
         final XMPPConnection connection = ConnectionUtils.createMockedConnection(protocol, targetJID);
 
-        assertThrows(Socks5Exception.CouldNotConnectToAnyProvidedSocks5Host.class, () -> {
-            // build SOCKS5 Bytestream initialization request
-            Bytestream bytestreamInitialization = Socks5PacketUtils.createBytestreamInitiation(
-                            initiatorJID, targetJID, sessionID);
-            // add proxy that is not running
-            bytestreamInitialization.addStreamHost(proxyJID, proxyAddress, 7778);
+        try (Socket refusingSocket = NetworkUtil.getRefusingSocketOnLoopback()) {
+            assertThrows(Socks5Exception.CouldNotConnectToAnyProvidedSocks5Host.class, () -> {
+                // build SOCKS5 Bytestream initialization request
+                Bytestream bytestreamInitialization = Socks5PacketUtils.createBytestreamInitiation(
+                                initiatorJID, targetJID, sessionID);
+                // add a proxy whose port refuses connections
+                bytestreamInitialization.addStreamHost(proxyJID, refusingSocket.getLocalAddress().getHostAddress(),
+                                refusingSocket.getLocalPort());
 
-            // get SOCKS5 Bytestream manager for connection
-            Socks5BytestreamManager byteStreamManager = Socks5BytestreamManager.getBytestreamManager(connection);
+                // get SOCKS5 Bytestream manager for connection
+                Socks5BytestreamManager byteStreamManager = Socks5BytestreamManager.getBytestreamManager(connection);
 
-            // build SOCKS5 Bytestream request with the bytestream initialization
-            Socks5BytestreamRequest byteStreamRequest = new Socks5BytestreamRequest(
-                            byteStreamManager, bytestreamInitialization);
+                // build SOCKS5 Bytestream request with the bytestream initialization
+                Socks5BytestreamRequest byteStreamRequest = new Socks5BytestreamRequest(
+                                byteStreamManager, bytestreamInitialization);
 
-            // accept the stream (this is the call that is tested here)
-            byteStreamRequest.accept();
-        });
+                // accept the stream (this is the call that is tested here)
+                byteStreamRequest.accept();
+            });
+        }
 
         // verify targets response
         assertEquals(1, protocol.getRequests().size());
@@ -143,79 +146,82 @@ public class Socks5ByteStreamRequestTest {
         final Protocol protocol = new Protocol();
         final XMPPConnection connection = ConnectionUtils.createMockedConnection(protocol, targetJID);
 
-        // build SOCKS5 Bytestream initialization request
-        Bytestream bytestreamInitialization = Socks5PacketUtils.createBytestreamInitiation(
-                        initiatorJID, targetJID, sessionID);
-        // Add an unreachable stream host.
-        bytestreamInitialization.addStreamHost(JidCreate.from("invalid." + proxyJID), "127.0.0.2", 7778);
+        try (Socket refusingSocket = NetworkUtil.getRefusingSocketOnLoopback()) {
+            // build SOCKS5 Bytestream initialization request
+            Bytestream bytestreamInitialization = Socks5PacketUtils.createBytestreamInitiation(
+                            initiatorJID, targetJID, sessionID);
+            // Add an unreachable stream host, whose port refuses connections.
+            bytestreamInitialization.addStreamHost(JidCreate.from("invalid." + proxyJID),
+                            refusingSocket.getLocalAddress().getHostAddress(), refusingSocket.getLocalPort());
 
-        // get SOCKS5 Bytestream manager for connection
-        Socks5BytestreamManager byteStreamManager = Socks5BytestreamManager.getBytestreamManager(connection);
+            // get SOCKS5 Bytestream manager for connection
+            Socks5BytestreamManager byteStreamManager = Socks5BytestreamManager.getBytestreamManager(connection);
 
-        // try to connect several times
-        for (int i = 0; i < 2; i++) {
-            assertThrows(Socks5Exception.CouldNotConnectToAnyProvidedSocks5Host.class, () -> {
+            // try to connect several times
+            for (int i = 0; i < 2; i++) {
+                assertThrows(Socks5Exception.CouldNotConnectToAnyProvidedSocks5Host.class, () -> {
+                    // build SOCKS5 Bytestream request with the bytestream initialization
+                    Socks5BytestreamRequest byteStreamRequest = new Socks5BytestreamRequest(
+                                    byteStreamManager, bytestreamInitialization);
+
+                    // set timeouts
+                    byteStreamRequest.setTotalConnectTimeout(600);
+                    byteStreamRequest.setMinimumConnectTimeout(300);
+
+                    // accept the stream (this is the call that is tested here)
+                    byteStreamRequest.accept();
+                });
+
+                // verify targets response
+                assertEquals(1, protocol.getRequests().size());
+                Stanza targetResponse = protocol.getRequests().remove(0);
+                assertTrue(IQ.class.isInstance(targetResponse));
+                assertEquals(initiatorJID, targetResponse.getTo());
+                assertEquals(IQ.Type.error, ((IQ) targetResponse).getType());
+                assertEquals(StanzaError.Condition.item_not_found,
+                                targetResponse.getError().getCondition());
+            }
+
+            // create test data for stream
+            byte[] data = new byte[] { 1, 2, 3 };
+
+            try (Socks5TestProxy socks5Proxy = new Socks5TestProxy()) {
+                assertTrue(socks5Proxy.isRunning());
+
+                // add a valid SOCKS5 proxy
+                bytestreamInitialization.addStreamHost(proxyJID, proxyAddress, socks5Proxy.getPort());
+
                 // build SOCKS5 Bytestream request with the bytestream initialization
-                Socks5BytestreamRequest byteStreamRequest = new Socks5BytestreamRequest(
-                                byteStreamManager, bytestreamInitialization);
+                Socks5BytestreamRequest byteStreamRequest = new Socks5BytestreamRequest(byteStreamManager,
+                                bytestreamInitialization);
 
                 // set timeouts
                 byteStreamRequest.setTotalConnectTimeout(600);
                 byteStreamRequest.setMinimumConnectTimeout(300);
 
                 // accept the stream (this is the call that is tested here)
-                byteStreamRequest.accept();
-            });
+                InputStream inputStream = byteStreamRequest.accept().getInputStream();
 
-            // verify targets response
-            assertEquals(1, protocol.getRequests().size());
-            Stanza targetResponse = protocol.getRequests().remove(0);
-            assertTrue(IQ.class.isInstance(targetResponse));
-            assertEquals(initiatorJID, targetResponse.getTo());
-            assertEquals(IQ.Type.error, ((IQ) targetResponse).getType());
-            assertEquals(StanzaError.Condition.item_not_found,
-                            targetResponse.getError().getCondition());
-        }
+                // create digest to get the socket opened by target
+                String digest = Socks5Utils.createDigest(sessionID, initiatorJID, targetJID);
 
-        // create test data for stream
-        byte[] data = new byte[] { 1, 2, 3 };
+                // test stream by sending some data
+                OutputStream outputStream = socks5Proxy.getSocket(digest).getOutputStream();
+                outputStream.write(data);
 
-        try (Socks5TestProxy socks5Proxy = new Socks5TestProxy()) {
-            assertTrue(socks5Proxy.isRunning());
+                // verify that data is transferred correctly
+                byte[] result = new byte[3];
+                inputStream.read(result);
+                assertArrayEquals(data, result);
 
-            // add a valid SOCKS5 proxy
-            bytestreamInitialization.addStreamHost(proxyJID, proxyAddress, socks5Proxy.getPort());
-
-            // build SOCKS5 Bytestream request with the bytestream initialization
-            Socks5BytestreamRequest byteStreamRequest = new Socks5BytestreamRequest(byteStreamManager,
-                            bytestreamInitialization);
-
-            // set timeouts
-            byteStreamRequest.setTotalConnectTimeout(600);
-            byteStreamRequest.setMinimumConnectTimeout(300);
-
-            // accept the stream (this is the call that is tested here)
-            InputStream inputStream = byteStreamRequest.accept().getInputStream();
-
-            // create digest to get the socket opened by target
-            String digest = Socks5Utils.createDigest(sessionID, initiatorJID, targetJID);
-
-            // test stream by sending some data
-            OutputStream outputStream = socks5Proxy.getSocket(digest).getOutputStream();
-            outputStream.write(data);
-
-            // verify that data is transferred correctly
-            byte[] result = new byte[3];
-            inputStream.read(result);
-            assertArrayEquals(data, result);
-
-            // verify targets response
-            assertEquals(1, protocol.getRequests().size());
-            Stanza targetResponse = protocol.getRequests().remove(0);
-            assertEquals(Bytestream.class, targetResponse.getClass());
-            assertEquals(initiatorJID, targetResponse.getTo());
-            assertEquals(IQ.Type.result, ((Bytestream) targetResponse).getType());
-            assertEquals(proxyJID, ((Bytestream) targetResponse).getUsedHost().getJID());
+                // verify targets response
+                assertEquals(1, protocol.getRequests().size());
+                Stanza targetResponse = protocol.getRequests().remove(0);
+                assertEquals(Bytestream.class, targetResponse.getClass());
+                assertEquals(initiatorJID, targetResponse.getTo());
+                assertEquals(IQ.Type.result, ((Bytestream) targetResponse).getType());
+                assertEquals(proxyJID, ((Bytestream) targetResponse).getUsedHost().getJID());
+            }
         }
     }
 
@@ -229,38 +235,42 @@ public class Socks5ByteStreamRequestTest {
         final Protocol protocol = new Protocol();
         final XMPPConnection connection = ConnectionUtils.createMockedConnection(protocol, targetJID);
 
-        // build SOCKS5 Bytestream initialization request
-        Bytestream bytestreamInitialization = Socks5PacketUtils.createBytestreamInitiation(
-                        initiatorJID, targetJID, sessionID);
-        bytestreamInitialization.addStreamHost(JidCreate.from("invalid." + proxyJID), "127.0.0.2", 7778);
+        try (Socket refusingSocket = NetworkUtil.getRefusingSocketOnLoopback()) {
+            // build SOCKS5 Bytestream initialization request
+            Bytestream bytestreamInitialization = Socks5PacketUtils.createBytestreamInitiation(
+                            initiatorJID, targetJID, sessionID);
+            // Add an unreachable stream host, whose port refuses connections.
+            bytestreamInitialization.addStreamHost(JidCreate.from("invalid." + proxyJID),
+                            refusingSocket.getLocalAddress().getHostAddress(), refusingSocket.getLocalPort());
 
-        // get SOCKS5 Bytestream manager for connection
-        Socks5BytestreamManager byteStreamManager = Socks5BytestreamManager.getBytestreamManager(connection);
+            // get SOCKS5 Bytestream manager for connection
+            Socks5BytestreamManager byteStreamManager = Socks5BytestreamManager.getBytestreamManager(connection);
 
-        // try to connect several times
-        for (int i = 0; i < 10; i++) {
-            assertThrows(Socks5Exception.CouldNotConnectToAnyProvidedSocks5Host.class, () -> {
-                // build SOCKS5 Bytestream request with the bytestream initialization
-                Socks5BytestreamRequest byteStreamRequest = new Socks5BytestreamRequest(
-                                byteStreamManager, bytestreamInitialization);
+            // try to connect several times
+            for (int i = 0; i < 10; i++) {
+                assertThrows(Socks5Exception.CouldNotConnectToAnyProvidedSocks5Host.class, () -> {
+                    // build SOCKS5 Bytestream request with the bytestream initialization
+                    Socks5BytestreamRequest byteStreamRequest = new Socks5BytestreamRequest(
+                                    byteStreamManager, bytestreamInitialization);
 
-                // set timeouts
-                byteStreamRequest.setTotalConnectTimeout(600);
-                byteStreamRequest.setMinimumConnectTimeout(300);
-                byteStreamRequest.setConnectFailureThreshold(0);
+                    // set timeouts
+                    byteStreamRequest.setTotalConnectTimeout(600);
+                    byteStreamRequest.setMinimumConnectTimeout(300);
+                    byteStreamRequest.setConnectFailureThreshold(0);
 
-                // accept the stream (this is the call that is tested here)
-                byteStreamRequest.accept();
-            });
+                    // accept the stream (this is the call that is tested here)
+                    byteStreamRequest.accept();
+                });
 
-            // verify targets response
-            assertEquals(1, protocol.getRequests().size());
-            Stanza targetResponse = protocol.getRequests().remove(0);
-            assertTrue(IQ.class.isInstance(targetResponse));
-            assertEquals(initiatorJID, targetResponse.getTo());
-            assertEquals(IQ.Type.error, ((IQ) targetResponse).getType());
-            assertEquals(StanzaError.Condition.item_not_found,
-                            targetResponse.getError().getCondition());
+                // verify targets response
+                assertEquals(1, protocol.getRequests().size());
+                Stanza targetResponse = protocol.getRequests().remove(0);
+                assertTrue(IQ.class.isInstance(targetResponse));
+                assertEquals(initiatorJID, targetResponse.getTo());
+                assertEquals(IQ.Type.error, ((IQ) targetResponse).getType());
+                assertEquals(StanzaError.Condition.item_not_found,
+                                targetResponse.getError().getCondition());
+            }
         }
     }
 
