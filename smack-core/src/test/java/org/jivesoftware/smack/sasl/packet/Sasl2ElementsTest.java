@@ -28,6 +28,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.logging.Level;
 
 import org.jivesoftware.smack.bind2.Bind2ModuleDescriptor;
 import org.jivesoftware.smack.bind2.element.Bind2Elements;
@@ -35,6 +36,7 @@ import org.jivesoftware.smack.packet.StandardExtensionElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.sasl.SASLError;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2ModuleDescriptor;
+import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestUtil;
 import org.jivesoftware.smack.xml.XmlPullParser;
 
@@ -211,6 +213,99 @@ public class Sasl2ElementsTest {
         assertEquals("Invalid credentials", parsed.getDescriptiveText());
         assertEquals(1, parsed.getExtensionElements().size());
         assertEquals("optional-app", parsed.getExtensionElements().get(0).getElementName());
+    }
+
+    /**
+     * The number of child elements of a failure is chosen by the remote side, hence it must not determine the number
+     * of log records.
+     *
+     * @param parserKind the parser kind.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testFailureWithManyUnknownChildElements(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        final int unknownChildElements = 1000;
+        StringBuilder xml = new StringBuilder("<failure xmlns='urn:xmpp:sasl:2'>"
+                        + "<not-authorized xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>");
+        for (int i = 0; i < unknownChildElements; i++) {
+            xml.append("<unknown/>");
+        }
+        xml.append("</failure>");
+
+        Sasl2Nonza.Failure parsed;
+        int logRecordCount;
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(SASLError.class, Level.INFO)) {
+            XmlPullParser parser = SmackTestUtil.getParserFor(xml.toString(), parserKind);
+            parsed = Sasl2Provider.FailureProvider.INSTANCE.parse(
+                parser, parser.getDepth(), XmlEnvironment.EMPTY, null
+            );
+            logRecordCount = counter.getCount();
+        }
+
+        assertEquals(0, logRecordCount);
+        assertEquals(SASLError.not_authorized, parsed.getSASLError());
+        assertEquals(unknownChildElements, parsed.getExtensionElements().size());
+    }
+
+    /**
+     * The SASL error condition of a failure is qualified by the SASL namespace of RFC 6120 (XEP-0388 § 2.6.2). Hence
+     * an element which has the name of a SASL error, but is qualified by the SASL2 namespace, is not the condition,
+     * but an extension element like any other child element.
+     *
+     * @param parserKind the parser kind.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testFailureWithSaslErrorNameInSasl2NamespaceHasNoCondition(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws Exception {
+        String xml = "<failure xmlns='urn:xmpp:sasl:2'><not-authorized/></failure>";
+
+        Sasl2Nonza.Failure parsed;
+        int logRecordCount;
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(SASLError.class, Level.INFO)) {
+            XmlPullParser parser = SmackTestUtil.getParserFor(xml, parserKind);
+            parsed = Sasl2Provider.FailureProvider.INSTANCE.parse(
+                parser, parser.getDepth(), XmlEnvironment.EMPTY, null
+            );
+            logRecordCount = counter.getCount();
+        }
+
+        assertEquals(0, logRecordCount);
+        assertNull(parsed.getSASLError());
+        assertNull(parsed.getSASLErrorString());
+        assertEquals(1, parsed.getExtensionElements().size());
+        assertEquals("not-authorized", parsed.getExtensionElements().get(0).getElementName());
+        assertEquals(Sasl2Nonza.NAMESPACE, parsed.getExtensionElements().get(0).getNamespace());
+    }
+
+    /**
+     * A condition which is not a known SASL error is still logged, once per failure.
+     *
+     * @param parserKind the parser kind.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testFailureWithUnknownCondition(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        String xml = "<failure xmlns='urn:xmpp:sasl:2'>"
+                        + "<foo-bar xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>"
+                        + "</failure>";
+
+        Sasl2Nonza.Failure parsed;
+        int logRecordCount;
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(SASLError.class, Level.INFO)) {
+            XmlPullParser parser = SmackTestUtil.getParserFor(xml, parserKind);
+            parsed = Sasl2Provider.FailureProvider.INSTANCE.parse(
+                parser, parser.getDepth(), XmlEnvironment.EMPTY, null
+            );
+            logRecordCount = counter.getCount();
+        }
+
+        assertEquals(1, logRecordCount);
+        assertNull(parsed.getSASLError());
+        assertEquals("foo-bar", parsed.getSASLErrorString());
     }
 
     @ParameterizedTest

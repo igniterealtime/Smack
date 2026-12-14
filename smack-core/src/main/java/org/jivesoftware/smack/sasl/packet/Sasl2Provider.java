@@ -28,7 +28,6 @@ import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.parsing.SmackParsingException;
 import org.jivesoftware.smack.provider.ExtensionElementProvider;
 import org.jivesoftware.smack.provider.NonzaProvider;
-import org.jivesoftware.smack.sasl.SASLError;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
@@ -280,7 +279,9 @@ public class Sasl2Provider {
                     String namespace = parser.getNamespace();
                     if ("text".equals(name) && Sasl2Nonza.NAMESPACE.equals(namespace)) {
                         descriptiveTexts = PacketParserUtils.parseDescriptiveTexts(parser, descriptiveTexts);
-                    } else if (SaslNonza.NAMESPACE.equals(namespace) || (Sasl2Nonza.NAMESPACE.equals(namespace) && SASLError.fromString(name) != null)) {
+                    } else if (SaslNonza.NAMESPACE.equals(namespace)) {
+                        // The failure contains one of the SASL error conditions of RFC 6120 § 6.5 (XEP-0388 § 2.6.2).
+                        // Those are qualified by the SASL namespace of RFC 6120, and not by the one of SASL2.
                         condition = name;
                     } else {
                         XmlElement extension = PacketParserUtils.parseExtensionElement(
