@@ -95,7 +95,7 @@ public class MUCUserProvider extends ExtensionElementProvider<MUCUser> {
 
     private static MUCUser.Invite parseInvite(XmlPullParser parser, JxmppContext jxmppContext) throws XmlPullParserException, IOException {
         String reason = null;
-        EntityBareJid to = ParserUtils.getBareJidAttribute(parser, "to", jxmppContext);
+        EntityBareJid to = ParserUtils.getEntityBareJidAttribute(parser, "to", jxmppContext);
         EntityJid from = ParserUtils.getEntityJidAttribute(parser, "from", jxmppContext);
 
         outerloop: while (true) {
@@ -116,8 +116,8 @@ public class MUCUserProvider extends ExtensionElementProvider<MUCUser> {
 
     private static MUCUser.Decline parseDecline(XmlPullParser parser, JxmppContext jxmppContext) throws XmlPullParserException, IOException {
         String reason = null;
-        EntityBareJid to = ParserUtils.getBareJidAttribute(parser, "to", jxmppContext);
-        EntityBareJid from = ParserUtils.getBareJidAttribute(parser, "from", jxmppContext);
+        EntityBareJid to = ParserUtils.getEntityBareJidAttribute(parser, "to", jxmppContext);
+        EntityBareJid from = ParserUtils.getEntityBareJidAttribute(parser, "from", jxmppContext);
 
         outerloop: while (true) {
             XmlPullParser.Event eventType = parser.next();

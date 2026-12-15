@@ -271,7 +271,7 @@ public class Bookmarks implements PrivateData {
     private static BookmarkedConference getConferenceStorage(XmlPullParser parser, JxmppContext jxmppContext) throws XmlPullParserException, IOException {
         String name = parser.getAttributeValue("", "name");
         boolean autojoin = ParserUtils.getBooleanAttribute(parser, "autojoin", false);
-        EntityBareJid jid = ParserUtils.getBareJidAttribute(parser, jxmppContext);
+        EntityBareJid jid = ParserUtils.getEntityBareJidAttribute(parser, jxmppContext);
 
         BookmarkedConference conf = new BookmarkedConference(jid);
         conf.setName(name);
