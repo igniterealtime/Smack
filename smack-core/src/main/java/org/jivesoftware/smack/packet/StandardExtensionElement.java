@@ -145,8 +145,8 @@ public final class StandardExtensionElement implements XmlElement {
         }
 
         if (elements != null) {
-            for (Map.Entry<QName, StandardExtensionElement> entry : elements.entrySet()) {
-                xml.append(entry.getValue().toXML(getNamespace()));
+            for (var entry : elements.values()) {
+                xml.append(entry.toXML(getNamespace()));
             }
         }
 
