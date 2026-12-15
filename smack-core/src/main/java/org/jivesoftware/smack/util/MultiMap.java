@@ -186,7 +186,9 @@ public class MultiMap<K, V> {
         }
         List<V> values = valuesAt(index);
         removeKeyAt(index);
-        assert !values.isEmpty();
+        if (values.isEmpty()) {
+            return null;
+        }
         return values.iterator().next();
     }
 

@@ -97,6 +97,18 @@ public class MultiMapTest {
     }
 
     @Test
+    public void removeValueTest() {
+        MultiMap<String, String> multiMap = new MultiMap<>();
+        multiMap.put("key", "first");
+        var values = multiMap.getAll("key");
+        values.remove("first");
+        // getAll() will return an empty list
+        assertTrue(multiMap.getAll("key").isEmpty());
+        // remove() will return a null for the empty values
+        assertNull(multiMap.remove("key"));
+    }
+
+    @Test
     public void keySetIsLiveMutableAndFailFastTest() {
         MultiMap<String, String> multiMap = new MultiMap<>();
         Set<String> keys = multiMap.keySet();
