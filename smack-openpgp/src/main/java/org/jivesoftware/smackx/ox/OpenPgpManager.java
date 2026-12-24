@@ -79,6 +79,8 @@ import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
+import org.jxmpp.jid.Jid;
+import org.pgpainless.decryption_verification.OpenPgpMetadata;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 import org.pgpainless.key.util.KeyRingUtils;
@@ -553,6 +555,39 @@ public final class OpenPgpManager extends Manager {
         return provider.decryptAndOrVerify(getAuthenticatedConnectionOrThrow(), element, getOpenPgpSelf(), sender);
     }
 
+    /**
+     * Verify a signed message as required by XEP-0373 § 3.2.
+     *
+     * @param message the message which contained the OpenPGP element.
+     * @param metadata the metadata of the OpenPGP message.
+     * @param contentElement the signed content element.
+     * @return the reason why the message must not be accepted, or <code>null</code> if it can be accepted.
+     */
+    private String getReasonToRejectSignedMessage(Message message, OpenPgpMetadata metadata,
+                    OpenPgpContentElement contentElement) {
+        // Only the keys of the sender are used to verify the signature, and those keys are required to have a User ID
+        // with the address of the sender. Note that isSigned() is also true if the message was signed by someone else.
+        if (!metadata.isVerified()) {
+            return "It is not signed by a key of the sender";
+        }
+
+        // Otherwise the recipient of a message could forward it to someone else, who would believe to be the intended
+        // recipient (Surreptitious Forwarding).
+        Jid outerTo = message.getTo();
+        if (outerTo == null) {
+            // A stanza without 'to' is addressed to our account, see RFC 6120 § 8.1.1.1.
+            outerTo = connection().getUser();
+        }
+        if (outerTo != null) {
+            for (Jid to : contentElement.getTo()) {
+                if (to.asBareJid().equals(outerTo.asBareJid())) {
+                    return null;
+                }
+            }
+        }
+        return "Its signed recipients " + contentElement.getTo() + " do not contain " + outerTo;
+    }
+
     private void incomingChatMessageListener(final EntityBareJid from, final Message message, Chat chat) {
         Async.go(new Runnable() {
             @Override
@@ -565,17 +600,28 @@ public final class OpenPgpManager extends Manager {
 
                 OpenPgpContact contact = getOpenPgpContact(from);
 
-                OpenPgpMessage decrypted = null;
-                OpenPgpContentElement contentElement = null;
+                final OpenPgpMessage decrypted;
+                final OpenPgpContentElement contentElement;
                 try {
                     decrypted = decryptOpenPgpElement(element, contact);
                     contentElement = decrypted.getOpenPgpContentElement();
                 } catch (PGPException e) {
                     LOGGER.log(Level.WARNING, "Could not decrypt incoming OpenPGP encrypted message", e);
+                    return;
                 } catch (XmlPullParserException | IOException e) {
                     LOGGER.log(Level.WARNING, "Invalid XML content of incoming OpenPGP encrypted message", e);
+                    return;
                 } catch (SmackException.NotLoggedInException e) {
                     LOGGER.log(Level.WARNING, "Cannot determine our JID, since we are not logged in.", e);
+                    return;
+                }
+
+                if (contentElement instanceof SigncryptElement || contentElement instanceof SignElement) {
+                    String reason = getReasonToRejectSignedMessage(message, decrypted.getMetadata(), contentElement);
+                    if (reason != null) {
+                        LOGGER.warning("Ignoring OpenPGP message from " + from + ": " + reason);
+                        return;
+                    }
                 }
 
                 if (contentElement instanceof SigncryptElement) {
