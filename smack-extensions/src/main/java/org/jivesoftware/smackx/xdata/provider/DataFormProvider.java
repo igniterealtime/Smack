@@ -21,8 +21,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import java.util.Set;
-import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.logging.Logger;
 
 import javax.xml.namespace.QName;
@@ -33,8 +31,6 @@ import org.jivesoftware.smack.parsing.SmackParsingException.RequiredValueMissing
 import org.jivesoftware.smack.provider.ExtensionElementProvider;
 import org.jivesoftware.smack.roster.packet.RosterPacket;
 import org.jivesoftware.smack.roster.provider.RosterPacketProvider;
-import org.jivesoftware.smack.util.EqualsUtil;
-import org.jivesoftware.smack.util.HashCode;
 import org.jivesoftware.smack.util.ParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
@@ -56,6 +52,8 @@ import org.jivesoftware.smackx.xdatalayout.packet.DataLayout;
 import org.jivesoftware.smackx.xdatalayout.provider.DataLayoutProvider;
 
 import org.jxmpp.JxmppContext;
+import org.jxmpp.jid.impl.JidCreate;
+import org.jxmpp.stringprep.XmppStringprepException;
 
 /**
  * The DataFormProvider parses DataForm packets.
@@ -71,10 +69,12 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
     @Override
     public DataForm parse(XmlPullParser parser, int initialDepth, XmlEnvironment xmlEnvironment, JxmppContext jxmppContext) throws XmlPullParserException, IOException, SmackParsingException {
         DataForm.Type dataFormType = DataForm.Type.fromString(parser.getAttributeValue("", "type"));
-        DataForm.Builder dataForm = DataForm.builder(dataFormType);
+        DataForm.Builder dataForm = DataForm.builder(dataFormType)
+                        .doNotRegisterFieldTypes();
 
         String formType = null;
         DataForm.ReportedData reportedData = null;
+        List<FormField> explicitlyTypedFields = new ArrayList<>();
 
         outerloop: while (true) {
             XmlPullParser.Event eventType = parser.next();
@@ -93,7 +93,11 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
                 case "field":
                     // Note that we parse this form field without any potential reportedData. We only use reportedData
                     // to lookup form field types of fields under <item/>.
+                    String fieldTypeString = parser.getAttributeValue("type");
                     FormField formField = parseField(parser, elementXmlEnvironment, jxmppContext, formType);
+                    if (formField.getType().toString().equals(fieldTypeString)) {
+                        explicitlyTypedFields.add(formField);
+                    }
 
                     TextSingleFormField hiddenFormTypeField = formField.asHiddenFormTypeFieldIfPossible();
                     if (hiddenFormTypeField != null) {
@@ -147,6 +151,12 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
                 break;
             }
         }
+
+        if (dataFormType == DataForm.Type.form) {
+            // Forms of type 'submit' and 'result' usually do not specify the types of their fields.
+            FormFieldRegistry.learn(formType, explicitlyTypedFields);
+        }
+
         return dataForm.build();
     }
 
@@ -168,37 +178,6 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
                     throws XmlPullParserException, IOException, SmackParsingException {
         return parseField(parser, xmlEnvironment, jxmppContext, formType, null);
     }
-
-    private static final class FieldNameAndFormType {
-        private final String fieldName;
-        private final String formType;
-
-        private FieldNameAndFormType(String fieldName, String formType) {
-            this.fieldName = fieldName;
-            this.formType = formType;
-        }
-
-        private final HashCode.Cache hashCodeCache = new HashCode.Cache();
-
-        @Override
-        public int hashCode() {
-            return hashCodeCache.getHashCode(b ->
-                           b.append(fieldName)
-                            .append(formType)
-                            .build()
-            );
-        }
-
-        @Override
-        public boolean equals(Object other) {
-            return EqualsUtil.equals(this, other, (e, o) ->
-                e.append(fieldName, o.fieldName)
-                 .append(formType, o.formType)
-            );
-        }
-    }
-
-    private static final Set<FieldNameAndFormType> UNKNOWN_FIELDS = new CopyOnWriteArraySet<>();
 
     private static FormField parseField(XmlPullParser parser, XmlEnvironment xmlEnvironment, JxmppContext jxmppContext, String formType, DataForm.ReportedData reportedData)
                     throws XmlPullParserException, IOException, SmackParsingException {
@@ -284,14 +263,19 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
             } else {
                 // If no field type was explicitly provided, then we need to lookup the
                 // field's type in the registry.
-                type = FormFieldRegistry.lookup(formType, fieldName);
+                type = FormFieldRegistry.lookupRegistered(formType, fieldName);
                 if (type == null) {
-                    FieldNameAndFormType fieldNameAndFormType = new FieldNameAndFormType(fieldName, formType);
-                    if (!UNKNOWN_FIELDS.contains(fieldNameAndFormType)) {
-                        LOGGER.warning("The Field '" + fieldName + "' from FORM_TYPE '" + formType
-                                        + "' is not registered. Field type is unknown, assuming text-single.");
-                        UNKNOWN_FIELDS.add(fieldNameAndFormType);
+                    // The learned type originates from another received form, and hence must not cause this one to be
+                    // rejected.
+                    FormField.Type learnedType = FormFieldRegistry.lookupLearned(formType, fieldName);
+                    if (learnedType != null && isSuitableType(learnedType, values)) {
+                        type = learnedType;
                     }
+                }
+                if (type == null) {
+                    // Not logged at a higher level, as the remote entity chooses the number of those fields.
+                    LOGGER.fine("The Field '" + fieldName + "' from FORM_TYPE '" + formType
+                                    + "' is not registered. Field type is unknown, assuming text-single.");
                     // As per XEP-0004, text-single is the default form field type, which we use as emergency fallback here.
                     type = FormField.Type.text_single;
                 }
@@ -379,6 +363,47 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
         builder.addFormFieldChildElements(childElements);
 
         return builder.build();
+    }
+
+    /**
+     * Check if a field of the given type can have the given values.
+     *
+     * @param type the type of the field.
+     * @param values the values of the field.
+     * @return <code>true</code> if a field of the given type can have the given values.
+     */
+    private static boolean isSuitableType(FormField.Type type, List<FormField.Value> values) {
+        switch (type) {
+        case text_multi:
+        case list_multi:
+            return true;
+        case jid_multi:
+            break;
+        default:
+            if (values.size() > 1) {
+                return false;
+            }
+            break;
+        }
+
+        try {
+            for (FormField.Value value : values) {
+                switch (type) {
+                case bool:
+                    ParserUtils.parseXmlBoolean(value.getValue().toString());
+                    break;
+                case jid_single:
+                case jid_multi:
+                    JidCreate.from(value.getValue());
+                    break;
+                default:
+                    break;
+                }
+            }
+        } catch (IllegalArgumentException | XmppStringprepException e) {
+            return false;
+        }
+        return true;
     }
 
     private static FormField.Builder<?, ?> parseBooleanFormField(String fieldName, List<FormField.Value> values) throws SmackParsingException {

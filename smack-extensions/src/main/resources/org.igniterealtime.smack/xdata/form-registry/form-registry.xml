@@ -5,4 +5,7 @@
 		<registry-file name="muc-roomconfig.xml"/>
 		<registry-file name="muc-roominfo.xml"/>
 	</registry-path>
+	<registry-path path="org.igniterealtime.smack/xdata/form-registry/pubsub">
+		<registry-file name="pubsub-node-config.xml"/>
+	</registry-path>
 </form-registry>
