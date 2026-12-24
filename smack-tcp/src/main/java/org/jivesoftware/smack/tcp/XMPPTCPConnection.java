@@ -1533,16 +1533,27 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                 // until the closing stream tag is received. The socket will be
                 // closed in shutdown().
             }
-            catch (Exception e) {
+            catch (Throwable t) {
                 // The exception can be ignored if the connection is 'done'
                 // or if the it was caused because the socket got closed
                 if (!(done() || queue.isShutdown())) {
+                    final Exception e;
+                    if (t instanceof Exception) {
+                        e = (Exception) t;
+                    } else {
+                        // An error, for example an AssertionError thrown while an element is serialized. As in the reader
+                        // thread, it must not simply propagate: the connection would stay connected, but nothing would
+                        // write to it any more.
+                        LOGGER.log(Level.SEVERE, "The writer thread of " + XMPPTCPConnection.this + " failed with an error", t);
+                        e = new IllegalStateException("The writer thread of " + XMPPTCPConnection.this + " failed with " + t, t);
+                    }
+
                     // Set running to false since this thread will exit here and notifyConnectionError() will wait until
                     // the reader and writer thread's 'running' value is false.
                     running = false;
                     notifyConnectionError(e);
                 } else {
-                    LOGGER.log(Level.FINE, "Ignoring Exception in writePackets()", e);
+                    LOGGER.log(Level.FINE, "Ignoring Exception in writePackets()", t);
                 }
             }
         }
