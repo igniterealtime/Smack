@@ -1558,6 +1558,10 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             if (smackTlsContext.daneVerifier != null) {
                 smackTlsContext.daneVerifier.finish(engine.getSession());
             }
+
+            // The SSLEngine only establishes that the certificate of the server is trusted, but not that it was issued for
+            // the XMPP service we want to connect to.
+            TlsHostnameVerification.verify(connectionInternal.connection.getConfiguration(), engine.getSession());
         }
 
         @Override

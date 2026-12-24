@@ -42,7 +42,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.KeyStore;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -477,6 +480,50 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 collector.cancel();
                 connection.instantShutdown();
                 socket.close();
+            }
+        }
+    }
+
+    /**
+     * A certificate which is trusted, but which was not issued for the XMPP service domain, must not be accepted. In
+     * this case, nothing must be sent over the connection, in particular no credentials.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectFailsIfHostnameVerificationFails() throws Exception {
+        final SSLContext serverSslContext = createServerSslContext();
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<SSLSocket> server = acceptAndEstablishTls(serverSocket, serverSslContext);
+
+            final List<String> verifiedHostnames = new CopyOnWriteArrayList<>();
+            ModularXmppClientToServerConnectionConfiguration.Builder configurationBuilder = ModularXmppClientToServerConnectionConfiguration.builder()
+                            .setXmppAddressAndPassword("alice@b\u00fccher.example", "secret")
+                            .setHostAddress(serverSocket.getInetAddress())
+                            .setPort(serverSocket.getLocalPort())
+                            .setSecurityMode(SecurityMode.required)
+                            .setHostnameVerifier((hostname, sslSession) -> {
+                                verifiedHostnames.add(hostname);
+                                return false;
+                            });
+            TLSUtils.acceptAllCertificates(configurationBuilder);
+            ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(
+                            configurationBuilder.build());
+
+            try {
+                assertThrows(SmackException.SmackCertificateException.class, () -> connection.connect());
+                // The verifier is passed the ASCII Compatible Encoding of the domain, as used by certificates.
+                assertEquals(Collections.singletonList("xn--bcher-kva.example"), verifiedHostnames);
+                assertFalse(connection.isConnected());
+                assertFalse(connection.isSecureConnection());
+
+                // The server waits for the stream open of the client after the TLS handshake, which it never gets.
+                ExecutionException serverException = assertThrows(ExecutionException.class,
+                                () -> server.get(30, TimeUnit.SECONDS));
+                assertInstanceOf(IOException.class, serverException.getCause());
+            } finally {
+                connection.instantShutdown();
             }
         }
     }
