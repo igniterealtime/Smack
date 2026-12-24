@@ -27,13 +27,12 @@ import java.util.ServiceLoader;
 
 public class SmackXmlParser {
 
-    private static final ServiceLoader<XmlPullParserFactory> xmlPullParserFactoryServiceLoader;
-
-    static {
-        xmlPullParserFactoryServiceLoader = ServiceLoader.load(XmlPullParserFactory.class);
-    }
-
     private static XmlPullParserFactory xmlPullParserFactory;
+
+    /**
+     * The factory which was found via the Service Provider Interface (SPI).
+     */
+    private static XmlPullParserFactory spiXmlPullParserFactory;
 
     public static XmlPullParserFactory getXmlPullParserFactory() {
         final XmlPullParserFactory xmlPullParserFactory = SmackXmlParser.xmlPullParserFactory;
@@ -41,12 +40,31 @@ public class SmackXmlParser {
             return xmlPullParserFactory;
         }
 
-        Iterator<XmlPullParserFactory> iterator = xmlPullParserFactoryServiceLoader.iterator();
-        if (!iterator.hasNext()) {
-            throw new IllegalStateException(
-                    "No XmlPullParserFactory registered with Service Provider Interface (SPI). Is smack-xmlparser-xpp3 or smack-xmlparser-stax in classpath?");
+        return getSpiXmlPullParserFactory();
+    }
+
+    private static synchronized XmlPullParserFactory getSpiXmlPullParserFactory() {
+        if (spiXmlPullParserFactory != null) {
+            return spiXmlPullParserFactory;
         }
-        return iterator.next();
+
+        // The context class loader depends on the thread which happens to be the first one to use Smack, and may not be
+        // able to see Smack at all, for example if this is a thread of ForkJoinPool.commonPool() in an application
+        // server. Hence try the class loader of Smack first.
+        ClassLoader[] classLoaders = {
+            SmackXmlParser.class.getClassLoader(),
+            Thread.currentThread().getContextClassLoader(),
+        };
+        for (ClassLoader classLoader : classLoaders) {
+            Iterator<XmlPullParserFactory> iterator = ServiceLoader.load(XmlPullParserFactory.class, classLoader).iterator();
+            if (iterator.hasNext()) {
+                spiXmlPullParserFactory = iterator.next();
+                return spiXmlPullParserFactory;
+            }
+        }
+
+        throw new IllegalStateException(
+                "No XmlPullParserFactory registered with Service Provider Interface (SPI). Is smack-xmlparser-xpp3 or smack-xmlparser-stax in classpath?");
     }
 
     public static void setXmlPullParserFactory(XmlPullParserFactory xmlPullParserFactory) {
