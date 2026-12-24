@@ -35,6 +35,7 @@ import org.jivesoftware.smack.roster.packet.RosterPacket;
 import org.jivesoftware.smack.roster.provider.RosterPacketProvider;
 import org.jivesoftware.smack.util.EqualsUtil;
 import org.jivesoftware.smack.util.HashCode;
+import org.jivesoftware.smack.util.ParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
@@ -119,13 +120,20 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
                 case RosterPacket.ELEMENT:
                     if (namespace.equals(RosterPacket.NAMESPACE)) {
                         dataForm.addExtensionElement(RosterPacketProvider.INSTANCE.parse(parser, null));
+                    } else {
+                        skipUnknownElement(parser);
                     }
                     break;
                 // See XEP-141 Data Forms Layout
                 case DataLayout.ELEMENT:
                     if (namespace.equals(DataLayout.NAMESPACE)) {
                         dataForm.addExtensionElement(DataLayoutProvider.parse(parser));
+                    } else {
+                        skipUnknownElement(parser);
                     }
+                    break;
+                default:
+                    skipUnknownElement(parser);
                     break;
                 }
                 break;
@@ -140,6 +148,20 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
             }
         }
         return dataForm.build();
+    }
+
+    /**
+     * Skip an unknown element, including everything it contains. Its content must not be mistaken for a part of the data
+     * form. On return, the parser is positioned at the end tag of the element.
+     *
+     * @param parser the parser, positioned at the start tag of the unknown element.
+     * @throws XmlPullParserException if an error in the XML parser occurred.
+     * @throws IOException if an I/O error occurred.
+     */
+    private static void skipUnknownElement(XmlPullParser parser) throws XmlPullParserException, IOException {
+        // Not logged at a higher level, as the remote entity chooses the number of those elements.
+        LOGGER.fine("Unknown element " + parser.getQName() + " within data form ignored");
+        ParserUtils.forwardToEndTagOfDepth(parser, parser.getDepth());
     }
 
     private static FormField parseField(XmlPullParser parser, XmlEnvironment xmlEnvironment, JxmppContext jxmppContext, String formType)
@@ -185,12 +207,19 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
         final String fieldName = parser.getAttributeValue("var");
         final String label = parser.getAttributeValue("", "label");
 
-        FormField.Type type = null;
-        {
-            String fieldTypeString = parser.getAttributeValue("type");
+        FormField.Type type;
+        boolean unknownType = false;
+        final String fieldTypeString = parser.getAttributeValue("type");
+        try {
             // FormField.Type.fromString() will return null if its input is null.
             type = FormField.Type.fromString(fieldTypeString);
+        } catch (IllegalArgumentException e) {
+            // As per XEP-0004 § 3.3, text-single must be assumed if the field type is not understood.
+            LOGGER.fine("Unknown type '" + fieldTypeString + "' of data form field '" + fieldName + "', assuming text-single");
+            type = FormField.Type.text_single;
+            unknownType = true;
         }
+        final boolean typeSpecified = type != null && !unknownType;
 
         List<FormField.Value> values = new ArrayList<>();
         List<FormField.Option> options = new ArrayList<>();
@@ -214,8 +243,7 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
                     FormFieldChildElementProvider<?> provider = FormFieldChildElementProviderManager.getFormFieldChildElementProvider(
                                     qname);
                     if (provider == null) {
-                        // Not logged at a higher level, as the remote entity chooses the number of those elements.
-                        LOGGER.fine("Unknown form field child element " + qname + " ignored");
+                        skipUnknownElement(parser);
                         continue;
                     }
                     FormFieldChildElement formFieldChildElement = provider.parse(parser,
@@ -268,6 +296,16 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
                     type = FormField.Type.text_single;
                 }
             }
+        }
+
+        if (type == FormField.Type.text_single && !typeSpecified && values.size() > 1) {
+            // Fields of submitted forms usually have no type. The type text-single is only an assumption here, and it is
+            // wrong if there are multiple values.
+            type = FormField.Type.text_multi;
+        }
+        if (unknownType) {
+            // We do not know what the options mean for fields of this type.
+            options.clear();
         }
 
         FormField.Builder<?, ?> builder;
@@ -389,6 +427,9 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
                                     reportedData);
                     fields.add(field);
                     break;
+                default:
+                    skipUnknownElement(parser);
+                    break;
                 }
                 break;
             case END_ELEMENT:
@@ -414,6 +455,9 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
                 case "field":
                     FormField field = parseField(parser, XmlEnvironment.from(parser, xmlEnvironment), jxmppContext, formType);
                     fields.add(field);
+                    break;
+                default:
+                    skipUnknownElement(parser);
                     break;
                 }
                 break;
@@ -444,6 +488,9 @@ public class DataFormProvider extends ExtensionElementProvider<DataForm> {
                 switch (name) {
                 case "value":
                     option = new FormField.Option(label, parser.nextText());
+                    break;
+                default:
+                    skipUnknownElement(parser);
                     break;
                 }
                 break;
