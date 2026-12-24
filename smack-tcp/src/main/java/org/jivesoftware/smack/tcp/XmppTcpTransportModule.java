@@ -68,6 +68,7 @@ import org.jivesoftware.smack.debugger.SmackDebugger;
 import org.jivesoftware.smack.fsm.State;
 import org.jivesoftware.smack.fsm.StateDescriptor;
 import org.jivesoftware.smack.fsm.StateTransitionResult;
+import org.jivesoftware.smack.internal.DebugXmlPrinter;
 import org.jivesoftware.smack.internal.SmackTlsContext;
 import org.jivesoftware.smack.packet.AbstractStreamClose;
 import org.jivesoftware.smack.packet.Stanza;
@@ -219,10 +220,10 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     private Utf8ByteXmppXmlSplitter splitter;
 
     /**
-     * The splitter of the outgoing stream, only used if a debugger is installed. A new splitter is created for every
+     * The printer of the outgoing stream, only used if a debugger is installed. A new printer is created for every
      * connection, see {@link #resetStreamState()}.
      */
-    private XmppXmlSplitter outputDebugSplitter;
+    private DebugXmlPrinter outputDebugXmlPrinter;
 
     private static final Level STREAM_OPEN_CLOSE_DEBUG_LOG_LEVEL = Level.FINER;
 
@@ -244,10 +245,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     .build();
 
             // Outgoing stream debugging.
-            XmlPrinter outgoingDebugPrettyPrinter = XmlPrettyPrinter.builder()
-                    .setPrettyWriter(sb -> debugger.outgoingStreamSink(sb))
-                    .build();
-            outputDebugSplitter = new XmppXmlSplitter(outgoingDebugPrettyPrinter);
+            outputDebugXmlPrinter = new DebugXmlPrinter(debugger::outgoingStreamSink);
         }
 
         XmppXmlSplitter xmppXmlSplitter = new XmppXmlSplitter(MAX_ELEMENT_SIZE, xmppElementCallback,
@@ -570,11 +568,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                         outgoingStreamForDebugger.append(nextCharSequence);
 
                         if (isLastPartOfElement) {
-                            try {
-                                outputDebugSplitter.append(outgoingStreamForDebugger);
-                            } catch (IOException e) {
-                                throw new AssertionError(e);
-                            }
+                            outputDebugXmlPrinter.append(outgoingStreamForDebugger);
                             debugger.onOutgoingElementCompleted();
                             outgoingStreamForDebugger = null;
                         }
