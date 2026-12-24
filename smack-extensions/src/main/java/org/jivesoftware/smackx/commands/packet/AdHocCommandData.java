@@ -246,10 +246,37 @@ public class AdHocCommandData extends IQ implements AdHocCommandDataView {
         complete(Action.complete),
         ;
 
+        /**
+         * The action.
+         *
+         * @deprecated this may be <code>null</code>, depending on which of the two enums got initialized first. Use
+         *             {@link #getAction()} instead.
+         */
+        @Deprecated
         public final Action action;
 
         AllowedAction(Action action) {
             this.action = action;
+        }
+
+        /**
+         * Get the action which corresponds to this allowed action.
+         *
+         * @return the action, never <code>null</code>.
+         * @since 4.5.1
+         */
+        public Action getAction() {
+            // This and Action refer to each other, hence the enum constants of one of them are not yet available when the
+            // other one is initialized. Therefore the action can not be determined by the constructor.
+            switch (this) {
+            case prev:
+                return Action.prev;
+            case next:
+                return Action.next;
+            case complete:
+                return Action.complete;
+            }
+            throw new AssertionError();
         }
     }
 
@@ -281,10 +308,40 @@ public class AdHocCommandData extends IQ implements AdHocCommandDataView {
         complete(AllowedAction.complete),
         ;
 
+        /**
+         * The allowed action.
+         *
+         * @deprecated this may be <code>null</code>, depending on which of the two enums got initialized first. Use
+         *             {@link #getAllowedAction()} instead.
+         */
+        @Deprecated
         public final AllowedAction allowedAction;
 
         Action(AllowedAction allowedAction) {
             this.allowedAction = allowedAction;
+        }
+
+        /**
+         * Get the allowed action which corresponds to this action.
+         *
+         * @return the allowed action, or <code>null</code> if there is none, which is the case for {@link #execute} and
+         *         {@link #cancel}.
+         * @since 4.5.1
+         */
+        public AllowedAction getAllowedAction() {
+            // See AllowedAction.getAction() why this is not determined by the constructor.
+            switch (this) {
+            case prev:
+                return AllowedAction.prev;
+            case next:
+                return AllowedAction.next;
+            case complete:
+                return AllowedAction.complete;
+            case execute:
+            case cancel:
+                return null;
+            }
+            throw new AssertionError();
         }
 
     }

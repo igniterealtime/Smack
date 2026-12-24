@@ -480,7 +480,7 @@ public final class AdHocCommandManager extends Manager {
         if (action == null || AdHocCommandData.Action.execute.equals(action)) {
             AllowedAction executeAction = command.getExecuteAction();
             if (executeAction != null) {
-                action = executeAction.action;
+                action = executeAction.getAction();
             }
         }
 

@@ -268,7 +268,7 @@ public abstract class AbstractAdHocCommand {
                 return false;
             }
         } else {
-            executeAction = action.allowedAction;
+            executeAction = action.getAllowedAction();
             assert executeAction != null;
         }
 
