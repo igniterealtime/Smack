@@ -71,6 +71,34 @@ public class StringUtilsTest  {
         assertEquals(expected.toString(), actual.toString());
     }
 
+    /**
+     * Characters which are not allowed in XML 1.0 can not be escaped either, hence they are replaced.
+     */
+    @Test
+    public void escapeForXmlReplacesInvalidCharacters() {
+        for (String invalid : new String[] { "\u0000", "\u0001", "\u000b", "\u001f", "\ufffe", "\uffff", "\ud83d", "\ude00" }) {
+            for (String[] affixes : new String[][] { { "", "" }, { "a", "b" }, { "<", "" }, { "", "\ud83d\ude00" } }) {
+                String input = affixes[0] + invalid + affixes[1];
+                String expected = affixes[0].replace("<", "&lt;") + "\ufffd" + affixes[1];
+                assertCharSequenceEquals(expected, StringUtils.escapeForXml(input));
+                assertCharSequenceEquals(expected, StringUtils.escapeForXmlText(input));
+                assertCharSequenceEquals(expected, StringUtils.escapeForXmlAttribute(input));
+                assertCharSequenceEquals(expected, StringUtils.escapeForXmlAttributeApos(input));
+            }
+        }
+
+        String valid = "\t\n\r \u007f\ud7ff\ue000\ufffd\ud83d\ude00";
+        assertCharSequenceEquals(valid, StringUtils.escapeForXml(valid));
+        assertCharSequenceEquals(valid, StringUtils.escapeForXmlText(valid));
+    }
+
+    @Test
+    public void escapeForXmlTextEscapesCdataSectionEnd() {
+        assertCharSequenceEquals("a]]&gt;b", StringUtils.escapeForXmlText("a]]>b"));
+        assertCharSequenceEquals("]]]&gt;", StringUtils.escapeForXmlText("]]]>"));
+        assertCharSequenceEquals("a > b ]> c", StringUtils.escapeForXmlText("a > b ]> c"));
+    }
+
     @Test
     public void testEncodeHex() {
         String input = "";
