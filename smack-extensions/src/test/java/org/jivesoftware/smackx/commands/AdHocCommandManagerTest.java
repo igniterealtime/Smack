@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.packet.IQ;
+import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.PacketParserUtils;
@@ -46,6 +47,8 @@ import org.jxmpp.jid.impl.JidCreate;
 public class AdHocCommandManagerTest extends SmackTestSuite {
 
     private static final Jid ALICE = JidCreate.fromOrThrowUnchecked("alice@example.org/a");
+    private static final Jid ALICE_OTHER_RESOURCE = JidCreate.fromOrThrowUnchecked("alice@example.org/b");
+    private static final Jid BOB = JidCreate.fromOrThrowUnchecked("bob@example.org/a");
 
     private static final String SUBMITTED_FORM = "<x xmlns='jabber:x:data' type='submit'/>";
 
@@ -103,6 +106,109 @@ public class AdHocCommandManagerTest extends SmackTestSuite {
         }
         assertNull(AdHocCommandData.Action.execute.getAllowedAction());
         assertNull(AdHocCommandData.Action.cancel.getAllowedAction());
+    }
+
+    private static void assertError(StanzaError.Condition condition, SpecificErrorCondition specificCondition,
+                    AdHocCommandData response) {
+        assertEquals(IQ.Type.error, response.getType());
+        assertEquals(condition, response.getError().getCondition());
+        assertEquals(specificCondition, AbstractAdHocCommand.getSpecificErrorCondition(response.getError()));
+    }
+
+    /**
+     * A session is only valid between one requester and one responder, hence nobody else must be able to continue it.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void sessionBelongsToRequester() throws Exception {
+        String sessionId = startTwoStageCommand();
+
+        for (Jid other : new Jid[] { BOB, ALICE_OTHER_RESOURCE }) {
+            for (String action : new String[] { "complete", "cancel" }) {
+                AdHocCommandData response = send(other, TwoStageCommand.NODE, sessionId, action, SUBMITTED_FORM);
+                assertError(StanzaError.Condition.bad_request, SpecificErrorCondition.badSessionid, response);
+            }
+        }
+
+        AdHocCommandData response = send(ALICE, TwoStageCommand.NODE, sessionId, "complete", SUBMITTED_FORM);
+        assertEquals(AdHocCommandData.Status.completed, response.getStatus());
+    }
+
+    @Test
+    public void sessionBelongsToNode() throws Exception {
+        String sessionId = startTwoStageCommand();
+
+        AdHocCommandData response = send(ALICE, "other-node", sessionId, "complete", SUBMITTED_FORM);
+        assertError(StanzaError.Condition.bad_request, SpecificErrorCondition.badSessionid, response);
+    }
+
+    /**
+     * Only commands which are executing have a session. Otherwise every request would occupy memory.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void sessionsAreOnlyKeptWhileExecuting() throws Exception {
+        adHocCommandManager.registerCommand("single-stage", "Single stage",
+                        (node, name, id) -> new AdHocCommandHandler.SingleStage(node, name, id) {
+                            @Override
+                            protected AdHocCommandData executeSingleStage(AdHocCommandDataBuilder response) {
+                                return response.build();
+                            }
+                        });
+        assertEquals(AdHocCommandData.Status.completed, send(ALICE, "single-stage", null, null, "").getStatus());
+        assertEquals(0, adHocCommandManager.getSessionCount());
+
+        String sessionId = startTwoStageCommand();
+        assertEquals(1, adHocCommandManager.getSessionCount());
+
+        AdHocCommandData refused = send(BOB, TwoStageCommand.NODE, null, "execute", "");
+        assertError(StanzaError.Condition.forbidden, null, refused);
+        assertNull(refused.getSessionId());
+        assertEquals(1, adHocCommandManager.getSessionCount());
+
+        send(ALICE, TwoStageCommand.NODE, sessionId, "complete", SUBMITTED_FORM);
+        assertEquals(0, adHocCommandManager.getSessionCount());
+
+        AdHocCommandData response = send(ALICE, TwoStageCommand.NODE, sessionId, "complete", SUBMITTED_FORM);
+        assertError(StanzaError.Condition.bad_request, SpecificErrorCondition.badSessionid, response);
+    }
+
+    @Test
+    public void cancelIsAnsweredAndEndsSession() throws Exception {
+        String sessionId = startTwoStageCommand();
+
+        AdHocCommandData response = send(ALICE, TwoStageCommand.NODE, sessionId, "cancel", "");
+        assertEquals(IQ.Type.result, response.getType());
+        assertEquals(AdHocCommandData.Status.canceled, response.getStatus());
+        assertEquals(0, adHocCommandManager.getSessionCount());
+    }
+
+    @Test
+    public void stageWithoutFormIsAnswered() throws Exception {
+        String sessionId = startTwoStageCommand();
+
+        AdHocCommandData response = send(ALICE, TwoStageCommand.NODE, sessionId, "complete", "");
+        assertEquals(AdHocCommandData.Status.completed, response.getStatus());
+        assertEquals("without form", response.getNotes().get(0).getValue());
+    }
+
+    @Test
+    public void formWhichIsNotSubmittedIsRejected() throws Exception {
+        String sessionId = startTwoStageCommand();
+
+        AdHocCommandData response = send(ALICE, TwoStageCommand.NODE, sessionId, "complete",
+                        "<x xmlns='jabber:x:data' type='cancel'/>");
+        assertError(StanzaError.Condition.bad_request, SpecificErrorCondition.badPayload, response);
+    }
+
+    @Test
+    public void exceptionOfHandlerIsAnsweredWithError() throws Exception {
+        String sessionId = startTwoStageCommand();
+
+        AdHocCommandData response = send(ALICE, TwoStageCommand.NODE, sessionId, "next", SUBMITTED_FORM);
+        assertError(StanzaError.Condition.internal_server_error, null, response);
     }
 
     private static class TwoStageCommand extends AdHocCommandHandler {

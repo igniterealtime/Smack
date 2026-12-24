@@ -16,6 +16,8 @@
  */
 package org.jivesoftware.smackx.commands;
 
+import java.util.Objects;
+
 import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.XMPPException.XMPPErrorException;
@@ -58,6 +60,11 @@ public abstract class AdHocCommandHandler extends AbstractAdHocCommand {
      */
     private int currentStage;
 
+    /**
+     * The entity which started the execution of this command, <code>null</code> if the request had no 'from' attribute.
+     */
+    private Jid requester;
+
     @SuppressWarnings("this-escape")
     public AdHocCommandHandler(String node, String name, String sessionId) {
         super(node, name);
@@ -68,10 +75,34 @@ public abstract class AdHocCommandHandler extends AbstractAdHocCommand {
     protected abstract AdHocCommandData execute(AdHocCommandDataBuilder response) throws NoResponseException,
                     XMPPErrorException, NotConnectedException, InterruptedException, IllegalStateException;
 
+    /**
+     * Progress to the next stage of the command.
+     *
+     * @param response the builder for the response.
+     * @param submittedForm the form submitted by the requester, or <code>null</code> if the request contained none.
+     * @return the response.
+     * @throws NoResponseException if there was no response from the remote entity.
+     * @throws XMPPErrorException if the request should be answered with an error.
+     * @throws NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws IllegalStateException if the command is in an illegal state.
+     */
     protected abstract AdHocCommandData next(AdHocCommandDataBuilder response, SubmitForm submittedForm)
                     throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException,
                     IllegalStateException;
 
+    /**
+     * Complete the command.
+     *
+     * @param response the builder for the response.
+     * @param submittedForm the form submitted by the requester, or <code>null</code> if the request contained none.
+     * @return the response.
+     * @throws NoResponseException if there was no response from the remote entity.
+     * @throws XMPPErrorException if the request should be answered with an error.
+     * @throws NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws IllegalStateException if the command is in an illegal state.
+     */
     protected abstract AdHocCommandData complete(AdHocCommandDataBuilder response, SubmitForm submittedForm)
                     throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException,
                     IllegalStateException;
@@ -110,6 +141,21 @@ public abstract class AdHocCommandHandler extends AbstractAdHocCommand {
      */
     public final int getCurrentStage() {
         return currentStage;
+    }
+
+    final void setRequester(Jid requester) {
+        this.requester = requester;
+    }
+
+    /**
+     * Check if the session of this command belongs to the given request. According to XEP-0050 § 3.3, a session is only
+     * valid between one requester and one responder. Someone else must not be able to continue it.
+     *
+     * @param request the request.
+     * @return <code>true</code> if this is a request for this command by the entity which started its execution.
+     */
+    final boolean isSessionOf(AdHocCommandData request) {
+        return Objects.equals(requester, request.getFrom()) && getNode().equals(request.getNode());
     }
 
     /**
