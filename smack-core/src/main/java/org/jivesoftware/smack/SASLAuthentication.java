@@ -40,6 +40,8 @@ import org.jivesoftware.smack.packet.Mechanisms;
 import org.jivesoftware.smack.sasl.SASLErrorException;
 import org.jivesoftware.smack.sasl.SASLMechanism;
 import org.jivesoftware.smack.sasl.core.ScramSha1PlusMechanism;
+import org.jivesoftware.smack.sasl.core.ScramSha256PlusMechanism;
+import org.jivesoftware.smack.sasl.core.ScramSha512PlusMechanism;
 import org.jivesoftware.smack.sasl.packet.SaslNonza;
 import org.jivesoftware.smack.sasl.packet.SaslNonza.SASLFailure;
 import org.jivesoftware.smack.sasl.packet.SaslNonza.Success;
@@ -74,8 +76,12 @@ public final class SASLAuthentication {
     private static final Set<String> BLACKLISTED_MECHANISMS = new HashSet<>();
 
     static {
-        // Blacklist SCRAM-SHA-1-PLUS for now.
+        // Blacklist the SCRAM -PLUS mechanisms for now. They only support the channel binding type 'tls-server-end-point',
+        // but servers may offer them without supporting this type. As we do not evaluate the channel binding types
+        // announced by the server (XEP-0440), we would select such a mechanism and the authentication would fail.
         blacklistSASLMechanism(ScramSha1PlusMechanism.NAME);
+        blacklistSASLMechanism(ScramSha256PlusMechanism.NAME);
+        blacklistSASLMechanism(ScramSha512PlusMechanism.NAME);
     }
 
     /**
