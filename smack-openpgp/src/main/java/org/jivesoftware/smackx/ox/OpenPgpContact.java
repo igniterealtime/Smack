@@ -63,6 +63,11 @@ public class OpenPgpContact {
     protected final Map<OpenPgpV4Fingerprint, Throwable> unfetchableKeys = new ConcurrentHashMap<>();
 
     /**
+     * The point in time at which the last update of the keys was started, see {@link System#nanoTime()}.
+     */
+    private volatile Long lastKeyUpdate;
+
+    /**
      * Create a new OpenPgpContact.
      *
      * @param jid {@link BareJid} of the contact.
@@ -345,12 +350,34 @@ public class OpenPgpContact {
     public void updateKeys(XMPPConnection connection) throws InterruptedException, SmackException.NotConnectedException,
             SmackException.NoResponseException, XMPPException.XMPPErrorException, PubSubException.NotALeafNodeException,
             PubSubException.NotAPubSubNodeException, IOException {
-        PublicKeysListElement metadata = OpenPgpPubSubUtil.fetchPubkeysList(connection, getJid());
-        if (metadata == null) {
-            return;
+        long start = System.nanoTime();
+        boolean isAborted = false;
+        try {
+            PublicKeysListElement metadata = OpenPgpPubSubUtil.fetchPubkeysList(connection, getJid());
+            if (metadata != null) {
+                updateKeys(connection, metadata);
+            }
+        } catch (InterruptedException | SmackException.NotConnectedException e) {
+            // This does not tell anything about the keys of the contact, hence do not let others rely on it.
+            isAborted = true;
+            throw e;
+        } finally {
+            if (!isAborted) {
+                lastKeyUpdate = start;
+            }
         }
+    }
 
-        updateKeys(connection, metadata);
+    /**
+     * Check if there was an update of the keys which started after the given point in time. It may have failed, for example
+     * because the server of the contact does not respond.
+     *
+     * @param nanoTime the point in time, see {@link System#nanoTime()}.
+     * @return <code>true</code> if there was an update.
+     */
+    boolean areKeysUpdatedSince(long nanoTime) {
+        Long lastKeyUpdate = this.lastKeyUpdate;
+        return lastKeyUpdate != null && lastKeyUpdate - nanoTime >= 0;
     }
 
     /**

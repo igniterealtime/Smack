@@ -616,14 +616,17 @@ public final class OpenPgpManager extends Manager {
         }
 
         OpenPgpContact contact = getOpenPgpContact(from);
-        asyncButOrdered.performAsyncButOrdered(contact, () -> processOpenPgpElement(self, contact, message, element));
+        OpenPgpContact sender = new OpenPgpMessageSender(contact);
+        asyncButOrdered.performAsyncButOrdered(contact,
+                () -> processOpenPgpElement(self, contact, sender, message, element));
     }
 
-    private void processOpenPgpElement(OpenPgpSelf self, OpenPgpContact contact, Message message, OpenPgpElement element) {
+    private void processOpenPgpElement(OpenPgpSelf self, OpenPgpContact contact, OpenPgpContact sender, Message message,
+                    OpenPgpElement element) {
         final OpenPgpMessage decrypted;
         final OpenPgpContentElement contentElement;
         try {
-            decrypted = provider.decryptAndOrVerify(connection(), element, self, contact);
+            decrypted = provider.decryptAndOrVerify(connection(), element, self, sender);
             contentElement = decrypted.getOpenPgpContentElement();
         } catch (PGPException e) {
             LOGGER.log(Level.WARNING, "Could not decrypt incoming OpenPGP encrypted message", e);

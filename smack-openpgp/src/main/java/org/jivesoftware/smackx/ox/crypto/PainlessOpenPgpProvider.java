@@ -177,6 +177,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         InputStream cipherText = element.toInputStream();
 
         PGPPublicKeyRingCollection announcedPublicKeys = sender.getAnnouncedPublicKeys();
+        final boolean areKeysUpToDate = announcedPublicKeys == null;
         if (announcedPublicKeys == null) {
             try {
                 sender.updateKeys(connection);
@@ -189,11 +190,24 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
         MissingPublicKeyCallback missingPublicKeyCallback = new MissingPublicKeyCallback() {
 
+            // The sender chooses the number of signatures, and hence how often this callback is invoked. Therefore, only
+            // try to fetch the keys once, and also only read them once from the store.
+            private boolean updateKeys = !areKeysUpToDate;
+            private PGPPublicKeyRingCollection anyKeys;
+
             @Override
             public PGPPublicKeyRing onMissingPublicKeyEncountered(Long keyId) {
                 try {
-                    sender.updateKeys(connection);
-                    PGPPublicKeyRingCollection anyKeys = sender.getAnyPublicKeys();
+                    if (updateKeys) {
+                        updateKeys = false;
+                        sender.updateKeys(connection);
+                    }
+                    if (anyKeys == null) {
+                        anyKeys = sender.getAnyPublicKeys();
+                    }
+                    if (anyKeys == null) {
+                        return null;
+                    }
                     for (PGPPublicKeyRing ring : anyKeys) {
                         if (ring.getPublicKey(keyId) != null) {
                             return ring;
