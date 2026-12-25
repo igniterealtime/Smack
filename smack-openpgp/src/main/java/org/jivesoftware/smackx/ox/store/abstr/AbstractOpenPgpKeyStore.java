@@ -30,6 +30,7 @@ import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpKeyStore;
 
 import org.bouncycastle.openpgp.PGPException;
+import org.bouncycastle.openpgp.PGPKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
@@ -165,6 +166,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     @Override
     public void importSecretKey(BareJid owner, PGPSecretKeyRing secretKeys)
             throws IOException, PGPException, MissingUserIdOnKeyException {
+        throwIfNotVersion4(secretKeys);
 
         if (!new KeyRingInfo(secretKeys).isUserIdValid("xmpp:" + owner.toString())) {
             throw new MissingUserIdOnKeyException(owner, new OpenPgpV4Fingerprint(secretKeys));
@@ -188,6 +190,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
 
     @Override
     public void importPublicKey(BareJid owner, PGPPublicKeyRing publicKeys) throws IOException, PGPException, MissingUserIdOnKeyException {
+        throwIfNotVersion4(publicKeys);
 
         // Do not evaluate the key while holding the lock of this object. The contact chooses the size of the key, and all
         // messages, also the ones of other contacts, would have to wait until the evaluation is finished.
@@ -281,5 +284,18 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     private static PGPSecretKeyRingCollection copyOf(PGPSecretKeyRingCollection secretKeys)
             throws IOException, PGPException {
         return new PGPSecretKeyRingCollection(secretKeys.getEncoded(), new BcKeyFingerprintCalculator());
+    }
+
+    /**
+     * Keys are identified by their version 4 fingerprint in XEP-0373.
+     *
+     * @param keyRing the key ring to check.
+     * @throws PGPException if the primary key of the key ring is not a version 4 key.
+     */
+    private static void throwIfNotVersion4(PGPKeyRing keyRing) throws PGPException {
+        int version = keyRing.getPublicKey().getVersion();
+        if (version != 4) {
+            throw new PGPException("Only OpenPGP keys of version 4 are supported, but the key has version " + version);
+        }
     }
 }

@@ -17,11 +17,15 @@
 package org.jivesoftware.smackx.ox_im;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
@@ -31,25 +35,34 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.chat2.ChatManager;
 import org.jivesoftware.smack.packet.ExtensionElement;
+import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.StanzaBuilder;
+import org.jivesoftware.smack.packet.StanzaError;
+import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
+import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.OpenPgpSelf;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
+import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
+import org.bouncycastle.openpgp.PGPException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -187,11 +200,67 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         assertEquals("Message 2", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
     }
 
+    /**
+     * The server answers with an error if the sender never published a key.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void messageOfSenderWithoutKeysIsDecrypted() throws Exception {
+        bob.connection.setReplyTimeout(30 * 1000);
+        OpenPgpElement element = OpenPgpElement.fromStanza(message(mallory, mallory, bob.jid, bob.jid, BODY));
+        FutureTask<OpenPgpMessage> decryption = new FutureTask<>(() -> bob.openPgpManager.decryptOpenPgpElement(element,
+                        bob.openPgpManager.getOpenPgpContact(mallory.jid)));
+        new Thread(decryption).start();
+
+        while (!decryption.isDone()) {
+            TopLevelStreamElement sentElement = bob.connection.getSentPacket(1);
+            if (sentElement instanceof IQ && ((IQ) sentElement).isRequestIQ()) {
+                bob.connection.processStanza(IQ.createErrorResponse((IQ) sentElement, StanzaError.Condition.item_not_found));
+            }
+        }
+
+        OpenPgpMessage message = decryption.get();
+        assertEquals(BODY, getBody((SigncryptElement) message.getOpenPgpContentElement()));
+        assertFalse(message.getMetadata().isVerified());
+    }
+
     private static String getBody(SigncryptElement signcryptElement) {
         return signcryptElement.<Message.Body>getExtension(Message.Body.ELEMENT, Message.Body.NAMESPACE).getMessage();
     }
 
-    private void assertIsIgnored(Message message) throws Exception {
+    /**
+     * PGPainless uses unchecked exceptions to report malformed messages.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void malformedMessageIsReported() throws Exception {
+        // A key is a valid sequence of OpenPGP packets, but not a valid OpenPGP message.
+        byte[] key = alice.self.getAnnouncedPublicKeys().iterator().next().getEncoded();
+        LogRecord warning = assertIsIgnored(messageFromAlice(key));
+
+        assertEquals("Could not decrypt incoming OpenPGP encrypted message", warning.getMessage());
+        assertInstanceOf(PGPException.class, warning.getThrown());
+    }
+
+    /**
+     * Some malformed messages cause an {@link IOException}, which must not be mistaken for invalid XML.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void truncatedMessageIsReported() throws Exception {
+        OpenPgpElement element = OpenPgpElement.fromStanza(messageFromAlice(alice, bob.jid, bob.jid));
+        byte[] message = Base64.decode(element.getEncryptedBase64MessageContent());
+        LogRecord warning = assertIsIgnored(messageFromAlice(Arrays.copyOf(message, message.length - 30)));
+
+        assertEquals("Could not decrypt incoming OpenPGP encrypted message", warning.getMessage());
+        assertInstanceOf(IOException.class, warning.getThrown());
+    }
+
+    private LogRecord assertIsIgnored(Message message) throws Exception {
+        final LogRecord warning;
         try (LogRecordCounter warnings = LogRecordCounter.attachTo(OpenPgpManager.class, Level.WARNING)) {
             bob.connection.processStanza(message);
 
@@ -199,8 +268,20 @@ public class OxMessageVerificationTest extends SmackTestSuite {
             while (warnings.getCount() == 0) {
                 assertNull(receivedByBob.poll(20, TimeUnit.MILLISECONDS));
             }
+            warning = warnings.getRecords().get(0);
         }
         assertTrue(receivedByBob.isEmpty());
+        return warning;
+    }
+
+    private Message messageFromAlice(byte[] openPgpMessage) {
+        return StanzaBuilder.buildMessage()
+                        .ofType(Message.Type.chat)
+                        .from(alice.connection.getUser())
+                        .to(bob.jid)
+                        .setBody("This message is encrypted")
+                        .addExtension(new OpenPgpElement(Base64.encodeToString(openPgpMessage)))
+                        .build();
     }
 
     private Message messageFromAlice(User signer, Jid signedTo, Jid outerTo) throws Exception {

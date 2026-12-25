@@ -16,9 +16,11 @@
  */
 package org.jivesoftware.smackx.ox;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -26,24 +28,34 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
 
 import org.jivesoftware.smack.DummyConnection;
+import org.jivesoftware.smack.XMPPConnection;
+import org.jivesoftware.smack.packet.ExtensionElement;
+import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.stringencoder.Base64;
+import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
+import org.jivesoftware.smackx.ox.element.CryptElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
+import org.jivesoftware.smackx.ox.element.SignElement;
+import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
+import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -63,6 +75,19 @@ public class InvalidInputTest extends SmackTestSuite {
 
     private static final BareJid ALICE = JidTestUtil.BARE_JID_1;
     private static final BareJid BOB = JidTestUtil.BARE_JID_2;
+
+    // A version 6 key (RFC 9580), which has the User ID "xmpp:one@exampleone.org" and does not expire.
+    private static final String ALICE_VERSION_6_KEY =
+            "lEsGay52JhsAAAAgNpQ9Ygne7oaBrPlqMpHzl53c9egnGavuCtC6gjBapXcAPq1SQYLlF+vOzDRsSdkIsqa4UQZ8QXJqonOq"
+            + "I9cy+4HCuQYfGwoAAABKBYJrLnYmIqEGMCuwnUw4AUOeiBqHh7oSapjYB8D9kkChcASMdLa7dCoCmwMFFQoJCAsFFgIDAQAE"
+            + "CwkIBwknCQEJAgkDCAECngkAAAAAJmsglBtTi2F8bB7jMgftXUXTBOPkOvYkQEd0/E57JMtZJ/qDiLflrTBwM9/LhWR8CXsK"
+            + "ohDlbTqBMpPTAjNXfWWSJh6D5clizjF7e9yTW5UL1l/b3lTOK77By9+AO02wNFsKtBd4bXBwOm9uZUBleGFtcGxlb25lLm9y"
+            + "Z8K8BhMbCgAAAE0FgmsudiYioQYwK7CdTDgBQ56IGoeHuhJqmNgHwP2SQKFwBIx0trt0KgKbAwUVCgkICwUWAgMBAAQLCQgH"
+            + "CScJAQkCCQMIAQKeCQKZAQAAAACSzyAbKAM7Ivg6acvWkJGwifGIXbuYS4Ve1q3XVdddfmAU0+EHdDTDgcX7YgZmwHFTFsG/"
+            + "9IWJvgjEZYLWFil+17VyzX1UvOi0UhKira/h+ywU62dZbmsbMp3xRp3M+OLaVgScSwZrLnYmGQAAACAkV71Msp6im2O9/tas"
+            + "dsV3F6Wl18A2kadB/QDuHsT1UAAYSongMWkImqMQ5p+uAbTnOZU0oP/TCaeEOTpPRCK0esKbBhgbCgAAACwioQYwK7CdTDgB"
+            + "Q56IGoeHuhJqmNgHwP2SQKFwBIx0trt0KgWCay52JgKbDAAAAACpWiCAoVRgVpBBQX+86L5Ax0liO05jaDTWeotZnWuUMkP3"
+            + "dTLypon4XmijuWYUpeRSq/+aK3fH9V3FWgB5VmSNW/pSj6s0JlVUl0p0SFEfI1NxeqaQsd0eTmI+Sq70Dhlxdgw=";
 
     @TempDir
     private Path directory;
@@ -143,6 +168,120 @@ public class InvalidInputTest extends SmackTestSuite {
         decrypted = decryptAsBob(message.toByteArray(), new OpenPgpMessageSender(contact));
         assertFalse(decrypted.getMetadata().isVerified());
         assertNotNull(connection.getSentPacket(0));
+    }
+
+    /**
+     * Do not surprise applications with an unchecked exception.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @SuppressWarnings("JavaUtilDate")
+    @Test
+    public void ownKeyIsMissingTest() throws Exception {
+        aliceStore.deleteSecretKeyRing(ALICE, new OpenPgpV4Fingerprint(aliceCertificate));
+        OpenPgpSelf alice = new OpenPgpSelf(ALICE, aliceStore);
+        Set<OpenPgpContact> recipients = Collections.singleton(aliceStore.getOpenPgpContact(BOB));
+        List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, "Hello World!"));
+        OpenPgpProvider provider = new PainlessOpenPgpProvider(aliceStore);
+
+        assertThrows(PGPException.class, () -> provider.signAndEncrypt(signcryptElement(), alice, recipients));
+        assertThrows(PGPException.class, () -> provider.sign(new SignElement(Collections.singleton(BOB), new Date(),
+                payload), alice));
+        assertThrows(PGPException.class, () -> provider.encrypt(new CryptElement(Collections.singleton(BOB), payload),
+                alice, recipients));
+    }
+
+    @Test
+    public void keyInsteadOfMessageTest() throws Exception {
+        // A key is a valid sequence of OpenPGP packets, but not a valid OpenPGP message.
+        byte[] key = aliceCertificate.getEncoded();
+        assertThrows(PGPException.class, () -> decryptAsBob(key));
+    }
+
+    @Test
+    public void messageFollowedByLiteralDataTest() throws Exception {
+        byte[] literalData = { (byte) 0xcb, 7, 'b', 0, 0, 0, 0, 0, 'x' };
+        ByteArrayOutputStream message = new ByteArrayOutputStream();
+        message.write(messageFromAlice());
+        message.write(literalData);
+
+        assertThrows(PGPException.class, () -> decryptAsBob(message.toByteArray()));
+    }
+
+    @Test
+    public void truncatedMessageTest() throws Exception {
+        byte[] message = messageFromAlice();
+        assertThrows(IOException.class, () -> decryptAsBob(Arrays.copyOf(message, message.length - 30)));
+    }
+
+    @Test
+    public void version6KeyIsRejectedTest() throws Exception {
+        PGPSecretKeyRing key = new PGPSecretKeyRing(Base64.decode(ALICE_VERSION_6_KEY), new BcKeyFingerprintCalculator());
+        assertEquals(6, key.getPublicKey().getVersion());
+
+        OpenPgpStore store = new FileBasedOpenPgpStore(directory.resolve("carol").toFile());
+        // BOB is not the owner of the key according to its User ID.
+        for (BareJid owner : new BareJid[] { ALICE, BOB }) {
+            assertThrows(PGPException.class, () -> store.importPublicKey(owner, key.toCertificate()));
+            assertThrows(PGPException.class, () -> store.importSecretKey(owner, key));
+
+            assertNull(store.getPublicKeysOf(owner));
+            assertNull(store.getSecretKeysOf(owner));
+            assertFalse(store.getOpenPgpContact(owner).hasUndecidedKeys());
+        }
+    }
+
+    /**
+     * The sender is able to put any content element into a message.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void contentElementDoesNotMatchStateTest() throws Exception {
+        String signcrypt = signcryptElement().toXML().toString();
+        OpenPgpMessage message = new OpenPgpMessage(signcrypt, OpenPgpMessage.State.crypt,
+                decryptAsBob(messageFromAlice()).getMetadata());
+
+        assertThrows(XmlPullParserException.class, message::getOpenPgpContentElement);
+        assertThrows(XmlPullParserException.class, message::getOpenPgpContentElement);
+    }
+
+    /**
+     * Alice announced a key, but it could not be fetched, or was refused.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void announcedKeyIsMissingTest() throws Exception {
+        byte[] message = messageFromAlice();
+        bobStore.deletePublicKeyRing(ALICE, new OpenPgpV4Fingerprint(aliceCertificate));
+
+        OpenPgpContact contactWithoutKeys = new OpenPgpContact(ALICE, bobStore) {
+            @Override
+            public void updateKeys(XMPPConnection connection) {
+                // The key could not be fetched.
+            }
+        };
+        assertNull(contactWithoutKeys.getTrustedAnnouncedKeys());
+
+        OpenPgpMessage decrypted = decryptAsBob(message, contactWithoutKeys);
+        assertTrue(decrypted.getMetadata().isSigned());
+        assertFalse(decrypted.getMetadata().isVerified());
+    }
+
+    private byte[] messageFromAlice() throws Exception {
+        OpenPgpElement element = new PainlessOpenPgpProvider(aliceStore).signAndEncrypt(signcryptElement(),
+                new OpenPgpSelf(ALICE, aliceStore), Collections.singleton(aliceStore.getOpenPgpContact(BOB))).getElement();
+        return Base64.decode(element.getEncryptedBase64MessageContent());
+    }
+
+    private static SigncryptElement signcryptElement() {
+        List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, "Hello World!"));
+        return new SigncryptElement(Collections.singleton(BOB), payload);
+    }
+
+    private OpenPgpMessage decryptAsBob(byte[] message) throws IOException, PGPException {
+        return decryptAsBob(message, bobStore.getOpenPgpContact(ALICE));
     }
 
     private OpenPgpMessage decryptAsBob(byte[] message, OpenPgpContact sender) throws IOException, PGPException {

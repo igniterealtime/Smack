@@ -74,6 +74,16 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     @Override
     public OpenPgpElementAndMetadata signAndEncrypt(SigncryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
             throws IOException, PGPException {
+        try {
+            return signAndEncryptInternal(element, self, recipients);
+        } catch (RuntimeException e) {
+            // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
+            throw new PGPException("Could not create OpenPGP message", e);
+        }
+    }
+
+    private OpenPgpElementAndMetadata signAndEncryptInternal(SigncryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
+            throws IOException, PGPException {
         InputStream plainText = element.toInputStream();
         ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
 
@@ -113,6 +123,16 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     @Override
     public OpenPgpElementAndMetadata sign(SignElement element, OpenPgpSelf self)
             throws IOException, PGPException {
+        try {
+            return signInternal(element, self);
+        } catch (RuntimeException e) {
+            // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
+            throw new PGPException("Could not create OpenPGP message", e);
+        }
+    }
+
+    private OpenPgpElementAndMetadata signInternal(SignElement element, OpenPgpSelf self)
+            throws IOException, PGPException {
         InputStream plainText = element.toInputStream();
         ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
 
@@ -137,6 +157,16 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
     @Override
     public OpenPgpElementAndMetadata encrypt(CryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
+            throws IOException, PGPException {
+        try {
+            return encryptInternal(element, self, recipients);
+        } catch (RuntimeException e) {
+            // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
+            throw new PGPException("Could not create OpenPGP message", e);
+        }
+    }
+
+    private static OpenPgpElementAndMetadata encryptInternal(CryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
             throws IOException, PGPException {
         InputStream plainText = element.toInputStream();
         ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
@@ -173,6 +203,15 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
     @Override
     public OpenPgpMessage decryptAndOrVerify(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
+        try {
+            return decryptAndOrVerifyInternal(connection, element, self, sender);
+        } catch (RuntimeException e) {
+            // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported messages and keys.
+            throw new PGPException("Could not process OpenPGP message", e);
+        }
+    }
+
+    private OpenPgpMessage decryptAndOrVerifyInternal(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         ByteArrayOutputStream plainText = new ByteArrayOutputStream();
         InputStream cipherText = element.toInputStream();
 
@@ -182,8 +221,10 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
             try {
                 sender.updateKeys(connection);
                 announcedPublicKeys = sender.getAnnouncedPublicKeys();
-            } catch (InterruptedException | NotALeafNodeException | NotAPubSubNodeException | NotConnectedException
-                    | NoResponseException | XMPPErrorException e) {
+            } catch (NotALeafNodeException | NotAPubSubNodeException | XMPPErrorException e) {
+                // The sender has no keys, hence the message has no verified signature.
+                LOGGER.log(Level.FINE, "Could not fetch the keys of " + sender.getJid(), e);
+            } catch (InterruptedException | NotConnectedException | NoResponseException e) {
                 throw new PGPException("Abort decryption due to lack of keys", e);
             }
         }
@@ -222,12 +263,16 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
             }
         };
 
+        ConsumerOptions consumerOptions = new ConsumerOptions()
+                .addDecryptionKeys(self.getSecretKeys(), getStore().getKeyRingProtector())
+                .setMissingCertificateCallback(missingPublicKeyCallback);
+        if (announcedPublicKeys != null) {
+            consumerOptions.addVerificationCerts(announcedPublicKeys);
+        }
+
         DecryptionStream cipherStream = PGPainless.decryptAndOrVerify()
                 .onInputStream(cipherText)
-                .withOptions(new ConsumerOptions()
-                        .addDecryptionKeys(self.getSecretKeys(), getStore().getKeyRingProtector())
-                        .addVerificationCerts(announcedPublicKeys)
-                        .setMissingCertificateCallback(missingPublicKeyCallback));
+                .withOptions(consumerOptions);
 
         Streams.pipeAll(cipherStream, plainText);
 

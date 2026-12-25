@@ -111,6 +111,10 @@ public class OpenPgpContact {
      */
     public PGPPublicKeyRingCollection getAnnouncedPublicKeys() throws IOException, PGPException {
         PGPPublicKeyRingCollection anyKeys = getAnyPublicKeys();
+        if (anyKeys == null) {
+            // None of the announced keys could be fetched and imported.
+            return null;
+        }
         Map<OpenPgpV4Fingerprint, Date> announced = store.getAnnouncedFingerprintsOf(jid);
 
         PGPPublicKeyRingCollection announcedKeysCollection = null;
@@ -428,7 +432,8 @@ public class OpenPgpContact {
                         XMPPException.XMPPErrorException e) {
                     LOGGER.log(Level.WARNING, "Error fetching public key " + Long.toHexString(fingerprint.getKeyId()), e);
                     unfetchableKeys.put(fingerprint, e);
-                } catch (PGPException | IOException e) {
+                } catch (PGPException | IOException | RuntimeException e) {
+                    // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
                     LOGGER.log(Level.WARNING, "Public key " + Long.toHexString(fingerprint.getKeyId()) +
                             " can not be imported.", e);
                     unfetchableKeys.put(fingerprint, e);

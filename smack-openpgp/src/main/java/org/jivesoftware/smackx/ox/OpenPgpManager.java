@@ -522,13 +522,14 @@ public final class OpenPgpManager extends Manager {
         OpenPgpSecretKeyBackupPassphrase backupCode = codeCallback.askForBackupCode();
 
         PGPSecretKeyRing secretKeys = SecretKeyBackupHelper.restoreSecretKeyBackup(backup, backupCode);
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
         provider.getStore().importSecretKey(getJidOrThrow(), secretKeys);
         provider.getStore().importPublicKey(getJidOrThrow(), KeyRingUtils.publicKeyRingFrom(secretKeys));
 
+        // Only create the fingerprint once the key was imported, as the import checks the version of the key.
+        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
         getOpenPgpSelf().trust(fingerprint);
 
-        return new OpenPgpV4Fingerprint(secretKeys);
+        return fingerprint;
     }
 
     /*
@@ -628,10 +629,10 @@ public final class OpenPgpManager extends Manager {
         try {
             decrypted = provider.decryptAndOrVerify(connection(), element, self, sender);
             contentElement = decrypted.getOpenPgpContentElement();
-        } catch (PGPException e) {
+        } catch (PGPException | IOException e) {
             LOGGER.log(Level.WARNING, "Could not decrypt incoming OpenPGP encrypted message", e);
             return;
-        } catch (XmlPullParserException | IOException e) {
+        } catch (XmlPullParserException e) {
             LOGGER.log(Level.WARNING, "Invalid XML content of incoming OpenPGP encrypted message", e);
             return;
         }
