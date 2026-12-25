@@ -24,6 +24,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -59,7 +60,7 @@ public class OpenPgpContact {
 
     protected final BareJid jid;
     protected final OpenPgpStore store;
-    protected final Map<OpenPgpV4Fingerprint, Throwable> unfetchableKeys = new HashMap<>();
+    protected final Map<OpenPgpV4Fingerprint, Throwable> unfetchableKeys = new ConcurrentHashMap<>();
 
     /**
      * Create a new OpenPgpContact.
@@ -376,39 +377,43 @@ public class OpenPgpContact {
         store.setAnnouncedFingerprintsOf(getJid(), fingerprintsAndDates);
         Map<OpenPgpV4Fingerprint, Date> fetchDates = store.getPublicKeyFetchDates(getJid());
 
-        for (OpenPgpV4Fingerprint fingerprint : metadata.getMetadata().keySet()) {
-            Date fetchDate = fetchDates.get(fingerprint);
-            if (fetchDate != null && fingerprintsAndDates.get(fingerprint) != null && fetchDate.after(fingerprintsAndDates.get(fingerprint))) {
-                LOGGER.log(Level.FINE, "Skip key " + Long.toHexString(fingerprint.getKeyId()) + " as we already have the most recent version. " +
-                        "Last announced: " + fingerprintsAndDates.get(fingerprint).toString() + " Last fetched: " + fetchDate.toString());
-                continue;
-            }
-            try {
-                PubkeyElement key = OpenPgpPubSubUtil.fetchPubkey(connection, getJid(), fingerprint);
-                unfetchableKeys.remove(fingerprint);
-                fetchDates.put(fingerprint, new Date());
-                if (key == null) {
-                    LOGGER.log(Level.WARNING, "Public key " + Long.toHexString(fingerprint.getKeyId()) +
-                            " can not be imported: Is null");
-                    unfetchableKeys.put(fingerprint, new NullPointerException("Public key is null."));
+        try {
+            for (OpenPgpV4Fingerprint fingerprint : metadata.getMetadata().keySet()) {
+                Date fetchDate = fetchDates.get(fingerprint);
+                if (fetchDate != null && fingerprintsAndDates.get(fingerprint) != null && fetchDate.after(fingerprintsAndDates.get(fingerprint))) {
+                    LOGGER.log(Level.FINE, "Skip key " + Long.toHexString(fingerprint.getKeyId()) + " as we already have the most recent version. " +
+                            "Last announced: " + fingerprintsAndDates.get(fingerprint).toString() + " Last fetched: " + fetchDate.toString());
                     continue;
                 }
-                PGPPublicKeyRing keyRing = new PGPPublicKeyRing(Base64.decode(key.getDataElement().getB64Data()), new BcKeyFingerprintCalculator());
-                store.importPublicKey(getJid(), keyRing);
-            } catch (PubSubException.NotAPubSubNodeException | PubSubException.NotALeafNodeException |
-                    XMPPException.XMPPErrorException e) {
-                LOGGER.log(Level.WARNING, "Error fetching public key " + Long.toHexString(fingerprint.getKeyId()), e);
-                unfetchableKeys.put(fingerprint, e);
-            } catch (PGPException | IOException e) {
-                LOGGER.log(Level.WARNING, "Public key " + Long.toHexString(fingerprint.getKeyId()) +
-                        " can not be imported.", e);
-                unfetchableKeys.put(fingerprint, e);
-            } catch (MissingUserIdOnKeyException e) {
-                LOGGER.log(Level.WARNING, "Public key " + Long.toHexString(fingerprint.getKeyId()) +
-                        " is missing the user-id \"xmpp:" + getJid() + "\". Refuse to import it.", e);
-                unfetchableKeys.put(fingerprint, e);
+                try {
+                    PubkeyElement key = OpenPgpPubSubUtil.fetchPubkey(connection, getJid(), fingerprint);
+                    unfetchableKeys.remove(fingerprint);
+                    fetchDates.put(fingerprint, new Date());
+                    if (key == null) {
+                        LOGGER.log(Level.WARNING, "Public key " + Long.toHexString(fingerprint.getKeyId()) +
+                                " can not be imported: Is null");
+                        unfetchableKeys.put(fingerprint, new NullPointerException("Public key is null."));
+                        continue;
+                    }
+                    PGPPublicKeyRing keyRing = new PGPPublicKeyRing(Base64.decode(key.getDataElement().getB64Data()), new BcKeyFingerprintCalculator());
+                    store.importPublicKey(getJid(), keyRing);
+                } catch (PubSubException.NotAPubSubNodeException | PubSubException.NotALeafNodeException |
+                        XMPPException.XMPPErrorException e) {
+                    LOGGER.log(Level.WARNING, "Error fetching public key " + Long.toHexString(fingerprint.getKeyId()), e);
+                    unfetchableKeys.put(fingerprint, e);
+                } catch (PGPException | IOException e) {
+                    LOGGER.log(Level.WARNING, "Public key " + Long.toHexString(fingerprint.getKeyId()) +
+                            " can not be imported.", e);
+                    unfetchableKeys.put(fingerprint, e);
+                } catch (MissingUserIdOnKeyException e) {
+                    LOGGER.log(Level.WARNING, "Public key " + Long.toHexString(fingerprint.getKeyId()) +
+                            " is missing the user-id \"xmpp:" + getJid() + "\". Refuse to import it.", e);
+                    unfetchableKeys.put(fingerprint, e);
+                }
             }
+        } finally {
+            // If fetching a key is aborted, then do not fetch the previous ones again.
+            store.setPublicKeyFetchDates(getJid(), fetchDates);
         }
-        store.setPublicKeyFetchDates(getJid(), fetchDates);
     }
 }

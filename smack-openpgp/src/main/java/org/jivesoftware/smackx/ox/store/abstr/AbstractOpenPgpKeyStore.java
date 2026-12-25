@@ -34,11 +34,20 @@ import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
+import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.PGPainless;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
 
+/**
+ * Abstract {@link OpenPgpKeyStore}, which caches the keys.
+ * <p>
+ * This class is thread-safe. As the key objects of Bouncy Castle are not, not even if they are only used to verify a
+ * signature, every caller gets its own copy of the keys. The cached objects must only be used while holding the lock of
+ * this object, and must never be handed out.
+ * </p>
+ */
 public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
 
     protected static final Logger LOGGER = Logger.getLogger(AbstractOpenPgpKeyStore.class.getName());
@@ -112,43 +121,45 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     protected abstract void writeKeyFetchDates(BareJid owner, Map<OpenPgpV4Fingerprint, Date> dates) throws IOException;
 
     @Override
-    public Map<OpenPgpV4Fingerprint, Date> getPublicKeyFetchDates(BareJid contact) throws IOException {
+    public synchronized Map<OpenPgpV4Fingerprint, Date> getPublicKeyFetchDates(BareJid contact) throws IOException {
         Map<OpenPgpV4Fingerprint, Date> dates = keyFetchDates.get(contact);
         if (dates == null) {
             dates = readKeyFetchDates(contact);
             keyFetchDates.put(contact, dates);
         }
-        return dates;
+        return new HashMap<>(dates);
     }
 
     @Override
-    public void setPublicKeyFetchDates(BareJid contact, Map<OpenPgpV4Fingerprint, Date> dates) throws IOException {
-        keyFetchDates.put(contact, dates);
+    public synchronized void setPublicKeyFetchDates(BareJid contact, Map<OpenPgpV4Fingerprint, Date> dates) throws IOException {
+        keyFetchDates.put(contact, dates != null ? new HashMap<>(dates) : null);
         writeKeyFetchDates(contact, dates);
     }
 
     @Override
-    public PGPPublicKeyRingCollection getPublicKeysOf(BareJid owner) throws IOException, PGPException {
+    public synchronized PGPPublicKeyRingCollection getPublicKeysOf(BareJid owner) throws IOException, PGPException {
         PGPPublicKeyRingCollection keys = publicKeyRingCollections.get(owner);
         if (keys == null) {
             keys = readPublicKeysOf(owner);
-            if (keys != null) {
-                publicKeyRingCollections.put(owner, keys);
+            if (keys == null) {
+                return null;
             }
+            publicKeyRingCollections.put(owner, keys);
         }
-        return keys;
+        return copyOf(keys);
     }
 
     @Override
-    public PGPSecretKeyRingCollection getSecretKeysOf(BareJid owner) throws IOException, PGPException {
+    public synchronized PGPSecretKeyRingCollection getSecretKeysOf(BareJid owner) throws IOException, PGPException {
         PGPSecretKeyRingCollection keys = secretKeyRingCollections.get(owner);
         if (keys == null) {
             keys = readSecretKeysOf(owner);
-            if (keys != null) {
-                secretKeyRingCollections.put(owner, keys);
+            if (keys == null) {
+                return null;
             }
+            secretKeyRingCollections.put(owner, keys);
         }
-        return keys;
+        return copyOf(keys);
     }
 
     @Override
@@ -159,45 +170,49 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
             throw new MissingUserIdOnKeyException(owner, new OpenPgpV4Fingerprint(secretKeys));
         }
 
-        PGPSecretKeyRingCollection secretKeyRings = getSecretKeysOf(owner);
-        try {
-            if (secretKeyRings != null) {
-                secretKeyRings = PGPSecretKeyRingCollection.addSecretKeyRing(secretKeyRings, secretKeys);
-            } else {
-                secretKeyRings = new PGPSecretKeyRingCollection(Collections.singleton(secretKeys));
+        synchronized (this) {
+            PGPSecretKeyRingCollection secretKeyRings = getSecretKeysOf(owner);
+            try {
+                if (secretKeyRings != null) {
+                    secretKeyRings = PGPSecretKeyRingCollection.addSecretKeyRing(secretKeyRings, secretKeys);
+                } else {
+                    secretKeyRings = new PGPSecretKeyRingCollection(Collections.singleton(secretKeys));
+                }
+            } catch (IllegalArgumentException e) {
+                LOGGER.log(Level.FINE, "Skipping secret key ring " + Long.toHexString(secretKeys.getPublicKey().getKeyID()) +
+                        " as it is already in the key ring of " + owner.toString());
             }
-        } catch (IllegalArgumentException e) {
-            LOGGER.log(Level.FINE, "Skipping secret key ring " + Long.toHexString(secretKeys.getPublicKey().getKeyID()) +
-                    " as it is already in the key ring of " + owner.toString());
+            setSecretKeysOf(owner, secretKeyRings);
         }
-        this.secretKeyRingCollections.put(owner, secretKeyRings);
-        writeSecretKeysOf(owner, secretKeyRings);
     }
 
     @Override
     public void importPublicKey(BareJid owner, PGPPublicKeyRing publicKeys) throws IOException, PGPException, MissingUserIdOnKeyException {
 
+        // Do not evaluate the key while holding the lock of this object. The contact chooses the size of the key, and all
+        // messages, also the ones of other contacts, would have to wait until the evaluation is finished.
         if (!new KeyRingInfo(publicKeys).isUserIdValid("xmpp:" + owner.toString())) {
             throw new MissingUserIdOnKeyException(owner, new OpenPgpV4Fingerprint(publicKeys));
         }
 
-        PGPPublicKeyRingCollection publicKeyRings = getPublicKeysOf(owner);
-        try {
-            if (publicKeyRings != null) {
-                publicKeyRings = PGPPublicKeyRingCollection.addPublicKeyRing(publicKeyRings, publicKeys);
-            } else {
-                publicKeyRings = new PGPPublicKeyRingCollection(Collections.singleton(publicKeys));
+        synchronized (this) {
+            PGPPublicKeyRingCollection publicKeyRings = getPublicKeysOf(owner);
+            try {
+                if (publicKeyRings != null) {
+                    publicKeyRings = PGPPublicKeyRingCollection.addPublicKeyRing(publicKeyRings, publicKeys);
+                } else {
+                    publicKeyRings = new PGPPublicKeyRingCollection(Collections.singleton(publicKeys));
+                }
+            } catch (IllegalArgumentException e) {
+                LOGGER.log(Level.FINE, "Skipping public key ring " + Long.toHexString(publicKeys.getPublicKey().getKeyID()) +
+                        " as it is already in the key ring of " + owner.toString(), e);
             }
-        } catch (IllegalArgumentException e) {
-            LOGGER.log(Level.FINE, "Skipping public key ring " + Long.toHexString(publicKeys.getPublicKey().getKeyID()) +
-                    " as it is already in the key ring of " + owner.toString(), e);
+            setPublicKeysOf(owner, publicKeyRings);
         }
-        this.publicKeyRingCollections.put(owner, publicKeyRings);
-        writePublicKeysOf(owner, publicKeyRings);
     }
 
     @Override
-    public PGPPublicKeyRing getPublicKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
+    public synchronized PGPPublicKeyRing getPublicKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
         PGPPublicKeyRingCollection publicKeyRings = getPublicKeysOf(owner);
 
         if (publicKeyRings != null) {
@@ -208,7 +223,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     }
 
     @Override
-    public PGPSecretKeyRing getSecretKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
+    public synchronized PGPSecretKeyRing getSecretKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
         PGPSecretKeyRingCollection secretKeyRings = getSecretKeysOf(owner);
 
         if (secretKeyRings != null) {
@@ -219,28 +234,26 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     }
 
     @Override
-    public void deletePublicKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
+    public synchronized void deletePublicKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
         PGPPublicKeyRingCollection publicKeyRings = getPublicKeysOf(owner);
         if (publicKeyRings.contains(fingerprint.getKeyId())) {
             publicKeyRings = PGPPublicKeyRingCollection.removePublicKeyRing(publicKeyRings, publicKeyRings.getPublicKeyRing(fingerprint.getKeyId()));
             if (!publicKeyRings.iterator().hasNext()) {
                 publicKeyRings = null;
             }
-            this.publicKeyRingCollections.put(owner, publicKeyRings);
-            writePublicKeysOf(owner, publicKeyRings);
+            setPublicKeysOf(owner, publicKeyRings);
         }
     }
 
     @Override
-    public void deleteSecretKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
+    public synchronized void deleteSecretKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
         PGPSecretKeyRingCollection secretKeyRings = getSecretKeysOf(owner);
         if (secretKeyRings.contains(fingerprint.getKeyId())) {
             secretKeyRings = PGPSecretKeyRingCollection.removeSecretKeyRing(secretKeyRings, secretKeyRings.getSecretKeyRing(fingerprint.getKeyId()));
             if (!secretKeyRings.iterator().hasNext()) {
                 secretKeyRings = null;
             }
-            this.secretKeyRingCollections.put(owner, secretKeyRings);
-            writeSecretKeysOf(owner, secretKeyRings);
+            setSecretKeysOf(owner, secretKeyRings);
         }
     }
 
@@ -248,5 +261,25 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     public PGPSecretKeyRing generateKeyRing(BareJid owner)
             throws PGPException, NoSuchAlgorithmException, InvalidAlgorithmParameterException {
         return PGPainless.generateKeyRing().modernKeyRing("xmpp:" + owner.toString());
+    }
+
+    private void setPublicKeysOf(BareJid owner, PGPPublicKeyRingCollection publicKeys) throws IOException, PGPException {
+        publicKeyRingCollections.put(owner, publicKeys != null ? copyOf(publicKeys) : null);
+        writePublicKeysOf(owner, publicKeys);
+    }
+
+    private void setSecretKeysOf(BareJid owner, PGPSecretKeyRingCollection secretKeys) throws IOException, PGPException {
+        secretKeyRingCollections.put(owner, secretKeys != null ? copyOf(secretKeys) : null);
+        writeSecretKeysOf(owner, secretKeys);
+    }
+
+    private static PGPPublicKeyRingCollection copyOf(PGPPublicKeyRingCollection publicKeys)
+            throws IOException, PGPException {
+        return new PGPPublicKeyRingCollection(publicKeys.getEncoded(), new BcKeyFingerprintCalculator());
+    }
+
+    private static PGPSecretKeyRingCollection copyOf(PGPSecretKeyRingCollection secretKeys)
+            throws IOException, PGPException {
+        return new PGPSecretKeyRingCollection(secretKeys.getEncoded(), new BcKeyFingerprintCalculator());
     }
 }

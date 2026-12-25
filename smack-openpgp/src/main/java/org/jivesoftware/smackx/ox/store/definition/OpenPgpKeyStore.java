@@ -33,6 +33,13 @@ import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
+/**
+ * Store for the OpenPGP keys of a user and its contacts.
+ * <p>
+ * Implementations have to be thread-safe. In particular, they must not return the same key object more than once, as the
+ * key objects of Bouncy Castle are not thread-safe, and the caller may use them in any thread.
+ * </p>
+ */
 public interface OpenPgpKeyStore {
 
     /**
