@@ -98,7 +98,7 @@ public class OpenPgpMessage {
      * please consult {@link #getState()}.
      *
      * @return {@link OpenPgpContentElement}
-     * @throws XmlPullParserException if the parser encounters an error.
+     * @throws XmlPullParserException if the parser encounters an error, or if the element does not match the state.
      * @throws IOException if the parser encounters an error.
      */
     public OpenPgpContentElement getOpenPgpContentElement() throws XmlPullParserException, IOException {
@@ -111,25 +111,24 @@ public class OpenPgpMessage {
         if (openPgpContentElement != null)
             return;
 
-        openPgpContentElement = OpenPgpContentElementProvider.parseOpenPgpContentElement(element);
-        if (openPgpContentElement == null) {
-            return;
-        }
+        OpenPgpContentElement openPgpContentElement = OpenPgpContentElementProvider.parseOpenPgpContentElement(element);
 
         // Determine the state of the content element.
         if (openPgpContentElement instanceof SigncryptElement) {
             if (state != State.signcrypt) {
-                throw new IllegalStateException("OpenPgpContentElement was signed and encrypted, but is not a SigncryptElement.");
+                throw new XmlPullParserException("Found a SigncryptElement in a message of state " + state);
             }
         } else if (openPgpContentElement instanceof SignElement) {
             if (state != State.sign) {
-                throw new IllegalStateException("OpenPgpContentElement was signed and unencrypted, but is not a SignElement.");
+                throw new XmlPullParserException("Found a SignElement in a message of state " + state);
             }
         } else if (openPgpContentElement instanceof CryptElement) {
             if (state != State.crypt) {
-                throw new IllegalStateException("OpenPgpContentElement was unsigned and encrypted, but is not a CryptElement.");
+                throw new XmlPullParserException("Found a CryptElement in a message of state " + state);
             }
         }
+
+        this.openPgpContentElement = openPgpContentElement;
     }
 
     /**

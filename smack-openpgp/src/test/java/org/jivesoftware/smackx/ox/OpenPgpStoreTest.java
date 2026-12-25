@@ -34,7 +34,9 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
@@ -259,6 +261,39 @@ public class OpenPgpStoreTest extends SmackTestSuite {
         openPgpStoreInstance1.deletePublicKeyRing(alice, fingerprint2);
         openPgpStoreInstance1.deleteSecretKeyRing(alice, fingerprint1);
         openPgpStoreInstance1.deleteSecretKeyRing(alice, fingerprint2);
+    }
+
+    /**
+     * The key objects of Bouncy Castle are not thread-safe.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void t07_key_keysAreNotSharedTest() throws Exception {
+        PGPSecretKeyRing secretKeys = openPgpStoreInstance1.generateKeyRing(alice);
+        PGPPublicKeyRing publicKeys = KeyRingUtils.publicKeyRingFrom(secretKeys);
+        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
+        openPgpStoreInstance1.importSecretKey(alice, secretKeys);
+        openPgpStoreInstance1.importPublicKey(alice, publicKeys);
+
+        // The second instance has to read the keys first.
+        for (OpenPgpStore store : new OpenPgpStore[] {openPgpStoreInstance1, openPgpStoreInstance2}) {
+            Set<Object> keyRings = Collections.newSetFromMap(new IdentityHashMap<>());
+            keyRings.add(secretKeys);
+            keyRings.add(publicKeys);
+            for (int i = 0; i < 2; i++) {
+                assertTrue(keyRings.add(store.getSecretKeyRing(alice, fingerprint)));
+                assertTrue(keyRings.add(store.getPublicKeyRing(alice, fingerprint)));
+                assertTrue(keyRings.add(store.getSecretKeysOf(alice).iterator().next()));
+                assertTrue(keyRings.add(store.getPublicKeysOf(alice).iterator().next()));
+            }
+        }
+
+        // Clean up
+        openPgpStoreInstance1.deletePublicKeyRing(alice, fingerprint);
+        openPgpStoreInstance1.deleteSecretKeyRing(alice, fingerprint);
+        openPgpStoreInstance2.deletePublicKeyRing(alice, fingerprint);
+        openPgpStoreInstance2.deleteSecretKeyRing(alice, fingerprint);
     }
 
     /*

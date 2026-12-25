@@ -73,7 +73,7 @@ public abstract class AbstractOpenPgpStore implements OpenPgpStore {
     }
 
     @Override
-    public OpenPgpContact getOpenPgpContact(BareJid jid) {
+    public synchronized OpenPgpContact getOpenPgpContact(BareJid jid) {
         OpenPgpContact contact = contacts.get(jid);
         if (contact == null) {
             contact = new OpenPgpContact(jid, this);

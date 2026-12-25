@@ -20,6 +20,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -37,6 +39,7 @@ import org.jivesoftware.smackx.ox.element.CryptElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.pubsub.PubSubException.NotALeafNodeException;
 import org.jivesoftware.smackx.pubsub.PubSubException.NotAPubSubNodeException;
@@ -44,9 +47,12 @@ import org.jivesoftware.smackx.pubsub.PubSubException.NotAPubSubNodeException;
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
+import org.bouncycastle.openpgp.PGPSecretKey;
+import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.util.io.Streams;
 import org.pgpainless.PGPainless;
 import org.pgpainless.algorithm.DocumentSignatureType;
+import org.pgpainless.algorithm.EncryptionPurpose;
 import org.pgpainless.decryption_verification.ConsumerOptions;
 import org.pgpainless.decryption_verification.DecryptionStream;
 import org.pgpainless.decryption_verification.MissingPublicKeyCallback;
@@ -55,10 +61,22 @@ import org.pgpainless.encryption_signing.EncryptionOptions;
 import org.pgpainless.encryption_signing.EncryptionStream;
 import org.pgpainless.encryption_signing.ProducerOptions;
 import org.pgpainless.encryption_signing.SigningOptions;
+import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.pgpainless.key.info.KeyRingInfo;
 
 public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
     private static final Logger LOGGER = Logger.getLogger(PainlessOpenPgpProvider.class.getName());
+
+    /**
+     * The maximum size of a decrypted message in bytes. The size of the encrypted message is limited by the servers.
+     */
+    private static final int MAX_DECRYPTED_SIZE = 2 * 1024 * 1024;
+
+    /**
+     * The maximum number of signatures of a message. A message is usually signed with a single key.
+     */
+    private static final int MAX_SIGNATURES = 64;
 
     private final OpenPgpStore store;
 
@@ -74,23 +92,26 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     @Override
     public OpenPgpElementAndMetadata signAndEncrypt(SigncryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
             throws IOException, PGPException {
+        try {
+            return signAndEncryptInternal(element, self, recipients);
+        } catch (RuntimeException e) {
+            // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
+            throw new PGPException("Could not create OpenPGP message", e);
+        }
+    }
+
+    private OpenPgpElementAndMetadata signAndEncryptInternal(SigncryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
+            throws IOException, PGPException {
         InputStream plainText = element.toInputStream();
         ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
 
         EncryptionOptions encOpts = EncryptionOptions.encryptCommunications();
         for (OpenPgpContact contact : recipients) {
-            PGPPublicKeyRingCollection keys = contact.getTrustedAnnouncedKeys();
-            if (keys == null) {
-                LOGGER.log(Level.WARNING, "There are no suitable keys for contact " + contact.getJid());
-            }
-            encOpts.addRecipients(keys);
+            addRecipient(encOpts, contact);
         }
+        addRecipient(encOpts, self);
 
-        encOpts.addRecipients(self.getTrustedAnnouncedKeys());
-
-        SigningOptions signOpts = new SigningOptions();
-        signOpts.addInlineSignature(getStore().getKeyRingProtector(), self.getSigningKeyRing(),
-                DocumentSignatureType.BINARY_DOCUMENT);
+        SigningOptions signOpts = createSigningOptions(self);
 
         EncryptionStream cipherStream = PGPainless.encryptAndOrSign()
                 .onOutputStream(cipherText)
@@ -113,15 +134,24 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     @Override
     public OpenPgpElementAndMetadata sign(SignElement element, OpenPgpSelf self)
             throws IOException, PGPException {
+        try {
+            return signInternal(element, self);
+        } catch (RuntimeException e) {
+            // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
+            throw new PGPException("Could not create OpenPGP message", e);
+        }
+    }
+
+    private OpenPgpElementAndMetadata signInternal(SignElement element, OpenPgpSelf self)
+            throws IOException, PGPException {
         InputStream plainText = element.toInputStream();
         ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
 
         EncryptionStream cipherStream = PGPainless.encryptAndOrSign()
                 .onOutputStream(cipherText)
-                .withOptions(ProducerOptions.sign(new SigningOptions()
-                        .addInlineSignature(getStore().getKeyRingProtector(), self.getSigningKeyRing(),
-                                "xmpp:" + self.getJid().toString(), DocumentSignatureType.BINARY_DOCUMENT)
-                ).setAsciiArmor(false));
+                .withOptions(ProducerOptions
+                        .sign(createSigningOptions(self))
+                        .setAsciiArmor(false));
 
         Streams.pipeAll(plainText, cipherStream);
         plainText.close();
@@ -138,19 +168,24 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     @Override
     public OpenPgpElementAndMetadata encrypt(CryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
             throws IOException, PGPException {
+        try {
+            return encryptInternal(element, self, recipients);
+        } catch (RuntimeException e) {
+            // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
+            throw new PGPException("Could not create OpenPGP message", e);
+        }
+    }
+
+    private static OpenPgpElementAndMetadata encryptInternal(CryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
+            throws IOException, PGPException {
         InputStream plainText = element.toInputStream();
         ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
 
         EncryptionOptions encOpts = EncryptionOptions.encryptCommunications();
         for (OpenPgpContact contact : recipients) {
-            PGPPublicKeyRingCollection keys = contact.getTrustedAnnouncedKeys();
-            if (keys == null) {
-                LOGGER.log(Level.WARNING, "There are no suitable keys for contact " + contact.getJid());
-            }
-            encOpts.addRecipients(keys);
+            addRecipient(encOpts, contact);
         }
-
-        encOpts.addRecipients(self.getTrustedAnnouncedKeys());
+        addRecipient(encOpts, self);
 
         EncryptionStream cipherStream = PGPainless.encryptAndOrSign()
                 .onOutputStream(cipherText)
@@ -173,33 +208,67 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
     @Override
     public OpenPgpMessage decryptAndOrVerify(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
+        try {
+            return decryptAndOrVerifyInternal(connection, element, self, sender);
+        } catch (RuntimeException e) {
+            // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported messages and keys.
+            throw new PGPException("Could not process OpenPGP message", e);
+        }
+    }
+
+    private OpenPgpMessage decryptAndOrVerifyInternal(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         ByteArrayOutputStream plainText = new ByteArrayOutputStream();
         InputStream cipherText = element.toInputStream();
 
         PGPPublicKeyRingCollection announcedPublicKeys = sender.getAnnouncedPublicKeys();
+        final boolean areKeysUpToDate = announcedPublicKeys == null;
         if (announcedPublicKeys == null) {
             try {
                 sender.updateKeys(connection);
                 announcedPublicKeys = sender.getAnnouncedPublicKeys();
-            } catch (InterruptedException | NotALeafNodeException | NotAPubSubNodeException | NotConnectedException
-                    | NoResponseException | XMPPErrorException e) {
+            } catch (NotALeafNodeException | NotAPubSubNodeException | XMPPErrorException e) {
+                // The sender has no keys, hence the message has no verified signature.
+                LOGGER.log(Level.FINE, "Could not fetch the keys of " + sender.getJid(), e);
+            } catch (InterruptedException | NotConnectedException | NoResponseException e) {
                 throw new PGPException("Abort decryption due to lack of keys", e);
             }
         }
 
-        MissingPublicKeyCallback missingPublicKeyCallback = new MissingPublicKeyCallback() {
+        final PGPPublicKeyRingCollection announcedKeys = announcedPublicKeys;
+        // The sender chooses the number of signatures. As the announced keys are not added to the ConsumerOptions, this
+        // callback is invoked for every one of them.
+        MissingPublicKeyCallback publicKeyCallback = new MissingPublicKeyCallback() {
+
+            private int signatures;
+
+            // Only try to fetch the keys once, and also only read them once from the store.
+            private boolean updateKeys = !areKeysUpToDate;
+            private PGPPublicKeyRingCollection anyKeys;
 
             @Override
             public PGPPublicKeyRing onMissingPublicKeyEncountered(Long keyId) {
+                signatures++;
+                if (signatures > MAX_SIGNATURES) {
+                    throw new IllegalArgumentException("The message has more than " + MAX_SIGNATURES + " signatures");
+                }
+
+                PGPPublicKeyRing ring = find(announcedKeys, keyId);
+                if (ring != null) {
+                    return ring;
+                }
+
                 try {
-                    sender.updateKeys(connection);
-                    PGPPublicKeyRingCollection anyKeys = sender.getAnyPublicKeys();
-                    for (PGPPublicKeyRing ring : anyKeys) {
-                        if (ring.getPublicKey(keyId) != null) {
-                            return ring;
-                        }
+                    if (updateKeys) {
+                        updateKeys = false;
+                        sender.updateKeys(connection);
                     }
-                    return null;
+                    if (anyKeys == null) {
+                        anyKeys = sender.getAnyPublicKeys();
+                    }
+                    PGPPublicKeyRing unannouncedRing = find(anyKeys, keyId);
+                    // For example, the User ID could have been revoked. Then the key is no longer one of the sender.
+                    return unannouncedRing != null && OpenPgpKeyUtil.hasUserIdOf(unannouncedRing, sender.getJid())
+                            ? unannouncedRing : null;
                 } catch (InterruptedException | NotALeafNodeException | NotAPubSubNodeException | NotConnectedException
                         | NoResponseException | XMPPErrorException | IOException | PGPException e) {
                     LOGGER.log(Level.WARNING, "Cannot fetch missing key " + keyId, e);
@@ -208,14 +277,16 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
             }
         };
 
+        ConsumerOptions consumerOptions = new ConsumerOptions()
+                .addDecryptionKeys(self.getSecretKeys(), getStore().getKeyRingProtector())
+                .setMissingCertificateCallback(publicKeyCallback);
+
         DecryptionStream cipherStream = PGPainless.decryptAndOrVerify()
                 .onInputStream(cipherText)
-                .withOptions(new ConsumerOptions()
-                        .addDecryptionKeys(self.getSecretKeys(), getStore().getKeyRingProtector())
-                        .addVerificationCerts(announcedPublicKeys)
-                        .setMissingCertificateCallback(missingPublicKeyCallback));
+                .withOptions(consumerOptions);
 
-        Streams.pipeAll(cipherStream, plainText);
+        // A small message can be decompressed to an arbitrary amount of data.
+        Streams.pipeAllLimited(cipherStream, MAX_DECRYPTED_SIZE, plainText);
 
         cipherText.close();
         cipherStream.close();
@@ -237,5 +308,82 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         }
 
         return new OpenPgpMessage(plainText.toByteArray(), state, info);
+    }
+
+    private static PGPPublicKeyRing find(PGPPublicKeyRingCollection keys, long keyId) {
+        if (keys != null) {
+            for (PGPPublicKeyRing ring : keys) {
+                if (ring.getPublicKey(keyId) != null) {
+                    return ring;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Sign the message with all signing keys of our key that can be used. PGPainless would use all signing keys, and fail if
+     * the secret part of one of them is not available, for example because it is stored on a smart card.
+     *
+     * @param self our identity.
+     * @return the options to sign the message.
+     * @throws IOException IO is dangerous
+     * @throws PGPException if there is no usable key.
+     */
+    private SigningOptions createSigningOptions(OpenPgpSelf self) throws IOException, PGPException {
+        PGPSecretKeyRing key = self.getSigningKeyRing();
+        // The recipients ignore signatures of a key without our User ID.
+        List<PGPSecretKey> signingKeys = key != null && OpenPgpKeyUtil.hasUserIdOf(key, self.getJid())
+                ? OpenPgpKeyUtil.getUsableSigningKeys(key) : Collections.<PGPSecretKey>emptyList();
+        if (signingKeys.isEmpty()) {
+            throw new PGPException("There is no key of " + self.getJid() + " that can be used to sign");
+        }
+
+        SigningOptions signingOptions = new SigningOptions();
+        for (PGPSecretKey signingKey : signingKeys) {
+            signingOptions.addInlineSignature(getStore().getKeyRingProtector(), key, signingKey.getKeyID(),
+                    DocumentSignatureType.BINARY_DOCUMENT, null);
+        }
+        return signingOptions;
+    }
+
+    /**
+     * Encrypt the message to all trusted keys of the contact, except the ones which can not be used, for example because
+     * they are expired or revoked.
+     *
+     * @param encryptionOptions the options to add the keys to.
+     * @param contact the contact.
+     * @throws IOException IO is dangerous
+     * @throws PGPException if there is no usable key.
+     */
+    private static void addRecipient(EncryptionOptions encryptionOptions, OpenPgpContact contact)
+            throws IOException, PGPException {
+        boolean foundUsableKey = false;
+        PGPPublicKeyRingCollection keys = contact.getTrustedAnnouncedKeys();
+        if (keys != null) {
+            for (PGPPublicKeyRing key : keys) {
+                boolean isUsable = false;
+                RuntimeException exception = null;
+                try {
+                    // Note that EncryptionOptions.addRecipient() does not throw if the primary key is revoked.
+                    isUsable = new KeyRingInfo(key).isUsableForEncryption(EncryptionPurpose.COMMUNICATIONS);
+                    if (isUsable) {
+                        encryptionOptions.addRecipient(key);
+                        foundUsableKey = true;
+                    }
+                } catch (RuntimeException e) {
+                    // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
+                    isUsable = false;
+                    exception = e;
+                }
+                if (!isUsable) {
+                    LOGGER.log(Level.WARNING, "Not encrypting to the key " + new OpenPgpV4Fingerprint(key) + " of "
+                            + contact.getJid() + ", as it can not be used to encrypt", exception);
+                }
+            }
+        }
+        if (!foundUsableKey) {
+            throw new PGPException("There is no trusted key of " + contact.getJid() + " that can be used to encrypt");
+        }
     }
 }

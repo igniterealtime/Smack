@@ -19,6 +19,7 @@ package org.jivesoftware.smackx.ox;
 import java.io.IOException;
 import java.util.Collections;
 
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 
 import org.bouncycastle.openpgp.PGPException;
@@ -67,6 +68,7 @@ public class OpenPgpSelf extends OpenPgpContact {
 
     /**
      * Return the {@link PGPSecretKeyRing} which we will use to sign our messages.
+     * This is the newest one that can be used to sign, or the newest one if there is none.
      * @return signing key
      * @throws IOException IO is dangerous
      * @throws PGPException PGP is brittle
@@ -79,18 +81,27 @@ public class OpenPgpSelf extends OpenPgpContact {
         }
 
         PGPSecretKeyRing signingKeyRing = null;
+        boolean isSigningKeyRingUsable = false;
         for (PGPSecretKeyRing ring : secretKeyRings) {
-            if (signingKeyRing == null) {
+            // For example, the newest key may be revoked.
+            boolean isUsable = isUsableForSigning(ring);
+            if (signingKeyRing == null || (isUsable && !isSigningKeyRingUsable) || (isUsable == isSigningKeyRingUsable
+                    && ring.getPublicKey().getCreationTime().after(signingKeyRing.getPublicKey().getCreationTime()))) {
                 signingKeyRing = ring;
-                continue;
-            }
-
-            if (ring.getPublicKey().getCreationTime().after(signingKeyRing.getPublicKey().getCreationTime())) {
-                signingKeyRing = ring;
+                isSigningKeyRingUsable = isUsable;
             }
         }
 
         return signingKeyRing;
+    }
+
+    private boolean isUsableForSigning(PGPSecretKeyRing ring) {
+        try {
+            return OpenPgpKeyUtil.hasUserIdOf(ring, jid) && !OpenPgpKeyUtil.getUsableSigningKeys(ring).isEmpty();
+        } catch (RuntimeException e) {
+            // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
+            return false;
+        }
     }
 
     /**

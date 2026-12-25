@@ -33,6 +33,13 @@ import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
+/**
+ * Store for the OpenPGP keys of a user and its contacts.
+ * <p>
+ * Implementations have to be thread-safe. In particular, they must not return the same key object more than once, as the
+ * key objects of Bouncy Castle are not thread-safe, and the caller may use them in any thread.
+ * </p>
+ */
 public interface OpenPgpKeyStore {
 
     /**
@@ -129,7 +136,10 @@ public interface OpenPgpKeyStore {
 
     /**
      * Import a {@link PGPSecretKeyRing} of {@code owner}.
-     * In case the key ring is already available locally, the keys are skipped.
+     * In case the key ring is already available locally, both versions are merged. Hence new subkeys, extended expiration
+     * dates and revocations take effect, while importing an outdated version does not revert them. The secret part of a
+     * key that is already available, and therefore also its passphrase, is not replaced. Delete the key ring first, in
+     * order to change the passphrase.
      *
      * @param owner owner of the keys
      * @param secretKeys secret keys
@@ -142,7 +152,10 @@ public interface OpenPgpKeyStore {
 
     /**
      * Import a {@link PGPPublicKeyRing} of {@code owner}.
-     * In case the key ring is already available locally, the keys are skipped.
+     * In case the key ring is already available locally, both versions are merged. Hence new subkeys, extended expiration
+     * dates and revocations take effect, while importing an outdated version does not revert them. Only the parts that are
+     * signed by the key itself are imported. If the secret key ring is available too, then the changes are also added to
+     * it.
      *
      * @param owner owner of the keys
      * @param publicKeys public keys

@@ -75,6 +75,18 @@ public abstract class AdHocCommandResult {
     }
 
     /**
+     * The command was canceled, its session has ended.
+     *
+     * @since 4.5.1
+     */
+    public static final class StatusCanceled extends AdHocCommandResult {
+        private StatusCanceled(AdHocCommandData response) {
+            super(response, false);
+            assert response.getStatus() == AdHocCommandData.Status.canceled;
+        }
+    }
+
+    /**
      * This subclass is only used internally by Smack.
      */
     @SuppressWarnings("JavaLangClash")
@@ -91,13 +103,19 @@ public abstract class AdHocCommandResult {
 
         assert iqType == IQ.Type.result;
 
-        switch (response.getStatus()) {
+        AdHocCommandData.Status status = response.getStatus();
+        if (status == null) {
+            throw new IllegalArgumentException("The response has no status");
+        }
+
+        switch (status) {
         case executing:
             return new StatusExecuting(response);
         case completed:
             return new StatusCompleted(response);
-        default:
-            throw new IllegalArgumentException();
+        case canceled:
+            return new StatusCanceled(response);
         }
+        throw new AssertionError();
     }
 }

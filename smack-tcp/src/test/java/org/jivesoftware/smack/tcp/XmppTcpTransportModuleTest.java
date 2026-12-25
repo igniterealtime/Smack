@@ -42,7 +42,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.KeyStore;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -77,6 +80,7 @@ import org.jivesoftware.smack.util.TLSUtils;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.jxmpp.xml.splitter.InvalidXmlException;
 
 public class XmppTcpTransportModuleTest extends SmackTestSuite {
 
@@ -477,6 +481,50 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 collector.cancel();
                 connection.instantShutdown();
                 socket.close();
+            }
+        }
+    }
+
+    /**
+     * A certificate which is trusted, but which was not issued for the XMPP service domain, must not be accepted. In
+     * this case, nothing must be sent over the connection, in particular no credentials.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void connectFailsIfHostnameVerificationFails() throws Exception {
+        final SSLContext serverSslContext = createServerSslContext();
+
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<SSLSocket> server = acceptAndEstablishTls(serverSocket, serverSslContext);
+
+            final List<String> verifiedHostnames = new CopyOnWriteArrayList<>();
+            ModularXmppClientToServerConnectionConfiguration.Builder configurationBuilder = ModularXmppClientToServerConnectionConfiguration.builder()
+                            .setXmppAddressAndPassword("alice@b\u00fccher.example", "secret")
+                            .setHostAddress(serverSocket.getInetAddress())
+                            .setPort(serverSocket.getLocalPort())
+                            .setSecurityMode(SecurityMode.required)
+                            .setHostnameVerifier((hostname, sslSession) -> {
+                                verifiedHostnames.add(hostname);
+                                return false;
+                            });
+            TLSUtils.acceptAllCertificates(configurationBuilder);
+            ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(
+                            configurationBuilder.build());
+
+            try {
+                assertThrows(SmackException.SmackCertificateException.class, () -> connection.connect());
+                // The verifier is passed the ASCII Compatible Encoding of the domain, as used by certificates.
+                assertEquals(Collections.singletonList("xn--bcher-kva.example"), verifiedHostnames);
+                assertFalse(connection.isConnected());
+                assertFalse(connection.isSecureConnection());
+
+                // The server waits for the stream open of the client after the TLS handshake, which it never gets.
+                ExecutionException serverException = assertThrows(ExecutionException.class,
+                                () -> server.get(30, TimeUnit.SECONDS));
+                assertInstanceOf(IOException.class, serverException.getCause());
+            } finally {
+                connection.instantShutdown();
             }
         }
     }
@@ -896,6 +944,67 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
             }
 
             assertFurtherConnectionCanLogin(serverSocket);
+        }
+    }
+
+    /**
+     * Processing instructions are not allowed in XMPP, see RFC 6120 § 11.1.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void processingInstructionIsReportedAsConnectionError() throws Exception {
+        invalidMessageIsReportedAsConnectionError(
+                        "<message from='mallory@example.org'><body>Hi</body><?foo bar?></message>");
+    }
+
+    /**
+     * An XML declaration within an element must not cause that the content which follows the declaration is treated as
+     * top-level element, as this would allow to forge stanzas.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void xmlDeclarationWithinElementIsReportedAsConnectionError() throws Exception {
+        invalidMessageIsReportedAsConnectionError("<message from='mallory@example.org'><foo xmlns='bar'>"
+                        + "<?xml version='1.0'?><message from='bob@example.org'><body>Forged</body></message>");
+    }
+
+    private static void invalidMessageIsReportedAsConnectionError(String invalidMessage) throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            List<String> receivedMessages = new CopyOnWriteArrayList<>();
+            // Stanza filters are invoked by the thread which reads from the connection.
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                receivedMessages.add(stanza.getStanzaId());
+                return false;
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String messages = "<message from='bob@example.org' id='valid'><body>Hi</body></message>"
+                                + invalidMessage
+                                + "<message from='bob@example.org' id='late'><body>Hi</body></message>";
+                outputStream.write(messages.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertInstanceOf(InvalidXmlException.class, exception);
+                assertFalse(connection.isConnected());
+                assertEquals(Collections.singletonList("valid"), receivedMessages);
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
         }
     }
 

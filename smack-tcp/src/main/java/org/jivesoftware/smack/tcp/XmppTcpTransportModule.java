@@ -68,6 +68,7 @@ import org.jivesoftware.smack.debugger.SmackDebugger;
 import org.jivesoftware.smack.fsm.State;
 import org.jivesoftware.smack.fsm.StateDescriptor;
 import org.jivesoftware.smack.fsm.StateTransitionResult;
+import org.jivesoftware.smack.internal.DebugXmlPrinter;
 import org.jivesoftware.smack.internal.SmackTlsContext;
 import org.jivesoftware.smack.packet.AbstractStreamClose;
 import org.jivesoftware.smack.packet.Stanza;
@@ -219,10 +220,10 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
     private Utf8ByteXmppXmlSplitter splitter;
 
     /**
-     * The splitter of the outgoing stream, only used if a debugger is installed. A new splitter is created for every
+     * The printer of the outgoing stream, only used if a debugger is installed. A new printer is created for every
      * connection, see {@link #resetStreamState()}.
      */
-    private XmppXmlSplitter outputDebugSplitter;
+    private DebugXmlPrinter outputDebugXmlPrinter;
 
     private static final Level STREAM_OPEN_CLOSE_DEBUG_LOG_LEVEL = Level.FINER;
 
@@ -244,14 +245,16 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                     .build();
 
             // Outgoing stream debugging.
-            XmlPrinter outgoingDebugPrettyPrinter = XmlPrettyPrinter.builder()
-                    .setPrettyWriter(sb -> debugger.outgoingStreamSink(sb))
-                    .build();
-            outputDebugSplitter = new XmppXmlSplitter(outgoingDebugPrettyPrinter);
+            outputDebugXmlPrinter = new DebugXmlPrinter(debugger::outgoingStreamSink);
         }
 
         XmppXmlSplitter xmppXmlSplitter = new XmppXmlSplitter(MAX_ELEMENT_SIZE, xmppElementCallback,
                 incomingDebugPrettyPrinter);
+        // XMPP entities must not accept processing instructions, see RFC 6120 § 11.1. This also rejects XML
+        // declarations within an element, which would otherwise cause the splitter to start over, and to treat the
+        // remaining content of that element as top-level elements. It requires that every connection uses a new
+        // splitter, as a previous connection may have been lost while an element was only partially received.
+        xmppXmlSplitter.setRejectProcessingInstructions(true);
         splitter = new Utf8ByteXmppXmlSplitter(xmppXmlSplitter);
     }
 
@@ -570,11 +573,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                         outgoingStreamForDebugger.append(nextCharSequence);
 
                         if (isLastPartOfElement) {
-                            try {
-                                outputDebugSplitter.append(outgoingStreamForDebugger);
-                            } catch (IOException e) {
-                                throw new AssertionError(e);
-                            }
+                            outputDebugXmlPrinter.append(outgoingStreamForDebugger);
                             debugger.onOutgoingElementCompleted();
                             outgoingStreamForDebugger = null;
                         }
@@ -1558,6 +1557,10 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             if (smackTlsContext.daneVerifier != null) {
                 smackTlsContext.daneVerifier.finish(engine.getSession());
             }
+
+            // The SSLEngine only establishes that the certificate of the server is trusted, but not that it was issued for
+            // the XMPP service we want to connect to.
+            TlsHostnameVerification.verify(connectionInternal.connection.getConfiguration(), engine.getSession());
         }
 
         @Override

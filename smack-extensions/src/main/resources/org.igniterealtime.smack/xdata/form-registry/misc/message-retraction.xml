@@ -1,0 +1,9 @@
+<!-- https://xmpp.org/extensions/xep-0424.html#registrar-formtypes -->
+<form_type>
+  <name>urn:xmpp:message-retract:1</name>
+  <doc>XEP-0424</doc>
+  <desc>Service discovery extension fields for advertising message retraction limits</desc>
+  <field var='max-age'
+         type='text-single'
+         label='Maximum age in seconds of a message for which a retraction request will be honoured'/>
+</form_type>

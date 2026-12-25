@@ -1,0 +1,22 @@
+<!-- https://xmpp.org/extensions/xep-0401.html#registrar -->
+<form_type>
+  <name>urn:xmpp:invite#invitation</name>
+  <doc>XEP-0401</doc>
+  <desc>
+    A data form containing an invitation to add a contact or to register an account.
+  </desc>
+  <field
+      var='uri'
+      type='text-single'
+      label='An XMPP URI representing the invitation link (mandatory)'/>
+  <field
+      var='landing-url'
+      type='text-single'
+      label='An HTTPS URL corresponding to the same invitation'/>
+  <!-- TODO: Contradiction in XEP-0401: registered as 'expiry', but the text and the examples use 'expire' as name of the
+       field.
+  <field
+      var='expiry'
+      type='text-single'
+      label='DateTime when the invitation link will expire'/> -->
+</form_type>

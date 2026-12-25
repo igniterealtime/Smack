@@ -20,15 +20,19 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import javax.xml.namespace.QName;
 
+import org.jivesoftware.smack.util.EqualsUtil;
 import org.jivesoftware.smack.util.FileUtils;
+import org.jivesoftware.smack.util.HashCode;
 import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.util.XmlUtil;
@@ -40,6 +44,18 @@ import org.jivesoftware.smackx.xdata.FormField;
 import org.jivesoftware.smackx.xdata.TextSingleFormField;
 import org.jivesoftware.smackx.xdata.packet.DataForm;
 
+import org.jxmpp.util.cache.LruCache;
+
+/**
+ * The registry of the types of form fields, which is used to determine the type of fields in received forms that do not
+ * specify it. XEP-0004 allows this for forms of type 'submit' and 'result'.
+ * <p>
+ * There are two kinds of types: <em>registered</em> ones are part of Smack, or were registered by the application,
+ * either explicitly or by building a form of type 'form'. <em>Learned</em> ones were found in received forms. As every
+ * remote entity is able to send us a form, learned types are only a hint. They never take precedence over registered
+ * types, and only a limited number of them is remembered.
+ * </p>
+ */
 public class FormFieldRegistry {
 
     private static final Logger LOGGER = Logger.getLogger(FormFieldRegistry.class.getName());
@@ -49,6 +65,28 @@ public class FormFieldRegistry {
     private static final Map<String, FormField.Type> CLARK_NOTATION_FIELD_REGISTRY = new ConcurrentHashMap<>();
 
     private static final Map<String, FormField.Type> LOOKASIDE_FIELD_REGISTRY = new ConcurrentHashMap<>();
+
+    /**
+     * The maximum number of fields, of all forms, whose learned type is remembered.
+     */
+    static final int MAX_LEARNED_FIELDS = 3000;
+
+    /**
+     * The maximum number of fields learned from a single form, so that one form can not displace everything else.
+     */
+    static final int MAX_LEARNED_FIELDS_PER_FORM = 300;
+
+    /**
+     * The maximum length of the form type and of the field name of a learned field.
+     */
+    static final int MAX_LEARNED_NAME_LENGTH = 256;
+
+    /**
+     * The learned types. The value is empty if received forms contradicted each other regarding the type of the field.
+     * Guarded by itself.
+     */
+    private static final LruCache<FormTypeAndFieldName, Optional<FormField.Type>> LEARNED_FIELDS = new LruCache<>(
+                    MAX_LEARNED_FIELDS);
 
     static {
         try {
@@ -236,7 +274,96 @@ public class FormFieldRegistry {
 
     }
 
+    /**
+     * Learn the types of the given fields of a received form. In contrast to {@link #register(DataForm)}, this never
+     * fails, does not affect registered types, and does only remember a limited number of fields.
+     *
+     * @param formType the type of the received form, or <code>null</code> if it has none.
+     * @param formFields the fields of the received form that explicitly specified their type.
+     * @since 4.5.1
+     */
+    public static void learn(String formType, Collection<? extends FormField> formFields) {
+        if (formType != null && formType.length() > MAX_LEARNED_NAME_LENGTH) {
+            return;
+        }
+
+        int learnedFields = 0;
+        for (FormField formField : formFields) {
+            FormField.Type type = formField.getType();
+            String fieldName = formField.getFieldName();
+            if (type == FormField.Type.fixed || StringUtils.isNullOrEmpty(fieldName)
+                            || fieldName.equals(FormField.FORM_TYPE) || fieldName.length() > MAX_LEARNED_NAME_LENGTH) {
+                continue;
+            }
+            // Without a form type, only field names in clark notation are unambiguous.
+            if (formType == null && !XmlUtil.isClarkNotation(fieldName)) {
+                continue;
+            }
+            if (lookupRegistered(formType, fieldName) != null) {
+                continue;
+            }
+
+            if (++learnedFields > MAX_LEARNED_FIELDS_PER_FORM) {
+                LOGGER.fine("Not learning further field types from form of type '" + formType + "', as it has too many fields");
+                return;
+            }
+
+            FormTypeAndFieldName key = new FormTypeAndFieldName(formType, fieldName);
+            synchronized (LEARNED_FIELDS) {
+                Optional<FormField.Type> previousType = LEARNED_FIELDS.lookup(key);
+                if (previousType == null) {
+                    LEARNED_FIELDS.put(key, Optional.of(type));
+                } else if (previousType.isPresent() && previousType.get() != type) {
+                    // We can not tell which one is right, hence use none of them.
+                    LEARNED_FIELDS.put(key, Optional.empty());
+                }
+            }
+        }
+    }
+
+    /**
+     * Lookup the type of a field. A registered type takes precedence over a learned one.
+     *
+     * @param formType the type of the form, or <code>null</code> if it has none.
+     * @param fieldName the name of the field.
+     * @return the type of the field or <code>null</code> if it is unknown.
+     */
     public static FormField.Type lookup(String formType, String fieldName) {
+        FormField.Type type = lookupRegistered(formType, fieldName);
+        if (type != null) {
+            return type;
+        }
+        return lookupLearned(formType, fieldName);
+    }
+
+    /**
+     * Lookup the learned type of a field. Note that the type may be wrong, as every remote entity can send us a form.
+     *
+     * @param formType the type of the form, or <code>null</code> if it has none.
+     * @param fieldName the name of the field.
+     * @return the learned type of the field, or <code>null</code> if there is none or if it is ambiguous.
+     * @since 4.5.1
+     */
+    public static FormField.Type lookupLearned(String formType, String fieldName) {
+        final Optional<FormField.Type> type;
+        synchronized (LEARNED_FIELDS) {
+            type = LEARNED_FIELDS.lookup(new FormTypeAndFieldName(formType, fieldName));
+        }
+        if (type == null) {
+            return null;
+        }
+        return type.orElse(null);
+    }
+
+    /**
+     * Lookup the type of a field, without considering learned types.
+     *
+     * @param formType the type of the form, or <code>null</code> if it has none.
+     * @param fieldName the name of the field.
+     * @return the registered type of the field or <code>null</code> if there is none.
+     * @since 4.5.1
+     */
+    public static FormField.Type lookupRegistered(String formType, String fieldName) {
         if (formType == null) {
             if (XmlUtil.isClarkNotation(fieldName)) {
                 return CLARK_NOTATION_FIELD_REGISTRY.get(fieldName);
@@ -264,5 +391,39 @@ public class FormFieldRegistry {
 
     public static void addLookasideFieldRegistryEntry(String fieldName, FormField.Type formFieldType) {
         LOOKASIDE_FIELD_REGISTRY.put(fieldName, formFieldType);
+    }
+
+    static int getLearnedFieldsCount() {
+        return LEARNED_FIELDS.size();
+    }
+
+    static void clearLearnedFields() {
+        LEARNED_FIELDS.clear();
+    }
+
+    private static final class FormTypeAndFieldName {
+        private final String formType;
+        private final String fieldName;
+
+        private FormTypeAndFieldName(String formType, String fieldName) {
+            this.formType = formType;
+            this.fieldName = fieldName;
+        }
+
+        @Override
+        public int hashCode() {
+            return HashCode.builder()
+                            .append(formType)
+                            .append(fieldName)
+                            .build();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return EqualsUtil.equals(this, other, (e, o) ->
+                e.append(formType, o.formType)
+                 .append(fieldName, o.fieldName)
+            );
+        }
     }
 }

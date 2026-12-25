@@ -17,18 +17,16 @@
 
 package org.jivesoftware.smack.debugger;
 
-import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
 
 import org.jivesoftware.smack.XMPPConnection;
+import org.jivesoftware.smack.internal.DebugXmlPrinter;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.util.ObservableReader;
 import org.jivesoftware.smack.util.ObservableWriter;
 
 import org.jxmpp.jid.EntityFullJid;
-import org.jxmpp.xml.splitter.XmlPrettyPrinter;
-import org.jxmpp.xml.splitter.XmppXmlSplitter;
 
 /**
  * Interface that allows for implementing classes to debug XML traffic. That is a GUI window that
@@ -42,9 +40,6 @@ import org.jxmpp.xml.splitter.XmppXmlSplitter;
 public abstract class SmackDebugger {
 
     protected final XMPPConnection connection;
-
-    private XmppXmlSplitter outgoingStreamSplitterForPrettyPrinting;
-    private XmppXmlSplitter incomingStreamSplitterForPrettyPrinting;
 
     protected SmackDebugger(XMPPConnection connection) {
         this.connection = connection;
@@ -85,20 +80,10 @@ public abstract class SmackDebugger {
      * @return a new special Reader that wraps the new connection Reader.
      */
     public final Reader newConnectionReader(Reader reader) {
-        XmlPrettyPrinter xmlPrettyPrinter = XmlPrettyPrinter.builder()
-                        .setPrettyWriter(sb -> incomingStreamSink(sb))
-                        .build();
-        incomingStreamSplitterForPrettyPrinting = new XmppXmlSplitter(xmlPrettyPrinter);
+        final DebugXmlPrinter debugXmlPrinter = new DebugXmlPrinter(this::incomingStreamSink);
 
         ObservableReader observableReader = new ObservableReader(reader);
-        observableReader.addReaderListener(readString -> {
-            try {
-                incomingStreamSplitterForPrettyPrinting.append(readString);
-            }
-            catch (IOException e) {
-                throw new AssertionError(e);
-            }
-        });
+        observableReader.addReaderListener(debugXmlPrinter::append);
         return observableReader;
     }
 
@@ -112,20 +97,10 @@ public abstract class SmackDebugger {
      * @return a new special Writer that wraps the new connection Writer.
      */
     public final Writer newConnectionWriter(Writer writer) {
-        XmlPrettyPrinter xmlPrettyPrinter = XmlPrettyPrinter.builder()
-                        .setPrettyWriter(sb -> outgoingStreamSink(sb))
-                        .build();
-        outgoingStreamSplitterForPrettyPrinting = new XmppXmlSplitter(xmlPrettyPrinter);
+        final DebugXmlPrinter debugXmlPrinter = new DebugXmlPrinter(this::outgoingStreamSink);
 
         ObservableWriter observableWriter = new ObservableWriter(writer);
-        observableWriter.addWriterListener(writtenString -> {
-            try {
-                outgoingStreamSplitterForPrettyPrinting.append(writtenString);
-            }
-            catch (IOException e) {
-                throw new AssertionError(e);
-            }
-        });
+        observableWriter.addWriterListener(debugXmlPrinter::append);
         return observableWriter;
     }
 

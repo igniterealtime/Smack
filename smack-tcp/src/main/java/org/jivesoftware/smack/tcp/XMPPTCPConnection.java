@@ -46,7 +46,6 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import javax.net.SocketFactory;
-import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -122,7 +121,6 @@ import org.jivesoftware.smack.xml.XmlPullParserException;
 import org.jxmpp.jid.impl.JidCreate;
 import org.jxmpp.jid.parts.Resourcepart;
 import org.jxmpp.stringprep.XmppStringprepException;
-import org.minidns.dnsname.DnsName;
 
 /**
  * Creates a socket connection to an XMPP server. This is the default connection
@@ -756,35 +754,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             smackTlsContext.daneVerifier.finish(sslSocket.getSession());
         }
 
-        final HostnameVerifier verifier = getConfiguration().getHostnameVerifier();
-        if (verifier == null) {
-                throw new IllegalStateException("No HostnameVerifier set. Use connectionConfiguration.setHostnameVerifier() to configure.");
-        }
-
-        final String verifierHostname;
-        {
-            DnsName xmppServiceDomainDnsName = getConfiguration().getXmppServiceDomainAsDnsNameIfPossible();
-            // Try to convert the XMPP service domain, which potentially includes Unicode characters, into ASCII
-            // Compatible Encoding (ACE) to match RFC3280 dNSname IA5String constraint.
-            // See also: https://bugzilla.mozilla.org/show_bug.cgi?id=280839#c1
-            if (xmppServiceDomainDnsName != null) {
-                verifierHostname = xmppServiceDomainDnsName.ace;
-            }
-            else {
-                LOGGER.log(Level.WARNING, "XMPP service domain name '" + getXMPPServiceDomain()
-                                + "' can not be represented as DNS name. TLS X.509 certificate validiation may fail.");
-                verifierHostname = getXMPPServiceDomain().toString();
-            }
-        }
-
-        final boolean verificationSuccessful;
-        // Verify the TLS session.
-        verificationSuccessful = verifier.verify(verifierHostname, sslSocket.getSession());
-        if (!verificationSuccessful) {
-            throw new CertificateException(
-                            "Hostname verification of certificate failed. Certificate does not authenticate "
-                                            + getXMPPServiceDomain());
-        }
+        TlsHostnameVerification.verify(config, sslSocket.getSession());
 
         // Set that TLS was successful
         secureSocket = sslSocket;
@@ -1563,16 +1533,27 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                 // until the closing stream tag is received. The socket will be
                 // closed in shutdown().
             }
-            catch (Exception e) {
+            catch (Throwable t) {
                 // The exception can be ignored if the connection is 'done'
                 // or if the it was caused because the socket got closed
                 if (!(done() || queue.isShutdown())) {
+                    final Exception e;
+                    if (t instanceof Exception) {
+                        e = (Exception) t;
+                    } else {
+                        // An error, for example an AssertionError thrown while an element is serialized. As in the reader
+                        // thread, it must not simply propagate: the connection would stay connected, but nothing would
+                        // write to it any more.
+                        LOGGER.log(Level.SEVERE, "The writer thread of " + XMPPTCPConnection.this + " failed with an error", t);
+                        e = new IllegalStateException("The writer thread of " + XMPPTCPConnection.this + " failed with " + t, t);
+                    }
+
                     // Set running to false since this thread will exit here and notifyConnectionError() will wait until
                     // the reader and writer thread's 'running' value is false.
                     running = false;
                     notifyConnectionError(e);
                 } else {
-                    LOGGER.log(Level.FINE, "Ignoring Exception in writePackets()", e);
+                    LOGGER.log(Level.FINE, "Ignoring Exception in writePackets()", t);
                 }
             }
         }
