@@ -36,6 +36,7 @@ import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smackx.ox.element.PubkeyElement;
 import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore;
 import org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil;
@@ -48,7 +49,6 @@ import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
-import org.pgpainless.key.info.KeyRingInfo;
 
 /**
  * The OpenPgpContact is sort of a specialized view on the OpenPgpStore, which gives you access to the information
@@ -123,7 +123,7 @@ public class OpenPgpContact {
 
             if (ring == null) continue;
 
-            if (!new KeyRingInfo(ring).isUserIdValid("xmpp:" + getJid().toString())) {
+            if (!OpenPgpKeyUtil.hasUserIdOf(ring, getJid())) {
                 LOGGER.log(Level.WARNING, "Ignore key " + Long.toHexString(ring.getPublicKey().getKeyID()) +
                         " as it lacks the user-id \"xmpp" + getJid().toString() + "\"");
                 continue;
