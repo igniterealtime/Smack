@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 
 import org.jivesoftware.smack.Manager;
 import org.jivesoftware.smack.SmackException;
@@ -121,7 +122,7 @@ public final class OXInstantMessagingManager extends Manager {
 
     private static final Map<XMPPConnection, OXInstantMessagingManager> INSTANCES = new WeakHashMap<>();
 
-    private final Set<OxMessageListener> oxMessageListeners = new HashSet<>();
+    private final Set<OxMessageListener> oxMessageListeners = new CopyOnWriteArraySet<>();
     private final OpenPgpManager openPgpManager;
 
     private OXInstantMessagingManager(final XMPPConnection connection) {

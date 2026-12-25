@@ -26,23 +26,26 @@ import org.jivesoftware.smackx.ox.store.definition.OpenPgpMetadataStore;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
+/**
+ * Abstract {@link OpenPgpMetadataStore}, which caches the metadata. This class is thread-safe.
+ */
 public abstract class AbstractOpenPgpMetadataStore implements OpenPgpMetadataStore {
 
     private final Map<BareJid, Map<OpenPgpV4Fingerprint, Date>> announcedFingerprints = new HashMap<>();
 
     @Override
-    public Map<OpenPgpV4Fingerprint, Date> getAnnouncedFingerprintsOf(BareJid contact) throws IOException {
+    public synchronized Map<OpenPgpV4Fingerprint, Date> getAnnouncedFingerprintsOf(BareJid contact) throws IOException {
         Map<OpenPgpV4Fingerprint, Date> fingerprints = announcedFingerprints.get(contact);
         if (fingerprints == null) {
             fingerprints = readAnnouncedFingerprintsOf(contact);
             announcedFingerprints.put(contact, fingerprints);
         }
-        return fingerprints;
+        return new HashMap<>(fingerprints);
     }
 
     @Override
-    public void setAnnouncedFingerprintsOf(BareJid contact, Map<OpenPgpV4Fingerprint, Date> data) throws IOException {
-        announcedFingerprints.put(contact, data);
+    public synchronized void setAnnouncedFingerprintsOf(BareJid contact, Map<OpenPgpV4Fingerprint, Date> data) throws IOException {
+        announcedFingerprints.put(contact, data != null ? new HashMap<>(data) : null);
         writeAnnouncedFingerprintsOf(contact, data);
     }
 

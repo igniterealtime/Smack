@@ -27,8 +27,6 @@ import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -352,21 +350,18 @@ public final class AdHocCommandManager extends Manager {
             try {
                 command = commandInfo.getCommandInstance();
             }
-            catch (InstantiationException | IllegalAccessException | IllegalArgumentException
-                            | InvocationTargetException e) {
+            catch (InstantiationException | IllegalAccessException | InvocationTargetException | RuntimeException e) {
                 LOGGER.log(Level.WARNING, "Could not instanciate ad-hoc command server", e);
-                StanzaError xmppError = StanzaError.getBuilder()
-                                .setCondition(StanzaError.Condition.internal_server_error)
-                                .setDescriptiveEnText(e.getMessage())
-                                .build();
-                return respondError(request, null, xmppError);
+                return respondError(request, null, StanzaError.Condition.internal_server_error);
             }
+            command.setRequester(request.getFrom());
         } else {
             command = executingCommands.get(sessionId);
             // Check that a command exists for the specified sessionID
             // This also handles if the command was removed in the meanwhile
-            // of getting the key and the value of the map.
-            if (command == null) {
+            // of getting the key and the value of the map. If the session belongs to someone else, then the requester
+            // must not learn that it exists.
+            if (command == null || !command.isSessionOf(request)) {
                 return respondError(request, null, StanzaError.Condition.bad_request,
                         SpecificErrorCondition.badSessionid);
             }
@@ -376,7 +371,7 @@ public final class AdHocCommandManager extends Manager {
         final AdHocCommandDataBuilder responseBuilder = AdHocCommandDataBuilder.buildResponseFor(request)
                         .setSessionId(command.getSessionId());
 
-        final AdHocCommandData response;
+        AdHocCommandData response;
         /*
          * Since the requester could send two requests for the same
          * executing command i.e. the same session id, all the execution of
@@ -385,15 +380,31 @@ public final class AdHocCommandManager extends Manager {
         synchronized (command) {
             command.addRequest(request);
 
-            if (sessionId == null) {
-                response = processAdHocCommandOfNewSession(request, command, responseBuilder);
-            } else {
-                response = processAdHocCommandOfExistingSession(request, command, responseBuilder);
+            AdHocCommandResult commandResult;
+            try {
+                if (sessionId == null) {
+                    response = processAdHocCommandOfNewSession(request, command, responseBuilder);
+                } else {
+                    response = processAdHocCommandOfExistingSession(request, command, responseBuilder);
+                }
+                commandResult = AdHocCommandResult.from(response);
+            } catch (RuntimeException e) {
+                // An IQ request must always be answered (RFC 6120 § 8.2.3), even if the handler of the command fails.
+                LOGGER.log(Level.WARNING, "Exception while processing ad-hoc command " + command.getNode(), e);
+                response = respondError(request, null, StanzaError.Condition.internal_server_error);
+                commandResult = AdHocCommandResult.from(response);
             }
-
-
-            AdHocCommandResult commandResult = AdHocCommandResult.from(response);
             command.addResult(commandResult);
+
+            if (response.isExecuting() && response.getType() == IQ.Type.result) {
+                executingCommands.put(command.getSessionId(), command);
+                // See if the session sweeper thread is scheduled. If not, start it.
+                maybeWindUpSessionSweeper();
+            } else if (response.getType() == IQ.Type.result) {
+                // The command was completed or canceled, and hence its session has ended.
+                executingCommands.remove(command.getSessionId());
+            }
+            // Otherwise this is an error, in which case an existing session is kept until it times out.
         }
 
         return response;
@@ -427,14 +438,15 @@ public final class AdHocCommandManager extends Manager {
         // Answer forbidden error if requester permissions are not
         // enough to execute the requested command
         if (!command.hasPermission(request.getFrom())) {
-            return respondError(request, responseBuilder, StanzaError.Condition.forbidden);
+            // Note that there is no session, hence the response must not contain a session ID.
+            return respondError(request, null, StanzaError.Condition.forbidden);
         }
 
         AdHocCommandData.Action action = request.getAction();
 
         // If the action is not execute, then it is an invalid action.
         if (action != null && !action.equals(AdHocCommandData.Action.execute)) {
-            return respondError(request, responseBuilder, StanzaError.Condition.bad_request,
+            return respondError(request, null, StanzaError.Condition.bad_request,
                     SpecificErrorCondition.badAction);
         }
 
@@ -442,23 +454,14 @@ public final class AdHocCommandManager extends Manager {
         // stage it is
         command.incrementStage();
 
-        final AdHocCommandData response;
-         try {
+        try {
             // Executes the command
-            response = command.execute(responseBuilder);
+            return command.execute(responseBuilder);
         } catch (XMPPErrorException e) {
             return createResponseFrom(request, responseBuilder, e, command.getSessionId());
         } catch (NoResponseException | NotConnectedException | InterruptedException | IllegalStateException e) {
             return createResponseFrom(request, responseBuilder, e);
         }
-
-        if (response.isExecuting()) {
-            executingCommands.put(command.getSessionId(), command);
-            // See if the session sweeper thread is scheduled. If not, start it.
-            maybeWindUpSessionSweeper();
-        }
-
-        return response;
     }
 
     private AdHocCommandData processAdHocCommandOfExistingSession(AdHocCommandData request, AdHocCommandHandler command, AdHocCommandDataBuilder responseBuilder) {
@@ -480,7 +483,9 @@ public final class AdHocCommandManager extends Manager {
         if (action == null || AdHocCommandData.Action.execute.equals(action)) {
             AllowedAction executeAction = command.getExecuteAction();
             if (executeAction != null) {
-                action = executeAction.action;
+                action = executeAction.getAction();
+            } else {
+                action = AdHocCommandData.Action.execute;
             }
         }
 
@@ -491,22 +496,29 @@ public final class AdHocCommandManager extends Manager {
                     SpecificErrorCondition.badAction);
         }
 
+        // Not every stage requires a form, hence there may be none. And only 'next' and 'complete' submit one.
+        final DataForm dataForm = request.getForm();
+        final SubmitForm submitForm;
+        if (dataForm == null || action == AdHocCommandData.Action.prev || action == AdHocCommandData.Action.cancel) {
+            submitForm = null;
+        } else if (dataForm.getType() == DataForm.Type.submit) {
+            submitForm = new SubmitForm(dataForm);
+        } else {
+            return respondError(request, responseBuilder, StanzaError.Condition.bad_request,
+                    SpecificErrorCondition.badPayload);
+        }
+
         AdHocCommandData response;
         try {
-           DataForm dataForm;
            switch (action) {
            case next:
                command.incrementStage();
-               dataForm = request.getForm();
-               response = command.next(responseBuilder, new SubmitForm(dataForm));
+               response = command.next(responseBuilder, submitForm);
                break;
            case complete:
                 command.incrementStage();
-                dataForm = request.getForm();
                 responseBuilder.setStatus(AdHocCommandData.Status.completed);
-                response = command.complete(responseBuilder, new SubmitForm(dataForm));
-                // Remove the completed session
-                executingCommands.remove(command.getSessionId());
+                response = command.complete(responseBuilder, submitForm);
                 break;
             case prev:
                 command.decrementStage();
@@ -516,8 +528,6 @@ public final class AdHocCommandManager extends Manager {
                 command.cancel();
                 responseBuilder.setStatus(AdHocCommandData.Status.canceled);
                 response = responseBuilder.build();
-                // Remove the canceled session
-                executingCommands.remove(command.getSessionId());
                 break;
             default:
                 return respondError(request, responseBuilder, StanzaError.Condition.bad_request,
@@ -530,6 +540,15 @@ public final class AdHocCommandManager extends Manager {
         }
 
         return response;
+    }
+
+    /**
+     * Get the number of commands which are currently being executed. Only used by tests.
+     *
+     * @return the number of sessions.
+     */
+    int getSessionCount() {
+        return executingCommands.size();
     }
 
     private boolean sessionSweeperScheduled;
@@ -652,40 +671,13 @@ public final class AdHocCommandManager extends Manager {
 
         AdHocCommandHandler getCommandInstance() throws InstantiationException,
                 IllegalAccessException, IllegalArgumentException, InvocationTargetException {
-            AdHocCommandHandler handler;
-            AtomicBoolean isNew = new AtomicBoolean();
-            AtomicReference<Exception> exceptionReference = new AtomicReference<>();
-
-            // TODO: Use Atomic(Boolean|Reference).getAcquire() once Smacks' minimum Android SDK API level is 33 or higher.
+            // Note that the session is only stored once the command is executing.
+            String sessionId;
             do {
-                var sessionId = StringUtils.randomString(15);
-                handler = executingCommands.computeIfAbsent(sessionId, (s) -> {
-                    isNew.lazySet(true);
-                    try {
-                        return factory.create(node, name, s);
-                    } catch (InstantiationException | IllegalAccessException | IllegalArgumentException
-                                    | InvocationTargetException e) {
-                        exceptionReference.lazySet(e);
-                        return null;
-                    }
-                });
-            } while (isNew.get() == false);
+                sessionId = StringUtils.randomString(15);
+            } while (executingCommands.containsKey(sessionId));
 
-            Exception exception = exceptionReference.get();
-            if (exception != null) {
-                if (exception instanceof InstantiationException)
-                    throw (InstantiationException) exception;
-                if (exception instanceof IllegalAccessException)
-                    throw (IllegalAccessException) exception;
-                if (exception instanceof IllegalArgumentException)
-                    throw (IllegalArgumentException) exception;
-                if (exception instanceof InvocationTargetException)
-                    throw (InvocationTargetException) exception;
-
-                throw new AssertionError("Unexpected exception type: " + exception, exception);
-            }
-
-            return handler;
+            return factory.create(node, name, sessionId);
         }
 
         String getName() {

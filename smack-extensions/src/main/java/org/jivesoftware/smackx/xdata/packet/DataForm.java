@@ -92,6 +92,7 @@ public final class DataForm implements ExtensionElement {
     private final List<FormField> fields;
     private final Map<String, FormField> fieldsMap;
     private final List<Element> extensionElements;
+    private final boolean registerFieldTypes;
 
     private DataForm(Builder builder) {
         type = builder.type;
@@ -106,8 +107,11 @@ public final class DataForm implements ExtensionElement {
         fieldsMap = CollectionUtil.cloneAndSeal(builder.fieldsMap);
         extensionElements = CollectionUtil.cloneAndSeal(builder.extensionElements);
 
-        // Ensure that the types of the form fields of every data form is known by registering such fields.
-        if (type == Type.form) {
+        registerFieldTypes = builder.registerFieldTypes;
+        // Ensure that the types of the form fields of our data forms are known by registering such fields. The submitted
+        // form usually does not contain them. The types of the fields of received forms are only learned, see
+        // DataFormProvider.
+        if (type == Type.form && registerFieldTypes) {
             FormFieldRegistry.register(this);
         }
     }
@@ -363,6 +367,7 @@ public final class DataForm implements ExtensionElement {
         private List<FormField> fields = new ArrayList<>();
         private Map<String, FormField> fieldsMap = new HashMap<>();
         private List<Element> extensionElements;
+        private boolean registerFieldTypes = true;
 
         private Builder() {
             this(Type.submit);
@@ -381,6 +386,7 @@ public final class DataForm implements ExtensionElement {
             fields = CollectionUtil.newListWith(dataForm.getFields());
             fieldsMap = new HashMap<>(dataForm.fieldsMap);
             extensionElements = CollectionUtil.newListWith(dataForm.getExtensionElements());
+            registerFieldTypes = dataForm.registerFieldTypes;
         }
 
         private void orderFields() {
@@ -538,6 +544,24 @@ public final class DataForm implements ExtensionElement {
                 extensionElements = new ArrayList<>();
             }
             extensionElements.add(element);
+            return this;
+        }
+
+        /**
+         * Do not register the types of the fields of this form in the {@link FormFieldRegistry}. This has to be used for
+         * forms which were received: the registry is shared by all connections, hence a remote entity must not be able
+         * to register types. Use {@link FormFieldRegistry#learn(String, java.util.Collection)} for those instead.
+         * <p>
+         * This also applies to forms which are created from this form via {@link DataForm#asBuilder()}. If fields are
+         * added to such a form, then their types can be registered with
+         * {@link FormFieldRegistry#register(String, String, FormField.Type)}.
+         * </p>
+         *
+         * @return a reference to this builder.
+         * @since 4.5.1
+         */
+        public Builder doNotRegisterFieldTypes() {
+            registerFieldTypes = false;
             return this;
         }
 

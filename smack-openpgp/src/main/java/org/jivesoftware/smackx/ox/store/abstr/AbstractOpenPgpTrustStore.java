@@ -25,6 +25,9 @@ import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
+/**
+ * Abstract {@link OpenPgpTrustStore}, which caches the trust records. This class is thread-safe.
+ */
 public abstract class AbstractOpenPgpTrustStore implements OpenPgpTrustStore {
 
     private final Map<BareJid, Map<OpenPgpV4Fingerprint, Trust>> trustCache = new HashMap<>();
@@ -53,7 +56,7 @@ public abstract class AbstractOpenPgpTrustStore implements OpenPgpTrustStore {
     protected abstract void writeTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint, Trust trust) throws IOException;
 
     @Override
-    public Trust getTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException {
+    public synchronized Trust getTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException {
         Trust trust;
         Map<OpenPgpV4Fingerprint, Trust> trustMap = trustCache.get(owner);
 
@@ -74,7 +77,7 @@ public abstract class AbstractOpenPgpTrustStore implements OpenPgpTrustStore {
     }
 
     @Override
-    public void setTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint, Trust trust) throws IOException {
+    public synchronized void setTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint, Trust trust) throws IOException {
         Map<OpenPgpV4Fingerprint, Trust> trustMap = trustCache.get(owner);
         if (trustMap == null) {
             trustMap = new HashMap<>();

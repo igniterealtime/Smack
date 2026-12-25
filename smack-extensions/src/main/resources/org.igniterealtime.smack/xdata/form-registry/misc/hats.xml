@@ -1,0 +1,31 @@
+<!-- https://xmpp.org/extensions/xep-0317.html#registrar-formtype -->
+<form_type>
+  <name>urn:xmpp:hats:commands</name>
+  <doc>XEP-0317</doc>
+  <desc>
+    Forms enabling the creation, destruction, assignal and removal of hats.
+  </desc>
+  <!-- TODO: Contradiction in XEP-0317: registered as text-single, but the form in § 3.5 uses jid-single.
+  <field
+      var='hats#jid'
+      type='text-single'
+      label='JID to which a hat is assigned'/> -->
+  <field
+      var='hats#title'
+      type='text-single'
+      label='Title'/>
+  <!-- TODO: Contradiction in XEP-0317: registered as text-single, but the form in § 3.5 uses list-single.
+  <field
+      var='hats#uri'
+      type='text-single'
+      label='Unique URI'/> -->
+  <field
+      var='hats#hue'
+      type='text-single'
+      label='Custom color'/>
+  <!-- TODO: Contradiction in XEP-0317: registered for this form, but § 2 uses this field in the muc#roominfo form.
+  <field
+      var='hats#hash'
+      type='text-single'
+      label='Hash computed from the list of hats available in a room'/> -->
+</form_type>

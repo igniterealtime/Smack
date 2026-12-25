@@ -13,3 +13,20 @@ dependencies {
 
 	implementation("com.squareup.okhttp3:okhttp:5.4.0")
 }
+
+mavenPublishing {
+	pom {
+		withXml {
+			// Since OkHttp 5, the jar of 'okhttp' does not contain any
+			// classes. Its Gradle metadata refers to 'okhttp-jvm' and
+			// 'okhttp-android', but Maven does not know about that. Hence
+			// use the JVM artifact in the POM. Do not declare it above,
+			// since then Android applications would end up with both.
+			asNode().dependencies.dependency.findAll {
+				it.groupId.text() == 'com.squareup.okhttp3' && it.artifactId.text() == 'okhttp'
+			}.each {
+				it.artifactId[0].value = 'okhttp-jvm'
+			}
+		}
+	}
+}

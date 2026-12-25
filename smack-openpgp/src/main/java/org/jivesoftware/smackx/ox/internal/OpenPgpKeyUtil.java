@@ -1,0 +1,118 @@
+/*
+ *
+ * Copyright 2026 Florian Schmaus.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jivesoftware.smackx.ox.internal;
+
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+
+import org.bouncycastle.bcpg.S2K;
+import org.bouncycastle.openpgp.PGPKeyRing;
+import org.bouncycastle.openpgp.PGPPublicKey;
+import org.bouncycastle.openpgp.PGPSecretKey;
+import org.bouncycastle.openpgp.PGPSecretKeyRing;
+import org.bouncycastle.openpgp.PGPSignature;
+import org.jxmpp.jid.BareJid;
+import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.pgpainless.key.info.KeyRingInfo;
+import org.pgpainless.signature.SignatureUtils;
+
+/**
+ * Evaluates keys. These methods throw a {@link RuntimeException} if the key is malformed.
+ */
+@SuppressWarnings("JavaUtilDate")
+public final class OpenPgpKeyUtil {
+
+    private OpenPgpKeyUtil() {
+    }
+
+    /**
+     * Check if a key has the User ID that XEP-0373 requires, and if this User ID is certified by the key and not revoked.
+     * <p>
+     * Do not use {@link KeyRingInfo#isUserIdValid(CharSequence)} for this, as its result also depends on other User IDs of
+     * the key, and on the expiration of the key. An expired key still belongs to its owner, for example, to verify older
+     * messages.
+     * </p>
+     *
+     * @param key the key.
+     * @param owner the owner.
+     * @return <code>true</code> if the key has the User ID of the owner.
+     */
+    public static boolean hasUserIdOf(PGPKeyRing key, BareJid owner) {
+        String userId = "xmpp:" + owner;
+        KeyRingInfo info = new KeyRingInfo(key);
+        PGPSignature certification = info.getLatestUserIdCertification(userId);
+        if (certification == null) {
+            return false;
+        }
+
+        long lifetimeInSeconds = certification.getHashedSubPackets().getSignatureExpirationTime();
+        Date creation = certification.getCreationTime();
+        if (lifetimeInSeconds != 0 && !new Date(creation.getTime() + lifetimeInSeconds * 1000).after(new Date())) {
+            return false;
+        }
+
+        PGPSignature revocation = info.getUserIdRevocation(userId);
+        // A User ID can be certified again, unless the revocation is a hard one. This is every revocation without a reason, or
+        // with another reason than that the User ID is superseded, retired or no longer valid.
+        return revocation == null
+                || (!SignatureUtils.isHardRevocation(revocation) && creation.after(revocation.getCreationTime()));
+    }
+
+    /**
+     * Get the keys that can be used to sign. These are the ones which are neither expired nor revoked, and whose secret
+     * part is available.
+     *
+     * @param key the key.
+     * @return the primary key or subkeys that can be used to sign.
+     */
+    public static List<PGPSecretKey> getUsableSigningKeys(PGPSecretKeyRing key) {
+        List<PGPSecretKey> usableKeys = new ArrayList<>();
+        KeyRingInfo info = new KeyRingInfo(key);
+        PGPPublicKey primaryKey = key.getPublicKey();
+        if (!info.isKeyValidlyBound(primaryKey.getKeyID()) || isExpired(info, primaryKey)) {
+            return usableKeys;
+        }
+        for (PGPPublicKey signingKey : info.getSigningSubkeys()) {
+            PGPSecretKey secretKey = key.getSecretKey(signingKey.getKeyID());
+            if (hasSecretPart(secretKey) && !isExpired(info, signingKey)) {
+                usableKeys.add(secretKey);
+            }
+        }
+        return usableKeys;
+    }
+
+    private static boolean isExpired(KeyRingInfo info, PGPPublicKey key) {
+        Date expiration = info.getSubkeyExpirationDate(new OpenPgpV4Fingerprint(key));
+        return expiration != null && !expiration.after(new Date());
+    }
+
+    /**
+     * Check if the secret part of a key is available. It may be missing if it is stored on a smart card, or if it is only
+     * kept offline.
+     *
+     * @param secretKey the secret key, may be <code>null</code>.
+     * @return <code>true</code> if the secret part is available.
+     */
+    public static boolean hasSecretPart(PGPSecretKey secretKey) {
+        if (secretKey == null || secretKey.isPrivateKeyEmpty()) {
+            return false;
+        }
+        S2K s2k = secretKey.getS2K();
+        return s2k == null || s2k.getType() != S2K.GNU_DUMMY_S2K;
+    }
+}

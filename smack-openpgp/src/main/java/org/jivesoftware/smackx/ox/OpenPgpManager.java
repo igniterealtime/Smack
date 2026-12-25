@@ -29,9 +29,11 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smack.AsyncButOrdered;
 import org.jivesoftware.smack.Manager;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
@@ -39,7 +41,6 @@ import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.chat2.Chat;
 import org.jivesoftware.smack.chat2.ChatManager;
 import org.jivesoftware.smack.packet.Message;
-import org.jivesoftware.smack.util.Async;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
@@ -79,6 +80,8 @@ import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
+import org.jxmpp.jid.Jid;
+import org.pgpainless.decryption_verification.OpenPgpMetadata;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 import org.pgpainless.key.util.KeyRingUtils;
@@ -160,9 +163,14 @@ public final class OpenPgpManager extends Manager {
 
     private final PepManager pepManager;
 
-    private final Set<SigncryptElementReceivedListener> signcryptElementReceivedListeners = new HashSet<>();
-    private final Set<SignElementReceivedListener> signElementReceivedListeners = new HashSet<>();
-    private final Set<CryptElementReceivedListener> cryptElementReceivedListeners = new HashSet<>();
+    /**
+     * Used to pass the messages of a contact to the listeners in the order they were received.
+     */
+    private final AsyncButOrdered<OpenPgpContact> asyncButOrdered = new AsyncButOrdered<>();
+
+    private final Set<SigncryptElementReceivedListener> signcryptElementReceivedListeners = new CopyOnWriteArraySet<>();
+    private final Set<SignElementReceivedListener> signElementReceivedListeners = new CopyOnWriteArraySet<>();
+    private final Set<CryptElementReceivedListener> cryptElementReceivedListeners = new CopyOnWriteArraySet<>();
 
     @SuppressWarnings("UnnecessaryLambda")
     private final PepEventListener<PublicKeysListElement> pepPublicKeyListElementListener = (from, listElement, id, message) -> processPublicKeysListElement(from, listElement);;
@@ -514,13 +522,14 @@ public final class OpenPgpManager extends Manager {
         OpenPgpSecretKeyBackupPassphrase backupCode = codeCallback.askForBackupCode();
 
         PGPSecretKeyRing secretKeys = SecretKeyBackupHelper.restoreSecretKeyBackup(backup, backupCode);
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
         provider.getStore().importSecretKey(getJidOrThrow(), secretKeys);
         provider.getStore().importPublicKey(getJidOrThrow(), KeyRingUtils.publicKeyRingFrom(secretKeys));
 
+        // Only create the fingerprint once the key was imported, as the import checks the version of the key.
+        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
         getOpenPgpSelf().trust(fingerprint);
 
-        return new OpenPgpV4Fingerprint(secretKeys);
+        return fingerprint;
     }
 
     /*
@@ -553,59 +562,115 @@ public final class OpenPgpManager extends Manager {
         return provider.decryptAndOrVerify(getAuthenticatedConnectionOrThrow(), element, getOpenPgpSelf(), sender);
     }
 
-    private void incomingChatMessageListener(final EntityBareJid from, final Message message, Chat chat) {
-        Async.go(new Runnable() {
-            @Override
-            public void run() {
-                OpenPgpElement element = message.getExtension(OpenPgpElement.class);
-                if (element == null) {
-                    // Message does not contain an OpenPgpElement -> discard
-                    return;
-                }
+    /**
+     * Verify a signed message as required by XEP-0373 § 3.2.
+     *
+     * @param message the message which contained the OpenPGP element.
+     * @param metadata the metadata of the OpenPGP message.
+     * @param contentElement the signed content element.
+     * @return the reason why the message must not be accepted, or <code>null</code> if it can be accepted.
+     */
+    private String getReasonToRejectSignedMessage(Message message, OpenPgpMetadata metadata,
+                    OpenPgpContentElement contentElement) {
+        // Only the keys of the sender are used to verify the signature, and those keys are required to have a User ID
+        // with the address of the sender. Note that isSigned() is also true if the message was signed by someone else.
+        if (!metadata.isVerified()) {
+            return "It is not signed by a key of the sender";
+        }
 
-                OpenPgpContact contact = getOpenPgpContact(from);
-
-                OpenPgpMessage decrypted = null;
-                OpenPgpContentElement contentElement = null;
-                try {
-                    decrypted = decryptOpenPgpElement(element, contact);
-                    contentElement = decrypted.getOpenPgpContentElement();
-                } catch (PGPException e) {
-                    LOGGER.log(Level.WARNING, "Could not decrypt incoming OpenPGP encrypted message", e);
-                } catch (XmlPullParserException | IOException e) {
-                    LOGGER.log(Level.WARNING, "Invalid XML content of incoming OpenPGP encrypted message", e);
-                } catch (SmackException.NotLoggedInException e) {
-                    LOGGER.log(Level.WARNING, "Cannot determine our JID, since we are not logged in.", e);
-                }
-
-                if (contentElement instanceof SigncryptElement) {
-                    for (SigncryptElementReceivedListener l : signcryptElementReceivedListeners) {
-                        l.signcryptElementReceived(contact, message, (SigncryptElement) contentElement,
-                                decrypted.getMetadata());
-                    }
-                    return;
-                }
-
-                if (contentElement instanceof SignElement) {
-                    for (SignElementReceivedListener l : signElementReceivedListeners) {
-                        l.signElementReceived(contact, message, (SignElement) contentElement, decrypted.getMetadata());
-                    }
-                    return;
-                }
-
-                if (contentElement instanceof CryptElement) {
-                    for (CryptElementReceivedListener l : cryptElementReceivedListeners) {
-                        l.cryptElementReceived(contact, message, (CryptElement) contentElement,
-                                decrypted.getMetadata());
-                    }
-                    return;
-                }
-
-                else {
-                    throw new AssertionError("Invalid element received: " + contentElement.getClass().getName());
+        // Otherwise the recipient of a message could forward it to someone else, who would believe to be the intended
+        // recipient (Surreptitious Forwarding).
+        Jid outerTo = message.getTo();
+        if (outerTo == null) {
+            // A stanza without 'to' is addressed to our account, see RFC 6120 § 8.1.1.1.
+            outerTo = connection().getUser();
+        }
+        if (outerTo != null) {
+            for (Jid to : contentElement.getTo()) {
+                if (to.asBareJid().equals(outerTo.asBareJid())) {
+                    return null;
                 }
             }
-        });
+        }
+        return "Its signed recipients " + contentElement.getTo() + " do not contain " + outerTo;
+    }
+
+    private void incomingChatMessageListener(final EntityBareJid from, final Message message, Chat chat) {
+        OpenPgpElement element = message.getExtension(OpenPgpElement.class);
+        if (element == null) {
+            // Message does not contain an OpenPgpElement -> discard
+            return;
+        }
+        if (provider == null) {
+            LOGGER.warning("Ignoring OpenPGP message from " + from + ", since no OpenPgpProvider is set");
+            return;
+        }
+
+        // Determine our JID now, and not once it is the turn of this message. Otherwise all messages that are waiting would
+        // get lost if the connection is lost.
+        final OpenPgpSelf self;
+        try {
+            self = getOpenPgpSelf();
+        } catch (SmackException.NotLoggedInException e) {
+            LOGGER.log(Level.WARNING, "Cannot determine our JID, since we are not logged in.", e);
+            return;
+        }
+
+        OpenPgpContact contact = getOpenPgpContact(from);
+        OpenPgpContact sender = new OpenPgpMessageSender(contact);
+        asyncButOrdered.performAsyncButOrdered(contact,
+                () -> processOpenPgpElement(self, contact, sender, message, element));
+    }
+
+    private void processOpenPgpElement(OpenPgpSelf self, OpenPgpContact contact, OpenPgpContact sender, Message message,
+                    OpenPgpElement element) {
+        final OpenPgpMessage decrypted;
+        final OpenPgpContentElement contentElement;
+        try {
+            decrypted = provider.decryptAndOrVerify(connection(), element, self, sender);
+            contentElement = decrypted.getOpenPgpContentElement();
+        } catch (PGPException | IOException e) {
+            LOGGER.log(Level.WARNING, "Could not decrypt incoming OpenPGP encrypted message", e);
+            return;
+        } catch (XmlPullParserException e) {
+            LOGGER.log(Level.WARNING, "Invalid XML content of incoming OpenPGP encrypted message", e);
+            return;
+        }
+
+        if (contentElement instanceof SigncryptElement || contentElement instanceof SignElement) {
+            String reason = getReasonToRejectSignedMessage(message, decrypted.getMetadata(), contentElement);
+            if (reason != null) {
+                LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid() + ": " + reason);
+                return;
+            }
+        }
+
+        if (contentElement instanceof SigncryptElement) {
+            for (SigncryptElementReceivedListener l : signcryptElementReceivedListeners) {
+                l.signcryptElementReceived(contact, message, (SigncryptElement) contentElement,
+                        decrypted.getMetadata());
+            }
+            return;
+        }
+
+        if (contentElement instanceof SignElement) {
+            for (SignElementReceivedListener l : signElementReceivedListeners) {
+                l.signElementReceived(contact, message, (SignElement) contentElement, decrypted.getMetadata());
+            }
+            return;
+        }
+
+        if (contentElement instanceof CryptElement) {
+            for (CryptElementReceivedListener l : cryptElementReceivedListeners) {
+                l.cryptElementReceived(contact, message, (CryptElement) contentElement,
+                        decrypted.getMetadata());
+            }
+            return;
+        }
+
+        else {
+            throw new AssertionError("Invalid element received: " + contentElement.getClass().getName());
+        }
     }
 
     /**
