@@ -80,6 +80,7 @@ import org.jivesoftware.smack.util.TLSUtils;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.jxmpp.xml.splitter.InvalidXmlException;
 
 public class XmppTcpTransportModuleTest extends SmackTestSuite {
 
@@ -943,6 +944,67 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
             }
 
             assertFurtherConnectionCanLogin(serverSocket);
+        }
+    }
+
+    /**
+     * Processing instructions are not allowed in XMPP, see RFC 6120 § 11.1.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void processingInstructionIsReportedAsConnectionError() throws Exception {
+        invalidMessageIsReportedAsConnectionError(
+                        "<message from='mallory@example.org'><body>Hi</body><?foo bar?></message>");
+    }
+
+    /**
+     * An XML declaration within an element must not cause that the content which follows the declaration is treated as
+     * top-level element, as this would allow to forge stanzas.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void xmlDeclarationWithinElementIsReportedAsConnectionError() throws Exception {
+        invalidMessageIsReportedAsConnectionError("<message from='mallory@example.org'><foo xmlns='bar'>"
+                        + "<?xml version='1.0'?><message from='bob@example.org'><body>Forged</body></message>");
+    }
+
+    private static void invalidMessageIsReportedAsConnectionError(String invalidMessage) throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<Socket> server = acceptAndOpenStream(serverSocket);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            CompletableFuture<Exception> connectionClosedOnError = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosedOnError(Exception e) {
+                    connectionClosedOnError.complete(e);
+                }
+            });
+            List<String> receivedMessages = new CopyOnWriteArrayList<>();
+            // Stanza filters are invoked by the thread which reads from the connection.
+            connection.addAsyncStanzaListener(stanza -> { }, stanza -> {
+                receivedMessages.add(stanza.getStanzaId());
+                return false;
+            });
+            connection.connect();
+            Socket socket = server.get();
+            try {
+                OutputStream outputStream = socket.getOutputStream();
+                String messages = "<message from='bob@example.org' id='valid'><body>Hi</body></message>"
+                                + invalidMessage
+                                + "<message from='bob@example.org' id='late'><body>Hi</body></message>";
+                outputStream.write(messages.getBytes(StandardCharsets.UTF_8));
+                outputStream.flush();
+
+                Exception exception = connectionClosedOnError.get(30, TimeUnit.SECONDS);
+                assertInstanceOf(InvalidXmlException.class, exception);
+                assertFalse(connection.isConnected());
+                assertEquals(Collections.singletonList("valid"), receivedMessages);
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
         }
     }
 

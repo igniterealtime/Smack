@@ -250,6 +250,11 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
         XmppXmlSplitter xmppXmlSplitter = new XmppXmlSplitter(MAX_ELEMENT_SIZE, xmppElementCallback,
                 incomingDebugPrettyPrinter);
+        // XMPP entities must not accept processing instructions, see RFC 6120 § 11.1. This also rejects XML
+        // declarations within an element, which would otherwise cause the splitter to start over, and to treat the
+        // remaining content of that element as top-level elements. It requires that every connection uses a new
+        // splitter, as a previous connection may have been lost while an element was only partially received.
+        xmppXmlSplitter.setRejectProcessingInstructions(true);
         splitter = new Utf8ByteXmppXmlSplitter(xmppXmlSplitter);
     }
 
