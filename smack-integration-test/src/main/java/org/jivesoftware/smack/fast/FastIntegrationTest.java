@@ -65,7 +65,6 @@ public class FastIntegrationTest extends AbstractSmackSpecificLowLevelIntegratio
                 .setPreferredFastMechanism("HT-SHA-256-NONE")
                 .setAutoRequestToken(true)
                 .buildModule();
-            modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-256-PLUS");
             modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-256");
             modularBuilder.addEnabledSaslMechanism("HT-SHA-256-NONE");
             modularBuilder.addEnabledSaslMechanism("HT-SHA-256-ENDP");
@@ -174,9 +173,7 @@ public class FastIntegrationTest extends AbstractSmackSpecificLowLevelIntegratio
                 .setAutoRequestToken(true)
                 .buildModule();
             // Only enable non-FAST mechanisms.
-            modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-512-PLUS");
             modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-512");
-            modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-256-PLUS");
             modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-256");
             modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-1");
         });
