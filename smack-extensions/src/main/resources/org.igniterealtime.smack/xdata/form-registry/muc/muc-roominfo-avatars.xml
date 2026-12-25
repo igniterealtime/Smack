@@ -1,0 +1,10 @@
+<!-- https://xmpp.org/extensions/xep-0486.html#registrar-formtype-roominfo -->
+<form_type>
+  <name>http://jabber.org/protocol/muc#roominfo</name>
+  <doc>XEP-0486</doc>
+  <desc>Form extension for avatar support in a Multi-User Chat (MUC) room.</desc>
+  <field
+      var='muc#roominfo_avatarhash'
+      type='text-multi'
+      label='Hash of the vCard-temp avatar of this room'/>
+</form_type>

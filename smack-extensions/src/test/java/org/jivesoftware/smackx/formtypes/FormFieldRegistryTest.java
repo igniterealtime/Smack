@@ -46,7 +46,40 @@ public class FormFieldRegistryTest {
 
     @Test
     public void testLoadedEntries() {
-        assertEquals(70, FormFieldRegistry.getLoadedFieldEntires());
+        assertEquals(217, FormFieldRegistry.getLoadedFieldEntires());
+    }
+
+    @Test
+    public void typesOfStandardizedFormsAreRegistered() {
+        assertRegistered(FormField.Type.jid_single, "http://jabber.org/protocol/admin", "accountjid");
+        assertRegistered(FormField.Type.list_multi, "http://jabber.org/network/serverinfo", "abuse-addresses");
+        assertRegistered(FormField.Type.text_multi, "http://jabber.org/protocol/muc#roominfo", "muc#roominfo_avatarhash");
+        assertRegistered(FormField.Type.jid_multi, "http://jabber.org/protocol/pubsub#meta-data", "pubsub#owner");
+        // XEP-0060 and XEP-0248 both register fields of this form.
+        assertRegistered(FormField.Type.bool, "http://jabber.org/protocol/pubsub#node_config", "pubsub#deliver_payloads");
+        assertRegistered(FormField.Type.jid_multi, "http://jabber.org/protocol/pubsub#node_config",
+                        "pubsub#children_association_whitelist");
+        assertRegistered(FormField.Type.bool, "http://jabber.org/protocol/pubsub#subscribe_options", "pubsub#deliver");
+        assertRegistered(FormField.Type.text_private, "jabber:iq:register", "password");
+        assertRegistered(FormField.Type.hidden, "urn:xmpp:captcha", "challenge");
+        assertRegistered(FormField.Type.jid_single, "urn:xmpp:mam:2", "with");
+    }
+
+    private static void assertRegistered(FormField.Type type, String formType, String fieldName) {
+        assertEquals(type, FormFieldRegistry.lookupRegistered(formType, fieldName));
+    }
+
+    /**
+     * The XEPs contradict themselves regarding the type of those fields, hence they are not registered. Otherwise the
+     * forms shown in the XEPs could not be built.
+     */
+    @Test
+    public void fieldsWithContradictingTypesAreNotRegistered() {
+        assertNull(FormFieldRegistry.lookupRegistered("http://jabber.org/protocol/admin", "delay"));
+        assertNull(FormFieldRegistry.lookupRegistered("http://jabber.org/protocol/pubsub#subscribe_authorization", "pubsub#node"));
+        assertNull(FormFieldRegistry.lookupRegistered("http://jabber.org/protocol/pubsub#subscribe_authorization", "pubsub#subid"));
+        assertNull(FormFieldRegistry.lookupRegistered("http://jabber.org/protocol/pubsub#subscribe_options", "pubsub#subscription_depth"));
+        assertNull(FormFieldRegistry.lookupRegistered("urn:xmpp:mam:2", "ids"));
     }
 
     @Test

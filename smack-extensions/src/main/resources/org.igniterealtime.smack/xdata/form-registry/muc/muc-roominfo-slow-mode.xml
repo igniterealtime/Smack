@@ -1,0 +1,13 @@
+<!-- https://xmpp.org/extensions/xep-0500.html#registrar-field-standardization -->
+<form_type>
+  <name>http://jabber.org/protocol/muc#roominfo</name>
+  <doc>XEP-0500</doc>
+  <desc>
+    Forms extension for slow mode support in a MUC room.
+  </desc>
+  <!-- TODO: XEP-0500 registers this field without a type. The example in § 5.2 uses text-single.
+  <field
+    var='muc#roominfo_slow_mode_duration'
+    label='Slow Mode'
+  /> -->
+</form_type>

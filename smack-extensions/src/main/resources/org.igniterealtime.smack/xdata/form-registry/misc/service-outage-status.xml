@@ -1,0 +1,13 @@
+<!-- https://xmpp.org/extensions/xep-0455.html#registrar-formtype -->
+<form_type>
+  <name>urn:xmpp:sos:0</name>
+  <doc>XEP-0455</doc>
+  <desc>
+    Form enabling a the registration of a machine-readable
+    external file to describe a service status.
+  </desc>
+  <field
+      var='external-status-addresses'
+      type='list-multi'
+      label='One or more addresses containing a file with the server status'/>
+</form_type>

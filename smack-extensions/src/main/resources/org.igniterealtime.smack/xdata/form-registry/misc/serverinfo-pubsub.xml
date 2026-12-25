@@ -1,0 +1,12 @@
+<!-- https://xmpp.org/extensions/xep-0485.html#registrar-formtype -->
+<form_type>
+  <name>http://jabber.org/network/serverinfo</name>
+  <doc>XEP-0485</doc>
+  <desc>
+    Forms advertising the coordinates of a pub-sub service and node for publication of Server Information data.
+  </desc>
+  <field
+      var='serverinfo-pubsub-node'
+      type='text-single'
+      label='An URI (per XEP-0060 section 12.22) identifying the pub-sub node on which Server Information data is published.'/>
+</form_type>
