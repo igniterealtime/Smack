@@ -62,7 +62,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
 import org.pgpainless.PGPainless;
+import org.pgpainless.algorithm.CompressionAlgorithm;
 import org.pgpainless.algorithm.DocumentSignatureType;
+import org.pgpainless.encryption_signing.EncryptionOptions;
 import org.pgpainless.encryption_signing.EncryptionStream;
 import org.pgpainless.encryption_signing.ProducerOptions;
 import org.pgpainless.encryption_signing.SigningOptions;
@@ -75,6 +77,8 @@ public class InvalidInputTest extends SmackTestSuite {
 
     private static final BareJid ALICE = JidTestUtil.BARE_JID_1;
     private static final BareJid BOB = JidTestUtil.BARE_JID_2;
+
+    private static final byte[] LITERAL_DATA = { (byte) 0xcb, 7, 'b', 0, 0, 0, 0, 0, 'x' };
 
     // A version 6 key (RFC 9580), which has the User ID "xmpp:one@exampleone.org" and does not expire.
     private static final String ALICE_VERSION_6_KEY =
@@ -200,10 +204,9 @@ public class InvalidInputTest extends SmackTestSuite {
 
     @Test
     public void messageFollowedByLiteralDataTest() throws Exception {
-        byte[] literalData = { (byte) 0xcb, 7, 'b', 0, 0, 0, 0, 0, 'x' };
         ByteArrayOutputStream message = new ByteArrayOutputStream();
         message.write(messageFromAlice());
-        message.write(literalData);
+        message.write(LITERAL_DATA);
 
         assertThrows(PGPException.class, () -> decryptAsBob(message.toByteArray()));
     }
@@ -229,6 +232,67 @@ public class InvalidInputTest extends SmackTestSuite {
             assertNull(store.getSecretKeysOf(owner));
             assertFalse(store.getOpenPgpContact(owner).hasUndecidedKeys());
         }
+    }
+
+    /**
+     * A message of a few kilobytes can be decompressed to gigabytes.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void sizeOfDecompressedMessageIsLimitedTest() throws Exception {
+        byte[] accepted = compressedMessage(2 * 1024 * 1024);
+        byte[] tooLarge = compressedMessage(2 * 1024 * 1024 + 1);
+        assertTrue(tooLarge.length < 100 * 1024);
+
+        assertNotNull(decryptAsBob(accepted));
+        assertThrows(IOException.class, () -> decryptAsBob(tooLarge));
+    }
+
+    private byte[] compressedMessage(int size) throws Exception {
+        EncryptionOptions encryptionOptions = EncryptionOptions.encryptCommunications()
+                .addRecipients(bobStore.getPublicKeysOf(BOB));
+        ByteArrayOutputStream message = new ByteArrayOutputStream();
+        EncryptionStream encryptionStream = PGPainless.encryptAndOrSign()
+                .onOutputStream(message)
+                .withOptions(ProducerOptions.encrypt(encryptionOptions)
+                        .setAsciiArmor(false)
+                        .overrideCompressionAlgorithm(CompressionAlgorithm.ZIP));
+        encryptionStream.write(new byte[size]);
+        encryptionStream.close();
+        return message.toByteArray();
+    }
+
+    /**
+     * PGPainless collects the signatures in memory, and a small message can be decompressed to any number of them.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void numberOfSignaturesIsLimitedTest() throws Exception {
+        SigningOptions signingOptions = new SigningOptions().addDetachedSignature(aliceStore.getKeyRingProtector(),
+                aliceStore.getSecretKeysOf(ALICE).iterator().next(), DocumentSignatureType.BINARY_DOCUMENT);
+        EncryptionStream signingStream = PGPainless.encryptAndOrSign()
+                .onOutputStream(new ByteArrayOutputStream())
+                .withOptions(ProducerOptions.sign(signingOptions));
+        signingStream.write('x');
+        signingStream.close();
+        byte[] signature = signingStream.getResult().getDetachedSignatures().values().iterator().next().iterator().next()
+                .getEncoded();
+
+        ByteArrayOutputStream signatures = new ByteArrayOutputStream();
+        for (int i = 0; i < 64; i++) {
+            signatures.write(signature);
+        }
+        ByteArrayOutputStream accepted = new ByteArrayOutputStream();
+        accepted.write(signatures.toByteArray());
+        accepted.write(LITERAL_DATA);
+        assertTrue(decryptAsBob(accepted.toByteArray()).getMetadata().isVerified());
+
+        ByteArrayOutputStream tooMany = new ByteArrayOutputStream();
+        tooMany.write(signature);
+        tooMany.write(accepted.toByteArray());
+        assertThrows(PGPException.class, () -> decryptAsBob(tooMany.toByteArray()));
     }
 
     /**

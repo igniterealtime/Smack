@@ -60,6 +60,16 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
     private static final Logger LOGGER = Logger.getLogger(PainlessOpenPgpProvider.class.getName());
 
+    /**
+     * The maximum size of a decrypted message in bytes. The size of the encrypted message is limited by the servers.
+     */
+    private static final int MAX_DECRYPTED_SIZE = 2 * 1024 * 1024;
+
+    /**
+     * The maximum number of signatures of a message. A message is usually signed with a single key.
+     */
+    private static final int MAX_SIGNATURES = 64;
+
     private final OpenPgpStore store;
 
     public PainlessOpenPgpProvider(OpenPgpStore store) {
@@ -229,15 +239,29 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
             }
         }
 
-        MissingPublicKeyCallback missingPublicKeyCallback = new MissingPublicKeyCallback() {
+        final PGPPublicKeyRingCollection announcedKeys = announcedPublicKeys;
+        // The sender chooses the number of signatures. As the announced keys are not added to the ConsumerOptions, this
+        // callback is invoked for every one of them.
+        MissingPublicKeyCallback publicKeyCallback = new MissingPublicKeyCallback() {
 
-            // The sender chooses the number of signatures, and hence how often this callback is invoked. Therefore, only
-            // try to fetch the keys once, and also only read them once from the store.
+            private int signatures;
+
+            // Only try to fetch the keys once, and also only read them once from the store.
             private boolean updateKeys = !areKeysUpToDate;
             private PGPPublicKeyRingCollection anyKeys;
 
             @Override
             public PGPPublicKeyRing onMissingPublicKeyEncountered(Long keyId) {
+                signatures++;
+                if (signatures > MAX_SIGNATURES) {
+                    throw new IllegalArgumentException("The message has more than " + MAX_SIGNATURES + " signatures");
+                }
+
+                PGPPublicKeyRing ring = find(announcedKeys, keyId);
+                if (ring != null) {
+                    return ring;
+                }
+
                 try {
                     if (updateKeys) {
                         updateKeys = false;
@@ -246,15 +270,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                     if (anyKeys == null) {
                         anyKeys = sender.getAnyPublicKeys();
                     }
-                    if (anyKeys == null) {
-                        return null;
-                    }
-                    for (PGPPublicKeyRing ring : anyKeys) {
-                        if (ring.getPublicKey(keyId) != null) {
-                            return ring;
-                        }
-                    }
-                    return null;
+                    return find(anyKeys, keyId);
                 } catch (InterruptedException | NotALeafNodeException | NotAPubSubNodeException | NotConnectedException
                         | NoResponseException | XMPPErrorException | IOException | PGPException e) {
                     LOGGER.log(Level.WARNING, "Cannot fetch missing key " + keyId, e);
@@ -265,16 +281,14 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
         ConsumerOptions consumerOptions = new ConsumerOptions()
                 .addDecryptionKeys(self.getSecretKeys(), getStore().getKeyRingProtector())
-                .setMissingCertificateCallback(missingPublicKeyCallback);
-        if (announcedPublicKeys != null) {
-            consumerOptions.addVerificationCerts(announcedPublicKeys);
-        }
+                .setMissingCertificateCallback(publicKeyCallback);
 
         DecryptionStream cipherStream = PGPainless.decryptAndOrVerify()
                 .onInputStream(cipherText)
                 .withOptions(consumerOptions);
 
-        Streams.pipeAll(cipherStream, plainText);
+        // A small message can be decompressed to an arbitrary amount of data.
+        Streams.pipeAllLimited(cipherStream, MAX_DECRYPTED_SIZE, plainText);
 
         cipherText.close();
         cipherStream.close();
@@ -296,5 +310,16 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         }
 
         return new OpenPgpMessage(plainText.toByteArray(), state, info);
+    }
+
+    private static PGPPublicKeyRing find(PGPPublicKeyRingCollection keys, long keyId) {
+        if (keys != null) {
+            for (PGPPublicKeyRing ring : keys) {
+                if (ring.getPublicKey(keyId) != null) {
+                    return ring;
+                }
+            }
+        }
+        return null;
     }
 }
