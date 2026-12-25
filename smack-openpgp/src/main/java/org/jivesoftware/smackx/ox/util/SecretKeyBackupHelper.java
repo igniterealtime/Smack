@@ -33,6 +33,7 @@ import org.jivesoftware.smackx.ox.exception.MissingOpenPgpKeyException;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
+import org.bouncycastle.openpgp.api.MessageEncryptionMechanism;
 import org.bouncycastle.util.io.Streams;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.PGPainless;
@@ -43,6 +44,8 @@ import org.pgpainless.encryption_signing.EncryptionOptions;
 import org.pgpainless.encryption_signing.EncryptionStream;
 import org.pgpainless.encryption_signing.ProducerOptions;
 import org.pgpainless.exception.MissingDecryptionMethodException;
+import org.pgpainless.exception.ModificationDetectionException;
+import org.pgpainless.exception.UnacceptableAlgorithmException;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.util.Passphrase;
 
@@ -117,13 +120,15 @@ public class SecretKeyBackupHelper {
     public static SecretkeyElement createSecretkeyElement(byte[] keys,
                                                           OpenPgpSecretKeyBackupPassphrase backupCode)
             throws PGPException, IOException {
+        PGPainless api = PGPainless.getInstance();
         InputStream keyStream = new ByteArrayInputStream(keys);
         ByteArrayOutputStream cryptOut = new ByteArrayOutputStream();
-        EncryptionOptions encOpts = new EncryptionOptions()
-                .addPassphrase(Passphrase.fromPassword(backupCode.toString()));
-        encOpts.overrideEncryptionAlgorithm(SymmetricKeyAlgorithm.AES_256);
+        EncryptionOptions encOpts = EncryptionOptions.get(api)
+                .addMessagePassphrase(Passphrase.fromPassword(backupCode.toString()));
+        encOpts.overrideEncryptionMechanism(
+                MessageEncryptionMechanism.integrityProtected(SymmetricKeyAlgorithm.AES_256.getAlgorithmId()));
 
-        EncryptionStream encryptionStream = PGPainless.encryptAndOrSign()
+        EncryptionStream encryptionStream = api.generateMessage()
                 .onOutputStream(cryptOut)
                 .withOptions(ProducerOptions.encrypt(encOpts)
                         .setAsciiArmor(false));
@@ -147,23 +152,28 @@ public class SecretKeyBackupHelper {
      */
     public static PGPSecretKeyRing restoreSecretKeyBackup(SecretkeyElement backup, OpenPgpSecretKeyBackupPassphrase backupCode)
             throws InvalidBackupCodeException, IOException, PGPException {
+        PGPainless api = PGPainless.getInstance();
         byte[] encrypted = Base64.decode(backup.getB64Data());
         InputStream encryptedIn = new ByteArrayInputStream(encrypted);
         ByteArrayOutputStream plaintextOut = new ByteArrayOutputStream();
 
         try {
-            DecryptionStream decryptionStream = PGPainless.decryptAndOrVerify()
+            DecryptionStream decryptionStream = api.processMessage()
                     .onInputStream(encryptedIn)
-                    .withOptions(new ConsumerOptions()
-                            .addDecryptionPassphrase(Passphrase.fromPassword(backupCode.toString())));
+                    .withOptions(ConsumerOptions.get(api)
+                            .addMessagePassphrase(Passphrase.fromPassword(backupCode.toString())));
 
             Streams.pipeAll(decryptionStream, plaintextOut);
             decryptionStream.close();
-        } catch (MissingDecryptionMethodException e) {
+        } catch (MissingDecryptionMethodException | UnacceptableAlgorithmException | ModificationDetectionException
+                | RuntimeException e) {
+            // A wrong backup code decrypts the session key to random data. Therefore, its algorithm may be unacceptable,
+            // or the key size of the algorithm may not match, which causes an unchecked exception. And in rare cases the
+            // decryption only fails once the integrity of the message is checked.
             throw new InvalidBackupCodeException("Could not decrypt secret key backup. Possibly wrong passphrase?", e);
         }
 
         byte[] decrypted = plaintextOut.toByteArray();
-        return PGPainless.readKeyRing().secretKeyRing(decrypted);
+        return api.readKey().parseKey(decrypted).getPGPSecretKeyRing();
     }
 }

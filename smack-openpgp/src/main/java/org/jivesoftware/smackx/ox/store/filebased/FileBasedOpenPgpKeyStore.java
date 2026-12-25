@@ -33,8 +33,9 @@ import org.jivesoftware.smackx.ox.store.definition.OpenPgpKeyStore;
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
+import org.bouncycastle.openpgp.PGPUtil;
+import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.PGPainless;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
@@ -114,7 +115,8 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
         }
         FileInputStream inputStream = FileUtils.prepareFileInputStream(file);
 
-        PGPPublicKeyRingCollection collection = PGPainless.readKeyRing().publicKeyRingCollection(inputStream);
+        PGPPublicKeyRingCollection collection = new PGPPublicKeyRingCollection(
+                        PGPUtil.getDecoderStream(inputStream), new BcKeyFingerprintCalculator());
         inputStream.close();
         return collection;
     }
@@ -127,7 +129,8 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
         }
         FileInputStream inputStream = FileUtils.prepareFileInputStream(file);
 
-        PGPSecretKeyRingCollection collection = PGPainless.readKeyRing().secretKeyRingCollection(inputStream);
+        PGPSecretKeyRingCollection collection = new PGPSecretKeyRingCollection(
+                        PGPUtil.getDecoderStream(inputStream), new BcKeyFingerprintCalculator());
         inputStream.close();
         return collection;
     }

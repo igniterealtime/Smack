@@ -56,15 +56,18 @@ import org.bouncycastle.bcpg.BCPGInputStream;
 import org.bouncycastle.bcpg.BCPGOutputStream;
 import org.bouncycastle.bcpg.ContainedPacket;
 import org.bouncycastle.bcpg.HashAlgorithmTags;
+import org.bouncycastle.bcpg.KeyIdentifier;
 import org.bouncycastle.bcpg.Packet;
 import org.bouncycastle.bcpg.PacketFormat;
 import org.bouncycastle.bcpg.PublicSubkeyPacket;
 import org.bouncycastle.bcpg.SignaturePacket;
 import org.bouncycastle.bcpg.SignatureSubpacket;
 import org.bouncycastle.bcpg.SignatureSubpacketTags;
+import org.bouncycastle.bcpg.SymmetricKeyAlgorithmTags;
 import org.bouncycastle.bcpg.sig.EmbeddedSignature;
 import org.bouncycastle.bcpg.sig.IssuerKeyID;
 import org.bouncycastle.bcpg.sig.KeyFlags;
+import org.bouncycastle.bcpg.sig.RevocationReasonTags;
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKey;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
@@ -74,6 +77,8 @@ import org.bouncycastle.openpgp.PGPSignature;
 import org.bouncycastle.openpgp.PGPSignatureGenerator;
 import org.bouncycastle.openpgp.PGPSignatureSubpacketGenerator;
 import org.bouncycastle.openpgp.PGPSignatureSubpacketVector;
+import org.bouncycastle.openpgp.api.MessageEncryptionMechanism;
+import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPComponentKey;
 import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.bouncycastle.openpgp.operator.bc.BcPGPContentSignerBuilder;
 import org.gnupg.GnuPGDummyKeyUtil;
@@ -83,13 +88,16 @@ import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
 import org.pgpainless.PGPainless;
+import org.pgpainless.algorithm.EncryptionPurpose;
 import org.pgpainless.algorithm.KeyFlag;
+import org.pgpainless.encryption_signing.EncryptionResult;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.generation.KeySpec;
 import org.pgpainless.key.generation.type.KeyType;
-import org.pgpainless.key.generation.type.eddsa.EdDSACurve;
-import org.pgpainless.key.generation.type.xdh.XDHSpec;
+import org.pgpainless.key.generation.type.eddsa_legacy.EdDSALegacyCurve;
+import org.pgpainless.key.generation.type.xdh_legacy.XDHLegacySpec;
 import org.pgpainless.key.info.KeyRingInfo;
+import org.pgpainless.key.modification.secretkeyring.SecretKeyRingEditorInterface;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 import org.pgpainless.key.util.KeyRingUtils;
 import org.pgpainless.signature.subpackets.SignatureSubpacketsUtil;
@@ -128,8 +136,8 @@ public class KeyUpdateTest extends SmackTestSuite {
 
     @Test
     public void newVersionOfPublicKeyIsUsedTest() throws Exception {
-        PGPPublicKeyRing certificate = KeyRingUtils.publicKeyRingFrom(key);
-        PGPPublicKeyRing newCertificate = KeyRingUtils.publicKeyRingFrom(withNewExpiration(key));
+        PGPPublicKeyRing certificate = key.toCertificate();
+        PGPPublicKeyRing newCertificate = withNewExpiration(key).toCertificate();
 
         store.importPublicKey(ALICE, certificate);
         store.importPublicKey(ALICE, newCertificate);
@@ -153,9 +161,8 @@ public class KeyUpdateTest extends SmackTestSuite {
      */
     @Test
     public void revocationCanNotBeUndoneTest() throws Exception {
-        PGPPublicKeyRing certificate = KeyRingUtils.publicKeyRingFrom(key);
-        PGPPublicKeyRing revokedCertificate = KeyRingUtils.publicKeyRingFrom(
-                PGPainless.modifyKeyRing(key).revoke(UNPROTECTED).done());
+        PGPPublicKeyRing certificate = key.toCertificate();
+        PGPPublicKeyRing revokedCertificate = modify(key, new Date()).revoke(UNPROTECTED).done().getPGPSecretKeyRing().toCertificate();
         PGPPublicKeyRing manipulatedCertificate = withUnhashedSubpackets(revokedCertificate,
                 PGPSignature.KEY_REVOCATION, new IssuerKeyID(false, 0x1234567890abcdefL));
 
@@ -168,7 +175,7 @@ public class KeyUpdateTest extends SmackTestSuite {
             store.importPublicKey(ALICE, version);
             PGPPublicKeyRing storedCertificate = store.getPublicKeyRing(ALICE, fingerprint);
             assertArrayEquals(revokedCertificate.getEncoded(), storedCertificate.getEncoded());
-            assertFalse(new KeyRingInfo(storedCertificate).getRevocationState().isNotRevoked());
+            assertFalse(new KeyRingInfo(storedCertificate).isUsableForEncryption(EncryptionPurpose.COMMUNICATIONS));
         }
     }
 
@@ -216,7 +223,7 @@ public class KeyUpdateTest extends SmackTestSuite {
     public void manipulatedSubkeyDoesNotPreventCorrectOneTest() throws Exception {
         PGPPublicKeyRing originalCertificate = key.toCertificate();
         PGPPublicKey subkey = originalCertificate.getPublicKey(
-                new KeyRingInfo(key).getSigningSubkeys().get(0).getKeyID());
+                new KeyRingInfo(key).getSigningSubkeys().get(0).getKeyIdentifier());
         PGPSignature embeddedSignature = SignatureSubpacketsUtil.getEmbeddedSignature(subkey.getSignatures().next()).get(0);
         SignatureSubpacket issuer = new IssuerKeyID(false, originalCertificate.getPublicKey().getKeyID());
 
@@ -272,7 +279,7 @@ public class KeyUpdateTest extends SmackTestSuite {
     public void firstVersionOnlyContainsWhatIsSignedByTheKeyTest() throws Exception {
         PGPPublicKeyRing certificate = key.toCertificate();
         PGPPublicKey primaryKey = certificate.getPublicKey();
-        PGPPublicKey subkey = certificate.getPublicKey(new KeyRingInfo(key).getSigningSubkeys().get(0).getKeyID());
+        PGPPublicKey subkey = certificate.getPublicKey(new KeyRingInfo(key).getSigningSubkeys().get(0).getKeyIdentifier());
 
         PublicSubkeyPacket copyOfPrimaryKey = new PublicSubkeyPacket(primaryKey.getVersion(), primaryKey.getAlgorithm(),
                 primaryKey.getCreationTime(), primaryKey.getPublicKeyPacket().getKey());
@@ -341,7 +348,7 @@ public class KeyUpdateTest extends SmackTestSuite {
         };
         OpenPgpMessage message = new PainlessOpenPgpProvider(bobStore).decryptAndOrVerify(null,
                 encryptForBob().getElement(), new OpenPgpSelf(BOB, bobStore), alice);
-        return message.getMetadata().isVerified();
+        return message.getMetadata().isVerifiedSigned();
     }
 
     /**
@@ -378,8 +385,8 @@ public class KeyUpdateTest extends SmackTestSuite {
      */
     @Test
     public void onlyChangesSignedByTheKeyAreUsedTest() throws Exception {
-        PGPPublicKeyRing certificate = KeyRingUtils.publicKeyRingFrom(key);
-        PGPPublicKeyRing otherCertificate = KeyRingUtils.publicKeyRingFrom(store.generateKeyRing(ALICE));
+        PGPPublicKeyRing certificate = key.toCertificate();
+        PGPPublicKeyRing otherCertificate = store.generateKeyRing(ALICE).toCertificate();
         Iterator<PGPPublicKey> otherKeys = otherCertificate.iterator();
         PGPPublicKey otherPrimaryKey = otherKeys.next();
         PGPSignature otherSignature = otherPrimaryKey.getSignaturesForID("xmpp:" + ALICE).next();
@@ -400,11 +407,11 @@ public class KeyUpdateTest extends SmackTestSuite {
     @Test
     public void newVersionOfSecretKeyIsUsedTest() throws Exception {
         PGPSecretKeyRing newKey = withNewExpiration(key);
-        PGPSecretKeyRing newKeyWithPassphrase = PGPainless.modifyKeyRing(newKey)
-                .changePassphraseFromOldPassphrase(null)
+        PGPSecretKeyRing newKeyWithPassphrase = modify(newKey, new Date())
+                .changePassphraseFromOldPassphrase(Passphrase.emptyPassphrase())
                 .withSecureDefaultSettings()
                 .toNewPassphrase(Passphrase.fromPassword("secret"))
-                .done();
+                .done().getPGPSecretKeyRing();
 
         store.importSecretKey(ALICE, key);
         // The new version may as well be an old backup with another passphrase.
@@ -421,13 +428,13 @@ public class KeyUpdateTest extends SmackTestSuite {
      */
     @Test
     public void secretPartOfKeyIsNotLostTest() throws Exception {
-        long signingKeyId = new KeyRingInfo(key).getSigningSubkeys().get(0).getKeyID();
-        PGPSecretKeyRing keyWithoutSigningKey = KeyRingUtils.stripSecretKey(key, signingKeyId);
+        KeyIdentifier signingKey = new KeyRingInfo(key).getSigningSubkeys().get(0).getKeyIdentifier();
+        PGPSecretKeyRing keyWithoutSigningKey = KeyRingUtils.stripSecretKey(key, signingKey);
         PGPSecretKeyRing keyWithoutPrimaryKey = GnuPGDummyKeyUtil.modify(key)
-                .removePrivateKeys(GnuPGDummyKeyUtil.KeyFilter.only(key.getSecretKey().getKeyID()));
+                .removePrivateKeys(GnuPGDummyKeyUtil.KeyFilter.only(key.getSecretKey().getKeyIdentifier()));
         PGPSecretKeyRing keyOnSmartCard = GnuPGDummyKeyUtil.modify(key)
                 .divertPrivateKeysToCard(GnuPGDummyKeyUtil.KeyFilter.any());
-        assertNull(keyWithoutSigningKey.getSecretKey(signingKeyId));
+        assertNull(keyWithoutSigningKey.getSecretKey(signingKey));
         assertTrue(keyWithoutPrimaryKey.getSecretKey().isPrivateKeyEmpty());
         assertFalse(keyOnSmartCard.getSecretKey().isPrivateKeyEmpty());
 
@@ -454,16 +461,16 @@ public class KeyUpdateTest extends SmackTestSuite {
     public void signingKeyWithoutSecretPartIsNotUsedTest() throws Exception {
         // By default, PGPainless uses the present time, which may already be the next second after the one of the
         // signature that binds the subkey. The subkey would then not be valid.
-        KeySpec keySpec = KeySpec.getBuilder(KeyType.EDDSA(EdDSACurve._Ed25519), KeyFlag.SIGN_DATA)
+        KeySpec keySpec = KeySpec.getBuilder(KeyType.EDDSA_LEGACY(EdDSALegacyCurve._Ed25519), KeyFlag.SIGN_DATA)
                 .setKeyCreationDate(key.getPublicKey().getCreationTime()).build();
-        PGPSecretKeyRing newKey = PGPainless.modifyKeyRing(key)
-                .addSubKey(keySpec, Passphrase.emptyPassphrase(), UNPROTECTED).done();
-        List<PGPPublicKey> signingKeys = new KeyRingInfo(newKey).getSigningSubkeys();
+        PGPSecretKeyRing newKey = modify(key, new Date())
+                .addSubKey(keySpec, Passphrase.emptyPassphrase(), UNPROTECTED).done().getPGPSecretKeyRing();
+        List<OpenPGPComponentKey> signingKeys = new KeyRingInfo(newKey).getSigningSubkeys();
         assertEquals(2, signingKeys.size());
 
         importAndTrust(store, BOB, store.generateKeyRing(BOB));
-        for (PGPPublicKey signingKey : signingKeys) {
-            long keyId = signingKey.getKeyID();
+        for (OpenPGPComponentKey signingKey : signingKeys) {
+            KeyIdentifier keyId = signingKey.getKeyIdentifier();
             PGPSecretKeyRing keyOnSmartCard = GnuPGDummyKeyUtil.modify(newKey)
                     .divertPrivateKeysToCard(GnuPGDummyKeyUtil.KeyFilter.only(keyId));
             PGPSecretKeyRing strippedKey = KeyRingUtils.stripSecretKey(newKey, keyId);
@@ -493,12 +500,12 @@ public class KeyUpdateTest extends SmackTestSuite {
         PGPSecretKeyRing preferredKey = preferredFingerprint.equals(fingerprint) ? key : otherKey;
 
         Date expiration = new Date(System.currentTimeMillis() + 1000);
-        PGPSecretKeyRing expiredKey = PGPainless.modifyKeyRing(preferredKey).setExpirationDate(expiration, UNPROTECTED).done();
+        PGPSecretKeyRing expiredKey = modify(preferredKey, new Date()).setExpirationDate(expiration, UNPROTECTED).done().getPGPSecretKeyRing();
         Thread.sleep(1000);
-        PGPSecretKeyRing revokedKey = PGPainless.modifyKeyRing(preferredKey).revoke(UNPROTECTED).done();
+        PGPSecretKeyRing revokedKey = modify(preferredKey, new Date()).revoke(UNPROTECTED).done().getPGPSecretKeyRing();
 
-        PGPSecretKeyRing keyWithoutUserId = PGPainless.modifyKeyRing(preferredKey)
-                .revokeUserId("xmpp:" + ALICE, UNPROTECTED).done();
+        PGPSecretKeyRing keyWithoutUserId = modify(preferredKey, new Date())
+                .revokeUserId("xmpp:" + ALICE, UNPROTECTED).done().getPGPSecretKeyRing();
 
         for (PGPSecretKeyRing unusableKey : Arrays.asList(expiredKey, revokedKey, keyWithoutUserId)) {
             store.deleteSecretKeyRing(ALICE, preferredFingerprint);
@@ -522,7 +529,7 @@ public class KeyUpdateTest extends SmackTestSuite {
         store.importPublicKey(ALICE, key.toCertificate());
         assertFalse(OpenPgpKeyUtil.getUsableSigningKeys(self.getSigningKeyRing()).isEmpty());
 
-        PGPSecretKeyRing revokedKey = PGPainless.modifyKeyRing(key).revoke(UNPROTECTED).done();
+        PGPSecretKeyRing revokedKey = modify(key, new Date()).revoke(UNPROTECTED).done().getPGPSecretKeyRing();
         store.importPublicKey(ALICE, revokedKey.toCertificate());
         assertTrue(OpenPgpKeyUtil.getUsableSigningKeys(self.getSigningKeyRing()).isEmpty());
         // The secret part of the key must not be lost.
@@ -537,14 +544,14 @@ public class KeyUpdateTest extends SmackTestSuite {
     @Test
     public void expiredOrRevokedKeyBelongsToOwnerTest() throws Exception {
         Date expiration = new Date(System.currentTimeMillis() + 1000);
-        PGPSecretKeyRing expiredKey = PGPainless.modifyKeyRing(key).setExpirationDate(expiration, UNPROTECTED).done();
-        PGPSecretKeyRing revokedKey = PGPainless.modifyKeyRing(key).revoke(UNPROTECTED).done();
+        PGPSecretKeyRing expiredKey = modify(key, new Date()).setExpirationDate(expiration, UNPROTECTED).done().getPGPSecretKeyRing();
+        PGPSecretKeyRing revokedKey = modify(key, new Date()).revoke(UNPROTECTED).done().getPGPSecretKeyRing();
         Thread.sleep(1000);
 
         for (PGPSecretKeyRing unusableKey : Arrays.asList(expiredKey, revokedKey)) {
             assertThrows(MissingUserIdOnKeyException.class, () -> store.importSecretKey(BOB, unusableKey));
             store.importSecretKey(ALICE, unusableKey);
-            store.importPublicKey(ALICE, KeyRingUtils.publicKeyRingFrom(unusableKey));
+            store.importPublicKey(ALICE, unusableKey.toCertificate());
             store.setAnnouncedFingerprintsOf(ALICE, Collections.singletonMap(fingerprint, new Date()));
 
             assertEquals(1, store.getOpenPgpContact(ALICE).getAnnouncedPublicKeys().size());
@@ -560,12 +567,12 @@ public class KeyUpdateTest extends SmackTestSuite {
      */
     @Test
     public void revocationOfUserIdIsUsedTest() throws Exception {
-        PGPSecretKeyRing keyWithOtherUserId = PGPainless.modifyKeyRing(key).addUserId("Alice", UNPROTECTED).done();
-        PGPSecretKeyRing keyWithRevokedUserId = PGPainless.modifyKeyRing(keyWithOtherUserId, UPDATE)
-                .revokeUserId("xmpp:" + ALICE, UNPROTECTED).done();
+        PGPSecretKeyRing keyWithOtherUserId = modify(key, new Date()).addUserId("Alice", UNPROTECTED).done().getPGPSecretKeyRing();
+        PGPSecretKeyRing keyWithRevokedUserId = modify(keyWithOtherUserId, UPDATE)
+                .revokeUserId("xmpp:" + ALICE, UNPROTECTED).done().getPGPSecretKeyRing();
 
-        store.importPublicKey(ALICE, KeyRingUtils.publicKeyRingFrom(key));
-        store.importPublicKey(ALICE, KeyRingUtils.publicKeyRingFrom(keyWithRevokedUserId));
+        store.importPublicKey(ALICE, key.toCertificate());
+        store.importPublicKey(ALICE, keyWithRevokedUserId.toCertificate());
 
         KeyRingInfo info = new KeyRingInfo(store.getPublicKeyRing(ALICE, fingerprint), AFTER_UPDATE);
         assertFalse(info.isUserIdValid("xmpp:" + ALICE));
@@ -579,11 +586,11 @@ public class KeyUpdateTest extends SmackTestSuite {
      */
     @Test
     public void keyWithRevokedUserIdIsNotUsedToVerifyTest() throws Exception {
-        PGPSecretKeyRing keyWithOtherUserId = PGPainless.modifyKeyRing(key).addUserId("Alice", UNPROTECTED).done();
-        PGPSecretKeyRing keyWithRevokedUserId = PGPainless.modifyKeyRing(keyWithOtherUserId)
-                .revokeUserId("xmpp:" + ALICE, UNPROTECTED).done();
-        PGPSecretKeyRing keyWithOtherRevokedUserId = PGPainless.modifyKeyRing(keyWithOtherUserId)
-                .revokeUserId("Alice", UNPROTECTED).done();
+        PGPSecretKeyRing keyWithOtherUserId = modify(key, new Date()).addUserId("Alice", UNPROTECTED).done().getPGPSecretKeyRing();
+        PGPSecretKeyRing keyWithRevokedUserId = modify(keyWithOtherUserId, new Date())
+                .revokeUserId("xmpp:" + ALICE, UNPROTECTED).done().getPGPSecretKeyRing();
+        PGPSecretKeyRing keyWithOtherRevokedUserId = modify(keyWithOtherUserId, new Date())
+                .revokeUserId("Alice", UNPROTECTED).done().getPGPSecretKeyRing();
 
         assertTrue(isMessageVerified(keyWithOtherUserId.toCertificate()));
         assertFalse(isMessageVerified(keyWithOtherUserId.toCertificate(), keyWithRevokedUserId.toCertificate()));
@@ -597,14 +604,14 @@ public class KeyUpdateTest extends SmackTestSuite {
      */
     @Test
     public void revocationOfOtherUserIdHasNoEffectTest() throws Exception {
-        PGPSecretKeyRing keyWithOtherUserId = PGPainless.buildKeyRing()
-                .setPrimaryKey(KeySpec.getBuilder(KeyType.EDDSA(EdDSACurve._Ed25519), KeyFlag.CERTIFY_OTHER, KeyFlag.SIGN_DATA))
-                .addSubkey(KeySpec.getBuilder(KeyType.XDH(XDHSpec._X25519), KeyFlag.ENCRYPT_COMMS))
+        PGPSecretKeyRing keyWithOtherUserId = PGPainless.getInstance().buildKey()
+                .setPrimaryKey(KeySpec.getBuilder(KeyType.EDDSA_LEGACY(EdDSALegacyCurve._Ed25519), KeyFlag.CERTIFY_OTHER, KeyFlag.SIGN_DATA))
+                .addSubkey(KeySpec.getBuilder(KeyType.XDH_LEGACY(XDHLegacySpec._X25519), KeyFlag.ENCRYPT_COMMS))
                 .addUserId("Alice")
                 .addUserId("xmpp:" + ALICE)
-                .build();
-        PGPSecretKeyRing keyWithRevokedUserId = PGPainless.modifyKeyRing(keyWithOtherUserId)
-                .revokeUserId("Alice", UNPROTECTED).done();
+                .build().getPGPSecretKeyRing();
+        PGPSecretKeyRing keyWithRevokedUserId = modify(keyWithOtherUserId, new Date())
+                .revokeUserId("Alice", UNPROTECTED).done().getPGPSecretKeyRing();
 
         importAndTrust(store, BOB, store.generateKeyRing(BOB));
         for (PGPSecretKeyRing version : Arrays.asList(keyWithOtherUserId, keyWithRevokedUserId)) {
@@ -632,20 +639,149 @@ public class KeyUpdateTest extends SmackTestSuite {
         importAndTrust(store, ALICE, key);
         importAndTrust(store, BOB, bobKey, secondBobKey);
 
-        PGPSecretKeyRing revokedKey = PGPainless.modifyKeyRing(secondBobKey).revoke(UNPROTECTED).done();
-        store.importPublicKey(BOB, KeyRingUtils.publicKeyRingFrom(revokedKey));
+        PGPSecretKeyRing revokedKey = modify(secondBobKey, new Date()).revoke(UNPROTECTED).done().getPGPSecretKeyRing();
+        store.importPublicKey(BOB, revokedKey.toCertificate());
 
         OpenPgpElementAndMetadata message = encryptForBob();
-        assertTrue(message.getMetadata().isEncryptedFor(KeyRingUtils.publicKeyRingFrom(bobKey)));
-        assertFalse(message.getMetadata().isEncryptedFor(KeyRingUtils.publicKeyRingFrom(secondBobKey)));
+        assertTrue(message.getMetadata().isEncryptedFor(bobKey.toCertificate()));
+        assertFalse(message.getMetadata().isEncryptedFor(secondBobKey.toCertificate()));
 
-        revokedKey = PGPainless.modifyKeyRing(bobKey).revoke(UNPROTECTED).done();
-        store.importPublicKey(BOB, KeyRingUtils.publicKeyRingFrom(revokedKey));
+        revokedKey = modify(bobKey, new Date()).revoke(UNPROTECTED).done().getPGPSecretKeyRing();
+        store.importPublicKey(BOB, revokedKey.toCertificate());
         assertThrows(PGPException.class, this::encryptForBob);
     }
 
+    /**
+     * PGPainless throws if a key prefers an algorithm that it does not know.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void unknownPreferredAlgorithmIsIgnoredTest() throws Exception {
+        PGPSignatureSubpacketGenerator subpackets = new PGPSignatureSubpacketGenerator();
+        subpackets.setSignatureCreationTime(false, new Date());
+        subpackets.setKeyFlags(false, KeyFlags.ENCRYPT_COMMS);
+        subpackets.setPreferredSymmetricAlgorithms(false, new int[] { 100, SymmetricKeyAlgorithmTags.AES_192 });
+
+        store.importSecretKey(ALICE, key);
+        store.importPublicKey(ALICE, certificateWithEncryptionSubkey(subpackets));
+        store.setAnnouncedFingerprintsOf(ALICE, Collections.singletonMap(fingerprint, new Date()));
+        store.getOpenPgpContact(ALICE).trust(fingerprint);
+        importAndTrust(store, BOB, store.generateKeyRing(BOB));
+
+        EncryptionResult result = encryptForBob().getMetadata();
+        assertEquals(MessageEncryptionMechanism.integrityProtected(SymmetricKeyAlgorithmTags.AES_192),
+                result.getEncryptionMechanism());
+    }
+
+    /**
+     * The own key may have been created by another application, or changed since the message was sent.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void messageToKeyWithoutKeyFlagsIsDecryptedTest() throws Exception {
+        store.importSecretKey(ALICE, key);
+        importAndTrust(store, ALICE, key);
+        importAndTrust(store, BOB, store.generateKeyRing(BOB));
+        OpenPgpElementAndMetadata message = encryptForBob();
+
+        PGPSignatureSubpacketGenerator subpackets = new PGPSignatureSubpacketGenerator();
+        subpackets.setSignatureCreationTime(false, new Date());
+        PGPPublicKeyRing certificate = certificateWithEncryptionSubkey(subpackets);
+        store.deleteSecretKeyRing(ALICE, fingerprint);
+        store.importSecretKey(ALICE, PGPSecretKeyRing.replacePublicKeys(key, certificate));
+
+        OpenPgpMessage decrypted = new PainlessOpenPgpProvider(store).decryptAndOrVerify(null, message.getElement(),
+                new OpenPgpSelf(ALICE, store), store.getOpenPgpContact(ALICE));
+        assertTrue(decrypted.getMetadata().isVerifiedSigned());
+    }
+
+    /**
+     * Keys of GnuPG neither have a direct key signature, nor a primary User ID unless the user selects one. Then Bouncy Castle
+     * uses the oldest User ID, even if it is revoked.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void revocationOfOldestUserIdHasNoEffectTest() throws Exception {
+        String mailUserId = "Alice <alice@example.org>";
+        PGPPublicKey primaryKey = withUserId(new PGPPublicKey(key.getPublicKey().getPublicKeyPacket(),
+                new BcKeyFingerprintCalculator()), mailUserId, PGPSignature.POSITIVE_CERTIFICATION);
+        // The User IDs must have a different age, but the time of a signature is only in seconds.
+        Thread.sleep(1000);
+        primaryKey = withUserId(primaryKey, "xmpp:" + ALICE, PGPSignature.POSITIVE_CERTIFICATION);
+        primaryKey = withUserId(primaryKey, mailUserId, PGPSignature.CERTIFICATION_REVOCATION);
+        PGPPublicKeyRing certificate = PGPPublicKeyRing.insertPublicKey(key.toCertificate(), primaryKey);
+        assertTrue(isMessageVerified(certificate));
+
+        importAndTrust(store, ALICE, PGPSecretKeyRing.replacePublicKeys(key, certificate));
+        importAndTrust(store, BOB, store.generateKeyRing(BOB));
+        // This also encrypts to our own key.
+        assertEquals(2, encryptForBob().getMetadata().getRecipients().size());
+    }
+
+    private PGPPublicKey withUserId(PGPPublicKey primaryKey, String userId, int signatureType) throws PGPException {
+        PGPSignatureSubpacketGenerator subpackets = new PGPSignatureSubpacketGenerator();
+        subpackets.setSignatureCreationTime(false, new Date());
+        if (signatureType == PGPSignature.CERTIFICATION_REVOCATION) {
+            subpackets.setRevocationReason(false, RevocationReasonTags.USER_NO_LONGER_VALID, "");
+        } else {
+            subpackets.setKeyFlags(false, KeyFlags.CERTIFY_OTHER);
+        }
+        PGPSignature signature = createSignature(signatureType, subpackets, new IssuerKeyID(false, primaryKey.getKeyID()))
+                .generateCertification(userId, primaryKey);
+        return PGPPublicKey.addCertification(primaryKey, userId, signature);
+    }
+
+    /**
+     * Bouncy Castle evaluates every combination of a signature on the primary key with a signature on a subkey.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void keyWithTooManySignaturesIsRefusedTest() throws Exception {
+        PGPPublicKeyRing certificate = key.toCertificate();
+        store.importPublicKey(ALICE, certificate);
+
+        PGPPublicKey primaryKey = certificate.getPublicKey();
+        PGPPublicKey subkey = certificate.getPublicKey(
+                new KeyRingInfo(key).getEncryptionSubkeys(EncryptionPurpose.COMMUNICATIONS).get(0).getKeyIdentifier());
+        SignatureSubpacket issuer = new IssuerKeyID(false, primaryKey.getKeyID());
+        for (int i = 0; i < 40; i++) {
+            PGPSignatureSubpacketGenerator subpackets = new PGPSignatureSubpacketGenerator();
+            subpackets.setSignatureCreationTime(false, new Date(System.currentTimeMillis() - i * 1000));
+            primaryKey = PGPPublicKey.addCertification(primaryKey,
+                    createSignature(PGPSignature.DIRECT_KEY, subpackets, issuer).generateCertification(primaryKey));
+            subkey = PGPPublicKey.addCertification(subkey, createSignature(PGPSignature.SUBKEY_BINDING, subpackets, issuer)
+                    .generateCertification(primaryKey, subkey));
+        }
+        PGPPublicKeyRing newCertificate = PGPPublicKeyRing.insertPublicKey(
+                PGPPublicKeyRing.insertPublicKey(certificate, primaryKey), subkey);
+
+        assertThrows(IllegalArgumentException.class, () -> store.importPublicKey(ALICE, newCertificate));
+        assertArrayEquals(certificate.getEncoded(), store.getPublicKeyRing(ALICE, fingerprint).getEncoded());
+    }
+
+    private PGPPublicKeyRing certificateWithEncryptionSubkey(PGPSignatureSubpacketGenerator hashedSubpackets)
+            throws PGPException {
+        PGPPublicKeyRing certificate = key.toCertificate();
+        PGPPublicKey subkey = certificate.getPublicKey(
+                new KeyRingInfo(key).getEncryptionSubkeys(EncryptionPurpose.COMMUNICATIONS).get(0).getKeyIdentifier());
+        PGPSignature binding = createSignature(PGPSignature.SUBKEY_BINDING, hashedSubpackets,
+                new IssuerKeyID(false, certificate.getPublicKey().getKeyID()))
+                .generateCertification(certificate.getPublicKey(), subkey);
+        return PGPPublicKeyRing.insertPublicKey(certificate, PGPPublicKey.addCertification(
+                new PGPPublicKey(subkey.getPublicKeyPacket(), new BcKeyFingerprintCalculator()), binding));
+    }
+
+    private static SecretKeyRingEditorInterface modify(PGPSecretKeyRing key, Date referenceTime) {
+        PGPainless api = PGPainless.getInstance();
+        return api.modify(api.toKey(key), referenceTime);
+    }
+
     private static PGPSecretKeyRing withNewExpiration(PGPSecretKeyRing key) throws PGPException {
-        return PGPainless.modifyKeyRing(key, UPDATE).setExpirationDate(NEW_EXPIRATION, UNPROTECTED).done();
+        return modify(key, UPDATE).setExpirationDate(NEW_EXPIRATION, UNPROTECTED).done().getPGPSecretKeyRing();
     }
 
     private OpenPgpElementAndMetadata encryptForBob() throws Exception {
@@ -658,7 +794,7 @@ public class KeyUpdateTest extends SmackTestSuite {
         Map<OpenPgpV4Fingerprint, Date> announcedFingerprints = new HashMap<>();
         for (PGPSecretKeyRing key : keys) {
             OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(key);
-            store.importPublicKey(owner, KeyRingUtils.publicKeyRingFrom(key));
+            store.importPublicKey(owner, key.toCertificate());
             store.getOpenPgpContact(owner).trust(fingerprint);
             announcedFingerprints.put(fingerprint, new Date());
         }

@@ -18,11 +18,11 @@ package org.jivesoftware.smackx.ox.crypto;
 
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.encryption_signing.EncryptionResult;
 
 /**
- * Bundle together an {@link OpenPgpElement} and {@link OpenPgpMetadata}.
+ * Bundle together an {@link OpenPgpElement} and {@link MessageMetadata}.
  */
 public class OpenPgpElementAndMetadata {
 

@@ -29,7 +29,7 @@ import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.provider.OpenPgpContentElementProvider;
 
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.MessageMetadata;
 
 /**
  * This class embodies a decrypted and/or verified {@link OpenPgpElement}.
@@ -64,7 +64,7 @@ public class OpenPgpMessage {
 
     private final String element;
     private final State state;
-    private final OpenPgpMetadata metadata;
+    private final MessageMetadata metadata;
 
     private OpenPgpContentElement openPgpContentElement;
 
@@ -75,7 +75,7 @@ public class OpenPgpMessage {
      * @param state {@link State} of the {@link OpenPgpContentElement}.
      * @param metadata Metadata about the encryption.
      */
-    public OpenPgpMessage(String content, State state, OpenPgpMetadata metadata) {
+    public OpenPgpMessage(String content, State state, MessageMetadata metadata) {
         this.metadata = Objects.requireNonNull(metadata);
         this.state = Objects.requireNonNull(state);
         this.element = Objects.requireNonNull(content);
@@ -88,7 +88,7 @@ public class OpenPgpMessage {
      * @param state {@link State} of the {@link OpenPgpContentElement}.
      * @param metadata metadata about the encryption.
      */
-    public OpenPgpMessage(byte[] bytes, State state, OpenPgpMetadata metadata) {
+    public OpenPgpMessage(byte[] bytes, State state, MessageMetadata metadata) {
         this(new String(Objects.requireNonNull(bytes), Charset.forName("UTF-8")), state, metadata);
     }
 
@@ -149,7 +149,7 @@ public class OpenPgpMessage {
      *
      * @return metadata TODO javadoc me please
      */
-    public OpenPgpMetadata getMetadata() {
+    public MessageMetadata getMetadata() {
         return metadata;
     }
 }

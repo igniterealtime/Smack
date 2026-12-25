@@ -81,10 +81,9 @@ import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
-import org.pgpainless.key.util.KeyRingUtils;
 
 /**
  * Entry point for Smacks API for OpenPGP for XMPP.
@@ -325,7 +324,7 @@ public final class OpenPgpManager extends Manager {
     private void importKeyRing(BareJid ourJid, PGPSecretKeyRing secretKeys) throws IOException, PGPException {
         try {
             provider.getStore().importSecretKey(ourJid, secretKeys);
-            provider.getStore().importPublicKey(ourJid, KeyRingUtils.publicKeyRingFrom(secretKeys));
+            provider.getStore().importPublicKey(ourJid, secretKeys.toCertificate());
         } catch (MissingUserIdOnKeyException e) {
             // This should never throw, since we set our jid literally one line above this comment.
             throw new AssertionError(e);
@@ -523,7 +522,7 @@ public final class OpenPgpManager extends Manager {
 
         PGPSecretKeyRing secretKeys = SecretKeyBackupHelper.restoreSecretKeyBackup(backup, backupCode);
         provider.getStore().importSecretKey(getJidOrThrow(), secretKeys);
-        provider.getStore().importPublicKey(getJidOrThrow(), KeyRingUtils.publicKeyRingFrom(secretKeys));
+        provider.getStore().importPublicKey(getJidOrThrow(), secretKeys.toCertificate());
 
         // Only create the fingerprint once the key was imported, as the import checks the version of the key.
         OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
@@ -570,11 +569,11 @@ public final class OpenPgpManager extends Manager {
      * @param contentElement the signed content element.
      * @return the reason why the message must not be accepted, or <code>null</code> if it can be accepted.
      */
-    private String getReasonToRejectSignedMessage(Message message, OpenPgpMetadata metadata,
+    private String getReasonToRejectSignedMessage(Message message, MessageMetadata metadata,
                     OpenPgpContentElement contentElement) {
         // Only the keys of the sender are used to verify the signature, and those keys are required to have a User ID
-        // with the address of the sender. Note that isSigned() is also true if the message was signed by someone else.
-        if (!metadata.isVerified()) {
+        // with the address of the sender. Note that getHasSignature() is also true if the message was signed by someone else.
+        if (!metadata.isVerifiedSigned()) {
             return "It is not signed by a key of the sender";
         }
 

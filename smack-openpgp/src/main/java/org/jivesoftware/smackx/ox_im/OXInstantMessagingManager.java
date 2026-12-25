@@ -49,7 +49,7 @@ import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.bouncycastle.openpgp.PGPException;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.Jid;
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.encryption_signing.EncryptionResult;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
@@ -296,7 +296,7 @@ public final class OXInstantMessagingManager extends Manager {
      * @param contacts recipients of the message
      * @param payload payload which will be encrypted and signed
      *
-     * @return encrypted and signed {@link OpenPgpElement}, along with {@link OpenPgpMetadata} about the
+     * @return encrypted and signed {@link OpenPgpElement}, along with {@link MessageMetadata} about the
      * encryption + signatures.
      *
      * @throws SmackException.NotLoggedInException in case we are not logged in
@@ -355,7 +355,7 @@ public final class OXInstantMessagingManager extends Manager {
         message.setBody("This message is encrypted using XEP-0374: OpenPGP for XMPP: Instant Messaging.");
     }
 
-    private void signcryptElementReceivedListener(OpenPgpContact contact, Message originalMessage, SigncryptElement signcryptElement, OpenPgpMetadata metadata) {
+    private void signcryptElementReceivedListener(OpenPgpContact contact, Message originalMessage, SigncryptElement signcryptElement, MessageMetadata metadata) {
         for (OxMessageListener listener : oxMessageListeners) {
             listener.newIncomingOxMessage(contact, originalMessage, signcryptElement, metadata);
         }

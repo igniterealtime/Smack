@@ -41,7 +41,6 @@ import org.bouncycastle.openpgp.PGPSignatureList;
 import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.bouncycastle.openpgp.operator.bc.BcPGPContentVerifierBuilderProvider;
 import org.bouncycastle.util.Arrays;
-import org.pgpainless.key.info.KeyRingInfo;
 
 /**
  * Adds the changes of another version of a key to the stored version. Also used for the first version of a key.
@@ -139,7 +138,7 @@ final class KeyRingMerger {
     private static PGPPublicKeyRing evaluate(PGPPublicKeyRing keys) throws IOException {
         keys = new PGPPublicKeyRing(keys.getEncoded(), new BcKeyFingerprintCalculator());
         // Do not replace a working key with one that can not be evaluated. This throws if the key is malformed.
-        new KeyRingInfo(keys);
+        OpenPgpKeyUtil.getInfo(keys);
         return keys;
     }
 

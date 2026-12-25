@@ -18,6 +18,7 @@ package org.jivesoftware.smackx.ox;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -49,13 +51,23 @@ import org.jivesoftware.smackx.ox.element.CryptElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
+import org.bouncycastle.bcpg.CompressionAlgorithmTags;
+import org.bouncycastle.bcpg.HashAlgorithmTags;
+import org.bouncycastle.openpgp.PGPCompressedDataGenerator;
 import org.bouncycastle.openpgp.PGPException;
+import org.bouncycastle.openpgp.PGPPublicKey;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
+import org.bouncycastle.openpgp.PGPSecretKey;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
+import org.bouncycastle.openpgp.PGPSignature;
+import org.bouncycastle.openpgp.PGPSignatureGenerator;
+import org.bouncycastle.openpgp.PGPSignatureSubpacketGenerator;
 import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
+import org.bouncycastle.openpgp.operator.bc.BcPGPContentSignerBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -64,11 +76,17 @@ import org.jxmpp.jid.JidTestUtil;
 import org.pgpainless.PGPainless;
 import org.pgpainless.algorithm.CompressionAlgorithm;
 import org.pgpainless.algorithm.DocumentSignatureType;
+import org.pgpainless.algorithm.KeyFlag;
 import org.pgpainless.encryption_signing.EncryptionOptions;
 import org.pgpainless.encryption_signing.EncryptionStream;
 import org.pgpainless.encryption_signing.ProducerOptions;
 import org.pgpainless.encryption_signing.SigningOptions;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.pgpainless.key.generation.KeySpec;
+import org.pgpainless.key.generation.type.KeyType;
+import org.pgpainless.key.generation.type.eddsa_legacy.EdDSALegacyCurve;
+import org.pgpainless.key.protection.SecretKeyRingProtector;
+import org.pgpainless.util.Passphrase;
 
 /**
  * Tests that messages and keys of others can not do any harm.
@@ -78,6 +96,7 @@ public class InvalidInputTest extends SmackTestSuite {
     private static final BareJid ALICE = JidTestUtil.BARE_JID_1;
     private static final BareJid BOB = JidTestUtil.BARE_JID_2;
 
+    private static final byte[] MARKER_PACKET = { (byte) 0xca, 3, 'P', 'G', 'P' };
     private static final byte[] LITERAL_DATA = { (byte) 0xcb, 7, 'b', 0, 0, 0, 0, 0, 'x' };
 
     // A version 6 key (RFC 9580), which has the User ID "xmpp:one@exampleone.org" and does not expire.
@@ -136,18 +155,19 @@ public class InvalidInputTest extends SmackTestSuite {
      */
     @Test
     public void missingKeysAreFetchedOnceTest() throws Exception {
+        PGPainless api = PGPainless.getInstance();
         List<PGPSecretKeyRing> unknownKeys = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
             unknownKeys.add(aliceStore.generateKeyRing(ALICE));
         }
         // Keys that are generated after the creation of the options are considered to be not yet valid.
-        SigningOptions signingOptions = new SigningOptions();
+        SigningOptions signingOptions = SigningOptions.get(api);
         for (PGPSecretKeyRing unknownKey : unknownKeys) {
-            signingOptions.addInlineSignature(bobStore.getKeyRingProtector(), unknownKey,
+            signingOptions.addInlineSignature(bobStore.getKeyRingProtector(), api.toKey(unknownKey),
                     DocumentSignatureType.BINARY_DOCUMENT);
         }
         ByteArrayOutputStream message = new ByteArrayOutputStream();
-        EncryptionStream signingStream = PGPainless.encryptAndOrSign()
+        EncryptionStream signingStream = api.generateMessage()
                 .onOutputStream(message)
                 .withOptions(ProducerOptions.sign(signingOptions).setAsciiArmor(false));
         signingStream.write("Hello World!".getBytes(StandardCharsets.UTF_8));
@@ -158,19 +178,19 @@ public class InvalidInputTest extends SmackTestSuite {
         OpenPgpContact secondSender = new OpenPgpMessageSender(contact);
 
         OpenPgpMessage decrypted = decryptAsBob(message.toByteArray(), firstSender);
-        assertTrue(decrypted.getMetadata().isSigned());
-        assertFalse(decrypted.getMetadata().isVerified());
+        assertTrue(decrypted.getMetadata().getHasSignature());
+        assertFalse(decrypted.getMetadata().isVerifiedSigned());
         assertNotNull(connection.getSentPacket(0));
         assertNull(connection.getSentPacket(0));
 
         // This message was received before the previous request, hence it must not wait for the timeout again.
         decrypted = decryptAsBob(message.toByteArray(), secondSender);
-        assertFalse(decrypted.getMetadata().isVerified());
+        assertFalse(decrypted.getMetadata().isVerifiedSigned());
         assertNull(connection.getSentPacket(0));
 
         // The server may respond again.
         decrypted = decryptAsBob(message.toByteArray(), new OpenPgpMessageSender(contact));
-        assertFalse(decrypted.getMetadata().isVerified());
+        assertFalse(decrypted.getMetadata().isVerifiedSigned());
         assertNotNull(connection.getSentPacket(0));
     }
 
@@ -249,11 +269,46 @@ public class InvalidInputTest extends SmackTestSuite {
         assertThrows(IOException.class, () -> decryptAsBob(tooLarge));
     }
 
-    private byte[] compressedMessage(int size) throws Exception {
-        EncryptionOptions encryptionOptions = EncryptionOptions.encryptCommunications()
-                .addRecipients(bobStore.getPublicKeysOf(BOB));
+    /**
+     * This is not covered by the limit for the content, as PGPainless reads the packets in front of it first.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void sizeOfPacketsInFrontOfContentIsLimitedTest() throws Exception {
+        assertNotNull(decryptAsBob(messageWithMarkerPackets(100)));
+
+        byte[] tooLarge = messageWithMarkerPackets(600 * 1000);
+        assertTrue(tooLarge.length < 100 * 1024);
+        // The type of the exception depends on the version of PGPainless.
+        Exception exception = assertThrows(Exception.class, () -> decryptAsBob(tooLarge));
+        assertFalse(exception instanceof RuntimeException);
+    }
+
+    @SuppressWarnings("JavaUtilDate")
+    private byte[] messageWithMarkerPackets(int numberOfMarkerPackets) throws Exception {
+        SignElement signElement = new SignElement(Collections.singleton(BOB), new Date(),
+                Collections.singletonList(new Message.Body(null, "Hello World!")));
+        OpenPgpElement signedMessage = new PainlessOpenPgpProvider(aliceStore).sign(signElement,
+                new OpenPgpSelf(ALICE, aliceStore)).getElement();
+
         ByteArrayOutputStream message = new ByteArrayOutputStream();
-        EncryptionStream encryptionStream = PGPainless.encryptAndOrSign()
+        PGPCompressedDataGenerator generator = new PGPCompressedDataGenerator(CompressionAlgorithmTags.ZIP);
+        try (OutputStream compressedStream = generator.open(message)) {
+            for (int i = 0; i < numberOfMarkerPackets; i++) {
+                compressedStream.write(MARKER_PACKET);
+            }
+            compressedStream.write(Base64.decode(signedMessage.getEncryptedBase64MessageContent()));
+        }
+        return message.toByteArray();
+    }
+
+    private byte[] compressedMessage(int size) throws Exception {
+        PGPainless api = PGPainless.getInstance();
+        EncryptionOptions encryptionOptions = EncryptionOptions.encryptCommunications(api)
+                .addRecipient(api.toCertificate(bobStore.getPublicKeysOf(BOB).iterator().next()));
+        ByteArrayOutputStream message = new ByteArrayOutputStream();
+        EncryptionStream encryptionStream = api.generateMessage()
                 .onOutputStream(message)
                 .withOptions(ProducerOptions.encrypt(encryptionOptions)
                         .setAsciiArmor(false)
@@ -270,14 +325,15 @@ public class InvalidInputTest extends SmackTestSuite {
      */
     @Test
     public void numberOfSignaturesIsLimitedTest() throws Exception {
-        SigningOptions signingOptions = new SigningOptions().addDetachedSignature(aliceStore.getKeyRingProtector(),
-                aliceStore.getSecretKeysOf(ALICE).iterator().next(), DocumentSignatureType.BINARY_DOCUMENT);
-        EncryptionStream signingStream = PGPainless.encryptAndOrSign()
+        PGPainless api = PGPainless.getInstance();
+        SigningOptions signingOptions = SigningOptions.get(api).addDetachedSignature(aliceStore.getKeyRingProtector(),
+                api.toKey(aliceStore.getSecretKeysOf(ALICE).iterator().next()), DocumentSignatureType.BINARY_DOCUMENT);
+        EncryptionStream signingStream = api.generateMessage()
                 .onOutputStream(new ByteArrayOutputStream())
                 .withOptions(ProducerOptions.sign(signingOptions));
         signingStream.write('x');
         signingStream.close();
-        byte[] signature = signingStream.getResult().getDetachedSignatures().values().iterator().next().iterator().next()
+        byte[] signature = signingStream.getResult().getDetachedDocumentSignatures().getSignatures().get(0).getSignature()
                 .getEncoded();
 
         ByteArrayOutputStream signatures = new ByteArrayOutputStream();
@@ -287,7 +343,7 @@ public class InvalidInputTest extends SmackTestSuite {
         ByteArrayOutputStream accepted = new ByteArrayOutputStream();
         accepted.write(signatures.toByteArray());
         accepted.write(LITERAL_DATA);
-        assertTrue(decryptAsBob(accepted.toByteArray()).getMetadata().isVerified());
+        assertTrue(decryptAsBob(accepted.toByteArray()).getMetadata().isVerifiedSigned());
 
         ByteArrayOutputStream tooMany = new ByteArrayOutputStream();
         tooMany.write(signature);
@@ -329,8 +385,82 @@ public class InvalidInputTest extends SmackTestSuite {
         assertNull(contactWithoutKeys.getTrustedAnnouncedKeys());
 
         OpenPgpMessage decrypted = decryptAsBob(message, contactWithoutKeys);
-        assertTrue(decrypted.getMetadata().isSigned());
-        assertFalse(decrypted.getMetadata().isVerified());
+        assertTrue(decrypted.getMetadata().getHasSignature());
+        assertFalse(decrypted.getMetadata().isVerifiedSigned());
+    }
+
+    /**
+     * A signature names the key that made it twice. Both can be different, but only one of them is protected.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void signatureOfRevokedSubkeyIsNotVerifiedTest() throws Exception {
+        PGPainless api = PGPainless.getInstance();
+        PGPSecretKeyRing aliceKey = aliceStore.getSecretKeysOf(ALICE).iterator().next();
+        PGPSecretKey revokedKey = OpenPgpKeyUtil.getUsableSigningKeys(aliceKey).get(0);
+        SecretKeyRingProtector unprotected = SecretKeyRingProtector.unprotectedKeys();
+        // By default, PGPainless uses the present time, which may already be the next second after the one of the
+        // signature that binds the subkey. The subkey would then not be valid.
+        KeySpec keySpec = KeySpec.getBuilder(KeyType.EDDSA_LEGACY(EdDSALegacyCurve._Ed25519), KeyFlag.SIGN_DATA)
+                .setKeyCreationDate(aliceKey.getPublicKey().getCreationTime()).build();
+        aliceKey = api.modify(api.toKey(aliceKey))
+                .addSubKey(keySpec, Passphrase.emptyPassphrase(), unprotected)
+                .revokeSubKey(revokedKey.getKeyIdentifier(), unprotected)
+                .done().getPGPSecretKeyRing();
+        // The time of a signature is only in seconds, and the new subkey must not be younger than the message.
+        Thread.sleep(1000);
+        PGPSecretKey signingKey = OpenPgpKeyUtil.getUsableSigningKeys(aliceKey).get(0);
+        assertNotEquals(revokedKey.getKeyIdentifier(), signingKey.getKeyIdentifier());
+
+        PGPPublicKey signer = signingKey.getPublicKey();
+        PGPPublicKey revokedSigner = revokedKey.getPublicKey();
+        assertTrue(isVerified(messageSignedBy(revokedKey, revokedSigner, revokedSigner)));
+
+        // The server is able to change the order of the subkeys. PGPainless uses the first one that the signature names.
+        List<PGPPublicKey> newKeys = new ArrayList<>();
+        for (PGPPublicKey newKey : aliceKey.toCertificate()) {
+            newKeys.add(Math.min(newKeys.size(), 1), newKey);
+        }
+        bobStore.deletePublicKeyRing(ALICE, new OpenPgpV4Fingerprint(aliceKey));
+        bobStore.importPublicKey(ALICE, new PGPPublicKeyRing(newKeys));
+        assertTrue(isVerified(messageSignedBy(signingKey, signer, signer)));
+
+        assertFalse(isVerified(messageSignedBy(revokedKey, revokedSigner, revokedSigner)));
+        assertFalse(isVerified(messageSignedBy(revokedKey, signer, signer)));
+        assertFalse(isVerified(messageSignedBy(revokedKey, signer, revokedSigner)));
+        assertFalse(isVerified(messageSignedBy(revokedKey, revokedSigner, signer)));
+    }
+
+    @SuppressWarnings("JavaUtilDate")
+    private static byte[] messageSignedBy(PGPSecretKey signingKey, PGPPublicKey issuerKeyId, PGPPublicKey issuerFingerprint)
+            throws Exception {
+        PGPSignatureGenerator generator = new PGPSignatureGenerator(new BcPGPContentSignerBuilder(
+                signingKey.getPublicKey().getAlgorithm(), HashAlgorithmTags.SHA512), signingKey.getPublicKey());
+        generator.init(PGPSignature.BINARY_DOCUMENT, signingKey.extractPrivateKey(null));
+        PGPSignatureSubpacketGenerator hashedSubpackets = new PGPSignatureSubpacketGenerator();
+        hashedSubpackets.setSignatureCreationTime(false, new Date());
+        generator.setHashedSubpackets(hashedSubpackets.generate());
+        // The unhashed subpackets can be changed by everyone.
+        PGPSignatureSubpacketGenerator unhashedSubpackets = new PGPSignatureSubpacketGenerator();
+        unhashedSubpackets.setIssuerKeyID(false, issuerKeyId.getKeyID());
+        unhashedSubpackets.setIssuerFingerprint(false, issuerFingerprint);
+        generator.setUnhashedSubpackets(unhashedSubpackets.generate());
+
+        ByteArrayOutputStream message = new ByteArrayOutputStream();
+        generator.generateOnePassVersion(false).encode(message);
+        message.write(LITERAL_DATA);
+        generator.update((byte) 'x');
+        generator.generate().encode(message);
+        return message.toByteArray();
+    }
+
+    private boolean isVerified(byte[] message) throws IOException {
+        try {
+            return decryptAsBob(message).getMetadata().isVerifiedSigned();
+        } catch (PGPException e) {
+            return false;
+        }
     }
 
     private byte[] messageFromAlice() throws Exception {

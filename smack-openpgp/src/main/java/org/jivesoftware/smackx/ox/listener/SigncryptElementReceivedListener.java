@@ -22,7 +22,7 @@ import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox_im.OxMessageListener;
 
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.MessageMetadata;
 
 public interface SigncryptElementReceivedListener {
 
@@ -39,5 +39,5 @@ public interface SigncryptElementReceivedListener {
      * @param signcryptElement the {@link SigncryptElement} itself
      * @param metadata metadata about the encryption and signing
      */
-    void signcryptElementReceived(OpenPgpContact contact, Message originalMessage, SigncryptElement signcryptElement, OpenPgpMetadata metadata);
+    void signcryptElementReceived(OpenPgpContact contact, Message originalMessage, SigncryptElement signcryptElement, MessageMetadata metadata);
 }

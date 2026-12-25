@@ -17,10 +17,12 @@
 package org.jivesoftware.smackx.ox;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
@@ -42,6 +44,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.impl.JidCreate;
 import org.pgpainless.PGPainless;
@@ -81,7 +85,8 @@ public class SecretKeyBackupHelperTest extends SmackTestSuite {
         PainlessOpenPgpProvider provider = new PainlessOpenPgpProvider(store);
 
         // Generate and import key
-        PGPSecretKeyRing secretKeys = PGPainless.generateKeyRing().simpleEcKeyRing("xmpp:alice@wonderland.lit");
+        PGPSecretKeyRing secretKeys = PGPainless.getInstance().generateKey()
+                .simpleEcKeyRing("xmpp:alice@wonderland.lit").getPGPSecretKeyRing();
         BareJid jid = JidCreate.bareFrom("alice@wonderland.lit");
         provider.getStore().importSecretKey(jid, secretKeys);
 
@@ -93,6 +98,30 @@ public class SecretKeyBackupHelperTest extends SmackTestSuite {
         // Decrypt backup and compare
         PGPSecretKeyRing secretKeyRing = SecretKeyBackupHelper.restoreSecretKeyBackup(element, backupCode);
         Assertions.assertArrayEquals(secretKeys.getEncoded(), secretKeyRing.getEncoded());
+    }
+
+    /**
+     * Which exception PGPainless throws in case of a wrong passphrase depends on the garbage which results from decrypting
+     * the session key.
+     *
+     * @param wrongBackupCode a backup code which causes a specific exception to be thrown by PGPainless.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // MissingDecryptionMethodException
+            "NKQM-9HDY-4KEJ-5UUN-RAR2-WMH3",
+            // UnacceptableAlgorithmException
+            "QSHL-BQNB-L1UV-VUX9-AAXJ-DCAE",
+            // ArrayIndexOutOfBoundsException
+            "FZL6-4KM9-ASDI-FE9P-6P26-AG18",
+    })
+    public void wrongBackupCodeTest(String wrongBackupCode) {
+        // The backup code of this element is ESRW-IN48-MRP3-WRSI-G745-VHX2.
+        SecretkeyElement element = new SecretkeyElement(("wy4ECQMCiWX2nFjyokdgsJWZL68GzjPdo9WzY1DAEU1fOn+tbzbAaRDEgDltyufG0jQBOSgUzA7yfAoJx5n/0OJweK"
+                + "UgPZEUZHvifcURN8m8IUJV5+vIa8vIV7voaeTUwNWh0p7G").getBytes(StandardCharsets.US_ASCII));
+
+        assertThrows(InvalidBackupCodeException.class, () -> SecretKeyBackupHelper.restoreSecretKeyBackup(element,
+                new OpenPgpSecretKeyBackupPassphrase(wrongBackupCode)));
     }
 
     @AfterAll

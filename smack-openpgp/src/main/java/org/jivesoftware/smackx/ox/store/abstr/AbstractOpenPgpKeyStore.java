@@ -20,9 +20,11 @@ import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.logging.Logger;
 
@@ -32,14 +34,20 @@ import org.jivesoftware.smackx.ox.store.definition.OpenPgpKeyStore;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPKeyRing;
+import org.bouncycastle.openpgp.PGPPublicKey;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
+import org.bouncycastle.openpgp.PGPSignature;
 import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.PGPainless;
+import org.pgpainless.algorithm.AEADCipherMode;
+import org.pgpainless.algorithm.AlgorithmSuite;
+import org.pgpainless.algorithm.Feature;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.pgpainless.policy.Policy;
 
 /**
  * Abstract {@link OpenPgpKeyStore}, which caches the keys.
@@ -259,7 +267,24 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     @Override
     public PGPSecretKeyRing generateKeyRing(BareJid owner)
             throws PGPException, NoSuchAlgorithmException, InvalidAlgorithmParameterException {
-        return PGPainless.generateKeyRing().modernKeyRing("xmpp:" + owner.toString());
+        // The key may also be used by other clients of the owner, see XEP-0373 § 5. Hence only announce support for the
+        // features of RFC 4880, which is what XEP-0373 is based on, and not for the ones of RFC 9580.
+        Policy policy = PGPainless.getInstance().getAlgorithmPolicy();
+        AlgorithmSuite algorithmSuite = policy.getKeyGenerationAlgorithmSuite().modify()
+                .overrideFeatures(Feature.MODIFICATION_DETECTION)
+                .overrideAeadAlgorithms((Collection<AEADCipherMode>) null)
+                .build();
+        PGPainless api = new PGPainless(policy.copy().withKeyGenerationAlgorithmSuite(algorithmSuite).build());
+
+        PGPSecretKeyRing key = api.generateKey().modernKeyRing("xmpp:" + owner.toString()).getPGPSecretKeyRing();
+
+        // PGPainless 2.x stores the expiration date also in a direct key signature. However, GnuPG only changes the one in the
+        // certification of the User ID, so the expiration could not be extended with it.
+        PGPPublicKey primaryKey = key.getPublicKey();
+        for (Iterator<PGPSignature> it = primaryKey.getSignaturesOfType(PGPSignature.DIRECT_KEY); it.hasNext();) {
+            primaryKey = PGPPublicKey.removeCertification(primaryKey, it.next());
+        }
+        return PGPSecretKeyRing.insertOrReplacePublicKey(key, primaryKey);
     }
 
     private synchronized Object getImportLock(BareJid owner) {

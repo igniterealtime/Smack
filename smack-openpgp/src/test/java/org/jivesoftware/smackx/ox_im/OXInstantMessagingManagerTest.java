@@ -56,7 +56,7 @@ import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.jupiter.api.Test;
 import org.jxmpp.jid.EntityBareJid;
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.MessageMetadata;
 
 public class OXInstantMessagingManagerTest extends SmackTestSuite {
 
@@ -153,19 +153,19 @@ public class OXInstantMessagingManagerTest extends SmackTestSuite {
         assertNotNull(body);
         assertEquals("Hello World!", body.getMessage());
 
-        OpenPgpMetadata metadata = decrypted.getMetadata();
-        assertTrue(metadata.isSigned() && metadata.isEncrypted());
+        MessageMetadata metadata = decrypted.getMetadata();
+        assertTrue(metadata.isVerifiedSigned() && metadata.isEncrypted());
 
         // Check, if one of Bobs keys was used for decryption
-        assertNotNull(bobSelf.getSigningKeyRing().getPublicKey(metadata.getDecryptionKey().getKeyId()));
+        assertNotNull(bobSelf.getSigningKeyRing().getPublicKey(metadata.getDecryptionKey().getKeyIdentifier()));
 
         // TODO: I observed this assertTrue() to fail sporadically. As a first attempt to diagnose this, a message was
-        // added to the assertion. However since most (all?) objects used in the message do not implement a proper
-        // toString() this is probably not really helpful as it is.
+        // added to the assertion.
         PGPPublicKeyRingCollection pubKeys = aliceForBob.getTrustedAnnouncedKeys();
         // Check if one of Alice' keys was used for signing
-        assertTrue(metadata.containsVerifiedSignatureFrom(
-                pubKeys.iterator().next()), metadata + " did not contain one of alice' keys " + pubKeys);
+        assertTrue(metadata.isVerifiedSignedBy(pubKeys.iterator().next()),
+                "Verified signatures " + metadata.getVerifiedSignatures() + ", rejected signatures "
+                + metadata.getRejectedSignatures() + ", but expected one of " + aliceSelf.getSigningKeyFingerprint());
     }
 
     @AfterClass

@@ -18,18 +18,21 @@ package org.jivesoftware.smackx.ox.internal;
 
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.Iterator;
 import java.util.List;
 
 import org.bouncycastle.bcpg.S2K;
 import org.bouncycastle.openpgp.PGPKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKey;
+import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKey;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSignature;
+import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPComponentKey;
 import org.jxmpp.jid.BareJid;
+import org.pgpainless.bouncycastle.extensions.PGPSignatureExtensionsKt;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
-import org.pgpainless.signature.SignatureUtils;
 
 /**
  * Evaluates keys. These methods throw a {@link RuntimeException} if the key is malformed.
@@ -37,7 +40,41 @@ import org.pgpainless.signature.SignatureUtils;
 @SuppressWarnings("JavaUtilDate")
 public final class OpenPgpKeyUtil {
 
+    private static final int MAX_SIGNATURE_COMBINATIONS = 1000;
+
     private OpenPgpKeyUtil() {
+    }
+
+    /**
+     * Evaluate a key. Always use this method instead of {@link KeyRingInfo#KeyRingInfo(PGPKeyRing)}.
+     * <p>
+     * Bouncy Castle creates an object for every combination of a signature on the primary key with a signature on a subkey.
+     * Therefore, a key with thousands of signatures, which has a size of less than 200 kB, causes an OutOfMemoryError. This
+     * does not include the certifications of User IDs. Keys without direct key signatures, for example the ones of GnuPG,
+     * usually have no signature on the primary key.
+     * </p>
+     *
+     * @param key the key.
+     * @return information about the key.
+     */
+    public static KeyRingInfo getInfo(PGPKeyRing key) {
+        long primaryKeySignatures = 0;
+        long subkeySignatures = 0;
+        for (Iterator<PGPPublicKey> keys = key.getPublicKeys(); keys.hasNext();) {
+            PGPPublicKey publicKey = keys.next();
+            for (Iterator<PGPSignature> it = publicKey.getKeySignatures(); it.hasNext(); it.next()) {
+                if (publicKey.isMasterKey()) {
+                    primaryKeySignatures++;
+                } else {
+                    subkeySignatures++;
+                }
+            }
+        }
+        if (primaryKeySignatures * subkeySignatures > MAX_SIGNATURE_COMBINATIONS) {
+            throw new IllegalArgumentException("The key has too many signatures: " + primaryKeySignatures
+                    + " on the primary key and " + subkeySignatures + " on the subkeys");
+        }
+        return new KeyRingInfo(key);
     }
 
     /**
@@ -53,8 +90,10 @@ public final class OpenPgpKeyUtil {
      * @return <code>true</code> if the key has the User ID of the owner.
      */
     public static boolean hasUserIdOf(PGPKeyRing key, BareJid owner) {
-        String userId = "xmpp:" + owner;
-        KeyRingInfo info = new KeyRingInfo(key);
+        return isUserIdValid(getInfo(key), "xmpp:" + owner);
+    }
+
+    private static boolean isUserIdValid(KeyRingInfo info, String userId) {
         PGPSignature certification = info.getLatestUserIdCertification(userId);
         if (certification == null) {
             return false;
@@ -70,7 +109,44 @@ public final class OpenPgpKeyUtil {
         // A User ID can be certified again, unless the revocation is a hard one. This is every revocation without a reason, or
         // with another reason than that the User ID is superseded, retired or no longer valid.
         return revocation == null
-                || (!SignatureUtils.isHardRevocation(revocation) && creation.after(revocation.getCreationTime()));
+                || (!PGPSignatureExtensionsKt.isHardRevocation(revocation) && creation.after(revocation.getCreationTime()));
+    }
+
+    /**
+     * Get the key without the User IDs that are not valid, for example because they are revoked.
+     * <p>
+     * Bouncy Castle may consider a revoked User ID to be the primary one, for example if it is the oldest one. It then
+     * applies the revocation of this User ID to the whole key.
+     * </p>
+     *
+     * @param key the key.
+     * @return the key without the User IDs that are not valid.
+     */
+    public static PGPPublicKeyRing withoutInvalidUserIds(PGPPublicKeyRing key) {
+        return PGPPublicKeyRing.insertPublicKey(key, getPrimaryKeyWithoutInvalidUserIds(key));
+    }
+
+    /**
+     * See {@link #withoutInvalidUserIds(PGPPublicKeyRing)}.
+     *
+     * @param key the key.
+     * @return the key without the User IDs that are not valid.
+     */
+    public static PGPSecretKeyRing withoutInvalidUserIds(PGPSecretKeyRing key) {
+        return PGPSecretKeyRing.insertOrReplacePublicKey(key, getPrimaryKeyWithoutInvalidUserIds(key));
+    }
+
+    private static PGPPublicKey getPrimaryKeyWithoutInvalidUserIds(PGPKeyRing key) {
+        PGPPublicKey primaryKey = key.getPublicKey();
+        KeyRingInfo info = getInfo(key);
+        for (String userId : info.getUserIds()) {
+            if (!isUserIdValid(info, userId)) {
+                PGPPublicKey changedKey = PGPPublicKey.removeCertification(primaryKey, userId);
+                // This is null if there is nothing to remove.
+                primaryKey = changedKey != null ? changedKey : primaryKey;
+            }
+        }
+        return primaryKey;
     }
 
     /**
@@ -82,14 +158,15 @@ public final class OpenPgpKeyUtil {
      */
     public static List<PGPSecretKey> getUsableSigningKeys(PGPSecretKeyRing key) {
         List<PGPSecretKey> usableKeys = new ArrayList<>();
-        KeyRingInfo info = new KeyRingInfo(key);
+        key = withoutInvalidUserIds(key);
+        KeyRingInfo info = getInfo(key);
         PGPPublicKey primaryKey = key.getPublicKey();
-        if (!info.isKeyValidlyBound(primaryKey.getKeyID()) || isExpired(info, primaryKey)) {
+        if (!info.isKeyValidlyBound(primaryKey.getKeyIdentifier()) || isExpired(info, primaryKey)) {
             return usableKeys;
         }
-        for (PGPPublicKey signingKey : info.getSigningSubkeys()) {
-            PGPSecretKey secretKey = key.getSecretKey(signingKey.getKeyID());
-            if (hasSecretPart(secretKey) && !isExpired(info, signingKey)) {
+        for (OpenPGPComponentKey signingKey : info.getSigningSubkeys()) {
+            PGPSecretKey secretKey = key.getSecretKey(signingKey.getKeyIdentifier());
+            if (hasSecretPart(secretKey) && !isExpired(info, signingKey.getPGPPublicKey())) {
                 usableKeys.add(secretKey);
             }
         }

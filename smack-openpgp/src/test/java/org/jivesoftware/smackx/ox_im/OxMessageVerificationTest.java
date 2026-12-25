@@ -222,7 +222,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
 
         OpenPgpMessage message = decryption.get();
         assertEquals(BODY, getBody((SigncryptElement) message.getOpenPgpContentElement()));
-        assertFalse(message.getMetadata().isVerified());
+        assertFalse(message.getMetadata().isVerifiedSigned());
     }
 
     private static String getBody(SigncryptElement signcryptElement) {

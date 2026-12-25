@@ -21,7 +21,7 @@ import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.element.CryptElement;
 
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.MessageMetadata;
 
 public interface CryptElementReceivedListener {
 
@@ -37,5 +37,5 @@ public interface CryptElementReceivedListener {
      * @param cryptElement the {@link CryptElement} itself.
      * @param metadata metadata about the encryption
      */
-    void cryptElementReceived(OpenPgpContact contact, Message originalMessage, CryptElement cryptElement, OpenPgpMetadata metadata);
+    void cryptElementReceived(OpenPgpContact contact, Message originalMessage, CryptElement cryptElement, MessageMetadata metadata);
 }
