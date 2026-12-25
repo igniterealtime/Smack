@@ -21,16 +21,22 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 
 import org.jivesoftware.smack.DummyConnection;
+import org.jivesoftware.smack.chat2.ChatManager;
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.StanzaBuilder;
@@ -48,6 +54,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
 import org.jxmpp.jid.impl.JidCreate;
@@ -90,7 +97,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
             bob.connection.processStanza(messageFromAlice(alice, bob.jid, outerTo));
 
             SigncryptElement received = receivedByBob.poll(30, TimeUnit.SECONDS);
-            assertEquals(BODY, received.<Message.Body>getExtension(Message.Body.ELEMENT, Message.Body.NAMESPACE).getMessage());
+            assertEquals(BODY, getBody(received));
         }
     }
 
@@ -109,6 +116,81 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         assertIsIgnored(messageFromAlice(alice, JidCreate.entityBareFrom("carol@example.org"), bob.jid));
     }
 
+    /**
+     * Bob is offline while Alice and Carol send him messages, and receives all of them at once after the login.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void simultaneousMessagesAreReceivedInOrder() throws Exception {
+        User carol = new User("carol");
+        carol.learnKeysOf(bob);
+        bob.learnKeysOf(carol);
+
+        List<String> bodies = new ArrayList<>();
+        List<Message> messages = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            String body = "Message " + i;
+            bodies.add(body);
+            messages.add(message(alice, alice, bob.jid, bob.jid, body));
+            messages.add(message(carol, carol, bob.jid, bob.jid, body));
+        }
+
+        Map<BareJid, List<String>> receivedBodies = new ConcurrentHashMap<>();
+        CountDownLatch allReceived = new CountDownLatch(messages.size());
+        OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
+                        (contact, originalMessage, signcryptElement, metadata) -> {
+                            receivedBodies.computeIfAbsent(contact.getJid(), jid -> new CopyOnWriteArrayList<>())
+                                            .add(getBody(signcryptElement));
+                            allReceived.countDown();
+                        });
+
+        for (Message message : messages) {
+            bob.connection.processStanza(message);
+        }
+
+        assertTrue(allReceived.await(30, TimeUnit.SECONDS), () -> "Only received " + receivedBodies);
+        assertEquals(bodies, receivedBodies.get(alice.jid));
+        assertEquals(bodies, receivedBodies.get(carol.jid));
+    }
+
+    /**
+     * The server considers the messages to be delivered, hence it would not send them again.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void waitingMessagesAreReceivedIfConnectionIsLost() throws Exception {
+        CountDownLatch connectionLost = new CountDownLatch(1);
+        OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
+                        (contact, originalMessage, signcryptElement, metadata) -> {
+                            try {
+                                connectionLost.await();
+                            } catch (InterruptedException e) {
+                                throw new AssertionError(e);
+                            }
+                        });
+
+        // This listener is invoked after the one of OpenPgpManager.
+        CountDownLatch allWaiting = new CountDownLatch(3);
+        ChatManager.getInstanceFor(bob.connection).addIncomingListener((from, message, chat) -> allWaiting.countDown());
+
+        for (int i = 0; i < 3; i++) {
+            bob.connection.processStanza(message(alice, alice, bob.jid, bob.jid, "Message " + i));
+        }
+        assertEquals("Message 0", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+        assertTrue(allWaiting.await(30, TimeUnit.SECONDS));
+
+        bob.connection.disconnect();
+        connectionLost.countDown();
+        assertEquals("Message 1", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+        assertEquals("Message 2", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+    }
+
+    private static String getBody(SigncryptElement signcryptElement) {
+        return signcryptElement.<Message.Body>getExtension(Message.Body.ELEMENT, Message.Body.NAMESPACE).getMessage();
+    }
+
     private void assertIsIgnored(Message message) throws Exception {
         try (LogRecordCounter warnings = LogRecordCounter.attachTo(OpenPgpManager.class, Level.WARNING)) {
             bob.connection.processStanza(message);
@@ -122,13 +204,17 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     }
 
     private Message messageFromAlice(User signer, Jid signedTo, Jid outerTo) throws Exception {
-        List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, BODY));
+        return message(alice, signer, signedTo, outerTo, BODY);
+    }
+
+    private Message message(User sender, User signer, Jid signedTo, Jid outerTo, String body) throws Exception {
+        List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, body));
         SigncryptElement signcryptElement = new SigncryptElement(Collections.singleton(signedTo), payload);
         Set<OpenPgpContact> recipients = Collections.singleton(signer.openPgpManager.getOpenPgpContact(bob.jid));
 
         return StanzaBuilder.buildMessage()
                         .ofType(Message.Type.chat)
-                        .from(alice.connection.getUser())
+                        .from(sender.connection.getUser())
                         .to(outerTo)
                         .setBody("This message is encrypted")
                         .addExtension(signer.openPgpManager.getOpenPgpProvider().signAndEncrypt(signcryptElement,
