@@ -99,9 +99,25 @@ public class StringUtils {
         forText,
     }
 
+    private static final String REPLACEMENT_CHARACTER = "\uFFFD";
+
+    /**
+     * Check if the given character is allowed in XML 1.0, see the production 'Char' in XML 1.0 § 2.2.
+     *
+     * @param ch the character, a surrogate is considered to be unpaired.
+     * @return <code>true</code> if the character is allowed.
+     */
+    private static boolean isXmlCharOfBmp(char ch) {
+        if (ch < ' ') {
+            return ch == '\t' || ch == '\n' || ch == '\r';
+        }
+        return !Character.isSurrogate(ch) && ch != '\uFFFE' && ch != '\uFFFF';
+    }
+
     /**
      * Escapes all necessary characters in the CharSequence so that it can be used
-     * in an XML doc.
+     * in an XML doc. Characters which are not allowed in XML 1.0, not even if they are escaped, are replaced with the
+     * replacement character U+FFFD, since the recipient would have to close the stream otherwise.
      *
      * @param input the CharSequence to escape.
      * @return the string with appropriate characters escaped.
@@ -119,6 +135,16 @@ public class StringUtils {
         while (i < len) {
             toAppend = null;
             ch = input.charAt(i);
+            if (Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(input.charAt(i + 1))) {
+                // A character outside of the BMP, all of them are allowed and none has to be escaped.
+                i += 2;
+                continue;
+            }
+            if (!isXmlCharOfBmp(ch)) {
+                out.append(input, last, i).append(REPLACEMENT_CHARACTER);
+                last = ++i;
+                continue;
+            }
             switch (xmlEscapeMode) {
             case safe:
                 switch (ch) {
@@ -177,8 +203,13 @@ public class StringUtils {
                 }
                 break;
             case forText:
-                // No need to escape '"', '\'', and '>' for text.
+                // No need to escape '"' and '\'' for text, and '>' only if it is part of ']]>'.
                 switch (ch) {
+                case '>':
+                    if (i >= 2 && input.charAt(i - 1) == ']' && input.charAt(i - 2) == ']') {
+                        toAppend = GT_ENCODE;
+                    }
+                    break;
                 case '<':
                     toAppend = LT_ENCODE;
                     break;

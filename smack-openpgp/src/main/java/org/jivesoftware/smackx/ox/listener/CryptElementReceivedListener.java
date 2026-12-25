@@ -21,17 +21,21 @@ import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.element.CryptElement;
 
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.MessageMetadata;
 
 public interface CryptElementReceivedListener {
 
     /**
      * A {@link CryptElement} has been received and successfully decrypted.
      * This listener is intended to be used by implementors of different OX usage profiles.
+     * <p>
+     * The messages of a contact are processed one after the other. Therefore, implementations must not wait for a further
+     * message of the same contact.
+     * </p>
      * @param contact sender of the message
      * @param originalMessage original message which contains the {@link CryptElement}.
      * @param cryptElement the {@link CryptElement} itself.
      * @param metadata metadata about the encryption
      */
-    void cryptElementReceived(OpenPgpContact contact, Message originalMessage, CryptElement cryptElement, OpenPgpMetadata metadata);
+    void cryptElementReceived(OpenPgpContact contact, Message originalMessage, CryptElement cryptElement, MessageMetadata metadata);
 }

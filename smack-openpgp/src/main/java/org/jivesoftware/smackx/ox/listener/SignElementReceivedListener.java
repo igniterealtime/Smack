@@ -21,18 +21,23 @@ import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.element.SignElement;
 
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.MessageMetadata;
 
 public interface SignElementReceivedListener {
 
     /**
      * A {@link SignElement} has been received and successfully been verified.
      * This listener is intended to be used by implementors of different OX usage profiles.
+     * <p>
+     * The messages of a contact are processed one after the other. Therefore, implementations must not wait for a further
+     * message of the same contact.
+     * </p>
      * @param contact sender of the message
      * @param originalMessage original message containing the {@link SignElement}
      * @param signElement the {@link SignElement} itself
-     * @param metadata metadata about the signing
+     * @param metadata metadata about the signing. Note that {@link MessageMetadata#getRecipientKeyIds()} of PGPainless
+     * 2.0.5 throws an exception, as the message was not encrypted.
      */
-    void signElementReceived(OpenPgpContact contact, Message originalMessage, SignElement signElement, OpenPgpMetadata metadata);
+    void signElementReceived(OpenPgpContact contact, Message originalMessage, SignElement signElement, MessageMetadata metadata);
 
 }

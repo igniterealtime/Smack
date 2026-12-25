@@ -1,0 +1,45 @@
+<!-- https://xmpp.org/extensions/xep-0248.html#registrar-formtypes-config -->
+<form_type>
+  <name>http://jabber.org/protocol/pubsub#node_config</name>
+  <doc>XEP-0248</doc>
+  <desc>Options for collection node configuration</desc>
+  <field
+      var='pubsub#node_type'
+      type='list-single'>
+    <option label='The node contains items'>
+      leaf
+    </option>
+    <option label='The node contains other nodes'>
+      collection
+    </option>
+  </field>
+  <field
+      var='pubsub#collection'
+      type='text-multi'
+      label='The collections of which this node is a child'/>
+  <field
+      var='pubsub#children'
+      type='text-multi'
+      label='The nodes of which this node is a parent'/>
+  <field
+      var='pubsub#children_association_policy'
+      type='list-single'>
+    <option label='Only the owners of this node may associate other nodes to this collection'>
+      owners
+    </option>
+    <option label='Only those on the children association whitelist may associate other nodes to this collection'>
+      whitelist
+    </option>
+    <option label='Anyone may associate nodes with this collection'>
+      all
+    </option>
+  </field>
+  <field
+      var='pubsub#children_association_whitelist'
+      type='jid-multi'
+      label='JIDs who can associate nodes to this collection'/>
+  <field
+      var='pubsub#children_max'
+      type='text-single'
+      label='The maximum number of children for this collection'/>
+</form_type>

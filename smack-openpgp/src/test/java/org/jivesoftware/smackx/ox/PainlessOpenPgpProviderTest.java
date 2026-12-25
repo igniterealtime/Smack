@@ -57,7 +57,6 @@ import org.jxmpp.jid.JidTestUtil;
 import org.pgpainless.key.OpenPgpFingerprint;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.UnprotectedKeysProtector;
-import org.pgpainless.key.util.KeyRingUtils;
 
 public class PainlessOpenPgpProviderTest extends SmackTestSuite {
 
@@ -91,8 +90,8 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
 
         PGPSecretKeyRing aliceKeys = aliceStore.generateKeyRing(alice);
         PGPSecretKeyRing bobKeys = bobStore.generateKeyRing(bob);
-        PGPPublicKeyRing alicePubKeys = KeyRingUtils.publicKeyRingFrom(aliceKeys);
-        PGPPublicKeyRing bobPubKeys = KeyRingUtils.publicKeyRingFrom(bobKeys);
+        PGPPublicKeyRing alicePubKeys = aliceKeys.toCertificate();
+        PGPPublicKeyRing bobPubKeys = bobKeys.toCertificate();
 
         OpenPgpV4Fingerprint aliceFingerprint = new OpenPgpV4Fingerprint(aliceKeys);
         OpenPgpV4Fingerprint bobFingerprint = new OpenPgpV4Fingerprint(bobKeys);
@@ -144,7 +143,7 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
 
         OpenPgpFingerprint decryptionFingerprint = decrypted.getMetadata().getDecryptionKey().getFingerprint();
         assertTrue(bobSelf.getSecretKeys().contains(decryptionFingerprint.getKeyId()));
-        assertTrue(decrypted.getMetadata().containsVerifiedSignatureFrom(alicePubKeys));
+        assertTrue(decrypted.getMetadata().isVerifiedSignedBy(alicePubKeys));
 
         assertEquals(OpenPgpMessage.State.signcrypt, decrypted.getState());
         SigncryptElement decryptedSignCrypt = (SigncryptElement) decrypted.getOpenPgpContentElement();
@@ -183,7 +182,7 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
         decrypted = bobProvider.decryptAndOrVerify(bobConnection, encrypted.getElement(), bobSelf, aliceForBob);
 
         assertNull(decrypted.getMetadata().getDecryptionKey());
-        assertTrue(decrypted.getMetadata().containsVerifiedSignatureFrom(alicePubKeys));
+        assertTrue(decrypted.getMetadata().isVerifiedSignedBy(alicePubKeys));
 
         assertEquals(OpenPgpMessage.State.sign, decrypted.getState());
         SignElement decryptedSign = (SignElement) decrypted.getOpenPgpContentElement();

@@ -1,0 +1,36 @@
+<!-- https://xmpp.org/extensions/xep-0313.html#registrar-form -->
+<form_type>
+  <name>urn:xmpp:mam:2</name>
+  <doc>XEP-0313</doc>
+  <desc>Query for items in a message archive.</desc>
+  <field
+      var='with'
+      type='jid-single'
+      label='A JID that should appear in query results to or from attributes.'/>
+  <field
+      var='start'
+      type='text-single'
+      label='A timestamp indicating the earliest message in the query results.'/>
+  <field
+      var='end'
+      type='text-single'
+      label='A timestamp indicating the latest message in the query results.'/>
+  <field
+      var='before-id'
+      type='text-single'
+      label='A stanza ID indicating the last message in the query results.'/>
+  <field
+      var='after-id'
+      type='text-single'
+      label='A stanza ID indicating the first message in the query results.'/>
+  <!-- TODO: Contradiction in XEP-0313: registered as text-multi, but § 4.1.5 explicitly states that the type of this field
+       is list-multi.
+  <field
+      var='ids'
+      type='text-multi'
+      label='A list of stanza IDs corresponding to messages that should be included in query results.'/> -->
+  <!-- TODO: Missing in the registration of XEP-0313, although the XEP defines this field in § 4.1.4. The form in § 4.1.5
+       uses boolean.
+  <field var='include-groupchat'
+         type='boolean'/> -->
+</form_type>

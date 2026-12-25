@@ -13,9 +13,15 @@ dependencies {
 	api project(':smack-extensions')
 	api project(':smack-experimental')
 
-	api 'org.pgpainless:pgpainless-core:1.5.3'
-
-	testImplementation "org.bouncycastle:bcprov-jdk18on:${bouncyCastleVersion}"
+	// PGPainless 2.x requires the jdk18on artifacts of Bouncy Castle, it does not
+	// work with the jdk15to18 ones, as those lack the default methods of
+	// interfaces. Note that bcpg-jdk18on can not be processed by the D8 of older
+	// Android build tools, for example 34.0.0. The artifacts are declared
+	// explicitly, because all of them must have the same version.
+	api 'org.pgpainless:pgpainless-core:2.0.5'
+	api "org.bouncycastle:bcpg-jdk18on:${bouncyCastleVersion}"
+	api "org.bouncycastle:bcprov-jdk18on:${bouncyCastleVersion}"
+	api "org.bouncycastle:bcutil-jdk18on:${bouncyCastleVersion}"
 
 	testFixturesApi(testFixtures(project(":smack-core")))
 	testImplementation "commons-io:commons-io:$commonsIoVersion"

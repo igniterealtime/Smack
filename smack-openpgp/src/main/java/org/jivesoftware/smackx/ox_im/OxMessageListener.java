@@ -22,12 +22,16 @@ import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.MessageMetadata;
 
 public interface OxMessageListener {
 
     /**
      * This method gets invoked, whenever an OX-IM encrypted message gets received.
+     * <p>
+     * The messages of a contact are processed one after the other. Therefore, implementations must not wait for a further
+     * message of the same contact.
+     * </p>
      *
      * @see <a href="https://xmpp.org/extensions/xep-0374.html">
      *     XEP-0374: OpenPGP for XMPP: Instant Messaging (OX-IM)</a>
@@ -39,5 +43,5 @@ public interface OxMessageListener {
     void newIncomingOxMessage(OpenPgpContact contact,
                               Message originalMessage,
                               SigncryptElement decryptedPayload,
-                              OpenPgpMetadata metadata);
+                              MessageMetadata metadata);
 }

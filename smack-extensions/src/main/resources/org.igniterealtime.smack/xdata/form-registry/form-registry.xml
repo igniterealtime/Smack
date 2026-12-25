@@ -1,8 +1,37 @@
 <form-registry xmlns="https://igniterealtime.org/projects/smack">
+	<registry-path path="org.igniterealtime.smack/xdata/form-registry/misc">
+		<registry-file name="admin.xml"/>
+		<registry-file name="captcha.xml"/>
+		<registry-file name="captcha-register.xml"/>
+		<registry-file name="hats.xml"/>
+		<registry-file name="invitation.xml"/>
+		<registry-file name="mam.xml"/>
+		<registry-file name="message-retraction.xml"/>
+		<registry-file name="offline.xml"/>
+		<registry-file name="push-summary.xml"/>
+		<registry-file name="register.xml"/>
+		<registry-file name="register-cancel.xml"/>
+		<registry-file name="register-change-password.xml"/>
+		<registry-file name="search.xml"/>
+		<registry-file name="serverinfo.xml"/>
+		<registry-file name="serverinfo-pubsub.xml"/>
+		<registry-file name="service-outage-status.xml"/>
+		<registry-file name="session-negotiation.xml"/>
+	</registry-path>
 	<registry-path path="org.igniterealtime.smack/xdata/form-registry/muc">
 		<registry-file name="muc-register.xml"/>
 		<registry-file name="muc-request.xml"/>
 		<registry-file name="muc-roomconfig.xml"/>
+		<registry-file name="muc-roomconfig-slow-mode.xml"/>
 		<registry-file name="muc-roominfo.xml"/>
+		<registry-file name="muc-roominfo-avatars.xml"/>
+		<registry-file name="muc-roominfo-slow-mode.xml"/>
+	</registry-path>
+	<registry-path path="org.igniterealtime.smack/xdata/form-registry/pubsub">
+		<registry-file name="pubsub-meta-data.xml"/>
+		<registry-file name="pubsub-node-config.xml"/>
+		<registry-file name="pubsub-node-config-collections.xml"/>
+		<registry-file name="pubsub-subscribe-authorization.xml"/>
+		<registry-file name="pubsub-subscribe-options.xml"/>
 	</registry-path>
 </form-registry>

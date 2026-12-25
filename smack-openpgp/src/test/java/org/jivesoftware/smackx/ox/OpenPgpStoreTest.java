@@ -34,7 +34,9 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
@@ -58,7 +60,6 @@ import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.UnprotectedKeysProtector;
-import org.pgpainless.key.util.KeyRingUtils;
 import org.pgpainless.util.Passphrase;
 
 @RunWith(Parameterized.class)
@@ -133,7 +134,7 @@ public class OpenPgpStoreTest extends SmackTestSuite {
         PGPSecretKeyRing keys = openPgpStoreInstance1.generateKeyRing(alice);
         OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(keys);
         openPgpStoreInstance1.importSecretKey(alice, keys);
-        openPgpStoreInstance1.importPublicKey(alice, KeyRingUtils.publicKeyRingFrom(keys));
+        openPgpStoreInstance1.importPublicKey(alice, keys.toCertificate());
 
         assertNotNull(openPgpStoreInstance1.getSecretKeysOf(alice));
         assertNotNull(openPgpStoreInstance1.getPublicKeysOf(alice));
@@ -158,7 +159,7 @@ public class OpenPgpStoreTest extends SmackTestSuite {
         // Test for nullity of all possible values.
 
         PGPSecretKeyRing secretKeys = openPgpStoreInstance1.generateKeyRing(alice);
-        PGPPublicKeyRing publicKeys = KeyRingUtils.publicKeyRingFrom(secretKeys);
+        PGPPublicKeyRing publicKeys = secretKeys.toCertificate();
         assertNotNull(secretKeys);
         assertNotNull(publicKeys);
 
@@ -210,7 +211,7 @@ public class OpenPgpStoreTest extends SmackTestSuite {
     @Test
     public void t05_key_wrongBareJidOnPublicKeyImportTest() throws PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException {
         PGPSecretKeyRing secretKeys = openPgpStoreInstance1.generateKeyRing(alice);
-        PGPPublicKeyRing publicKeys = KeyRingUtils.publicKeyRingFrom(secretKeys);
+        PGPPublicKeyRing publicKeys = secretKeys.toCertificate();
 
         assertThrows(MissingUserIdOnKeyException.class, () ->
                 openPgpStoreInstance1.importPublicKey(bob, publicKeys));
@@ -220,7 +221,7 @@ public class OpenPgpStoreTest extends SmackTestSuite {
     public void t06_key_keyReloadTest() throws PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException, IOException, MissingUserIdOnKeyException {
         PGPSecretKeyRing secretKeys = openPgpStoreInstance1.generateKeyRing(alice);
         OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
-        PGPPublicKeyRing publicKeys = KeyRingUtils.publicKeyRingFrom(secretKeys);
+        PGPPublicKeyRing publicKeys = secretKeys.toCertificate();
 
         openPgpStoreInstance1.importSecretKey(alice, secretKeys);
         openPgpStoreInstance1.importPublicKey(alice, publicKeys);
@@ -245,21 +246,54 @@ public class OpenPgpStoreTest extends SmackTestSuite {
 
         openPgpStoreInstance1.importSecretKey(alice, one);
         openPgpStoreInstance1.importSecretKey(alice, two);
-        openPgpStoreInstance1.importPublicKey(alice, KeyRingUtils.publicKeyRingFrom(one));
-        openPgpStoreInstance1.importPublicKey(alice, KeyRingUtils.publicKeyRingFrom(two));
+        openPgpStoreInstance1.importPublicKey(alice, one.toCertificate());
+        openPgpStoreInstance1.importPublicKey(alice, two.toCertificate());
 
         assertArrayEquals(one.getEncoded(), openPgpStoreInstance1.getSecretKeyRing(alice, fingerprint1).getEncoded());
         assertArrayEquals(two.getEncoded(), openPgpStoreInstance1.getSecretKeyRing(alice, fingerprint2).getEncoded());
 
         assertArrayEquals(one.getEncoded(), openPgpStoreInstance1.getSecretKeysOf(alice).getSecretKeyRing(fingerprint1.getKeyId()).getEncoded());
 
-        assertArrayEquals(KeyRingUtils.publicKeyRingFrom(one).getEncoded(), openPgpStoreInstance1.getPublicKeyRing(alice, fingerprint1).getEncoded());
+        assertArrayEquals(one.toCertificate().getEncoded(), openPgpStoreInstance1.getPublicKeyRing(alice, fingerprint1).getEncoded());
 
         // Cleanup
         openPgpStoreInstance1.deletePublicKeyRing(alice, fingerprint1);
         openPgpStoreInstance1.deletePublicKeyRing(alice, fingerprint2);
         openPgpStoreInstance1.deleteSecretKeyRing(alice, fingerprint1);
         openPgpStoreInstance1.deleteSecretKeyRing(alice, fingerprint2);
+    }
+
+    /**
+     * The key objects of Bouncy Castle are not thread-safe.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void t07_key_keysAreNotSharedTest() throws Exception {
+        PGPSecretKeyRing secretKeys = openPgpStoreInstance1.generateKeyRing(alice);
+        PGPPublicKeyRing publicKeys = secretKeys.toCertificate();
+        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
+        openPgpStoreInstance1.importSecretKey(alice, secretKeys);
+        openPgpStoreInstance1.importPublicKey(alice, publicKeys);
+
+        // The second instance has to read the keys first.
+        for (OpenPgpStore store : new OpenPgpStore[] {openPgpStoreInstance1, openPgpStoreInstance2}) {
+            Set<Object> keyRings = Collections.newSetFromMap(new IdentityHashMap<>());
+            keyRings.add(secretKeys);
+            keyRings.add(publicKeys);
+            for (int i = 0; i < 2; i++) {
+                assertTrue(keyRings.add(store.getSecretKeyRing(alice, fingerprint)));
+                assertTrue(keyRings.add(store.getPublicKeyRing(alice, fingerprint)));
+                assertTrue(keyRings.add(store.getSecretKeysOf(alice).iterator().next()));
+                assertTrue(keyRings.add(store.getPublicKeysOf(alice).iterator().next()));
+            }
+        }
+
+        // Clean up
+        openPgpStoreInstance1.deletePublicKeyRing(alice, fingerprint);
+        openPgpStoreInstance1.deleteSecretKeyRing(alice, fingerprint);
+        openPgpStoreInstance2.deletePublicKeyRing(alice, fingerprint);
+        openPgpStoreInstance2.deleteSecretKeyRing(alice, fingerprint);
     }
 
     /*

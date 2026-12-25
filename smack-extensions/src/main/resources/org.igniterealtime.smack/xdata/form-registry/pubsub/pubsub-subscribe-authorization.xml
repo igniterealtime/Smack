@@ -1,0 +1,24 @@
+<!-- https://xmpp.org/extensions/xep-0060.html#registrar-formtypes-auth -->
+<form_type>
+  <name>http://jabber.org/protocol/pubsub#subscribe_authorization</name>
+  <doc>XEP-0060</doc>
+  <desc>Forms enabling authorization of subscriptions to pubsub nodes</desc>
+  <field
+      var='pubsub#allow'
+      type='boolean'
+      label='Whether to allow the subscription'/>
+  <!-- TODO: Contradiction in XEP-0060: registered as text-single, but the form in § 8.7.2 uses list-single.
+  <field
+      var='pubsub#node'
+      type='text-single'
+      label='The NodeID of the relevant node'/> -->
+  <field
+      var='pubsub#subscriber_jid'
+      type='jid-single'
+      label='The address (JID) of the subscriber'/>
+  <!-- TODO: Contradiction in XEP-0060: registered as text-single, but the form in § 8.6 uses hidden.
+  <field
+      var='pubsub#subid'
+      type='text-single'
+      label='The subscription identifier associated with the subscription request'/> -->
+</form_type>
