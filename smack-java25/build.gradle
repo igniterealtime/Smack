@@ -1,0 +1,37 @@
+plugins {
+	id 'org.igniterealtime.smack.java-common-conventions'
+}
+
+description = """\
+Smack extras for Java 25 (or higher).
+Provides access to the keying material of TLS connections, which is
+required for the channel binding type 'tls-exporter'."""
+
+// This project uses API which was added with Java 25.
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+
+	// Use a toolchain, so that Smack can still be built with an older JDK
+	// as long as there is also a JDK 25 installed. It is not used with a
+	// newer JDK, as this would require that JDK 25 is installed too.
+	if (!JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_25)) {
+		toolchain {
+			languageVersion = JavaLanguageVersion.of(25)
+		}
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.release = 25
+}
+
+tasks.withType(Javadoc).configureEach {
+	options.addStringOption('-release', '25')
+}
+
+dependencies {
+	api project(':smack-core')
+
+	testImplementation(testFixtures(project(':smack-core')))
+}

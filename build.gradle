@@ -12,7 +12,9 @@ ext {
 		':smack-integration-test',
 		':smack-omemo-signal-integration-test',
 	].collect{ project(it) }
-	javadocAllProjects = subprojects - integrationTestProjects
+	// The aggregated javadoc is generated for the Java version required by
+	// Smack, while smack-java25 uses API which was added with Java 25.
+	javadocAllProjects = subprojects - integrationTestProjects - project(':smack-java25')
 }
 
 version = gradle.ext.version

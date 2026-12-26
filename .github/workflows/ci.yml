@@ -17,15 +17,21 @@ jobs:
           - 25
     env:
       PRIMARY_JAVA_VERSION: 21
+      # Let Gradle find the JDK for the toolchain of smack-java25.
+      GRADLE_OPTS: -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_25_X64
 
     steps:
       - name: Checkout
         uses: actions/checkout@v3
 
+      # JDK 25 is always required, as smack-java25 is built using a toolchain.
+      # The last listed version becomes the default one.
       - name: Set up JDK ${{ matrix.java }}
         uses: actions/setup-java@v3
         with:
-          java-version: ${{ matrix.java }}
+          java-version: |
+            25
+            ${{ matrix.java }}
           distribution: temurin
 
       # Caches
