@@ -1,0 +1,38 @@
+plugins {
+	id 'org.igniterealtime.smack.java-common-conventions'
+	id 'ru.vyarus.animalsniffer'
+}
+
+description = """\
+Smack extras for Android 12 (API level 31) or higher.
+Provides access to the keying material of TLS connections, which is
+required for the channel binding type 'tls-exporter'. Can also be used
+by applications which support older versions of Android, where it has no
+effect."""
+
+// The API level of the SDK platform this project is compiled against. It
+// can be higher than the minimum API level of this project, as Animal
+// Sniffer verifies that only API available in the latter is used. The
+// lookup of the SDK has to be lazy, so that everything which does not
+// require the Android SDK works without it.
+def androidCompileSdk = files({ androidJar(33) })
+
+compileJava {
+	options.bootstrapClasspath = androidCompileSdk
+}
+
+javadoc {
+	classpath += androidCompileSdk
+}
+
+animalsniffer {
+	sourceSets = [project.sourceSets.main]
+}
+
+dependencies {
+	api project(':smack-core')
+
+	compileOnly androidCompileSdk
+
+	signature 'net.sf.androidscents.signature:android-api-level-31:12_r1@signature'
+}

@@ -3,7 +3,8 @@ ext {
 	javaMajor = javaVersion.getMajorVersion()
 	smackMinAndroidSdk = 26
 
-	androidBootClasspath = { getAndroidRuntimeJar() }
+	androidBootClasspath = { getAndroidJar(smackMinAndroidSdk) }
+	androidJar = { androidApiLevel -> getAndroidJar(androidApiLevel) }
 }
 
 repositories {
@@ -11,8 +12,7 @@ repositories {
 	mavenLocal()
 }
 
-def getAndroidRuntimeJar() {
-	def androidApiLevel = ext.smackMinAndroidSdk
+def getAndroidJar(androidApiLevel) {
 	def androidHome = getAndroidHome()
 	def androidJar = new File("$androidHome/platforms/android-${androidApiLevel}/android.jar")
 	if (androidJar.isFile()) {

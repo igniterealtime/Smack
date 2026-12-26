@@ -67,7 +67,7 @@ jobs:
             platform-tools
       - name: Install Android SDK
         run: |
-          sdkmanager "platforms;android-26"
+          sdkmanager "platforms;android-26" "platforms;android-33"
 
       # Testing
       - name: Gradle Check
