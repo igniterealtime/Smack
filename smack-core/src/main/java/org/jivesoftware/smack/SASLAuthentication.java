@@ -71,6 +71,45 @@ import org.jxmpp.jid.EntityBareJid;
  * Smack provides several SASL mechanisms, but it is possible to register new SASL Mechanisms. Use
  * {@link #registerSASLMechanism(SASLMechanism)} to register a new mechanisms.
  *
+ * <h2>Channel Binding</h2>
+ * <p>
+ * The SCRAM mechanisms with channel binding, which have the suffix '-PLUS', bind the authentication to the TLS connection.
+ * This allows to detect a man-in-the-middle, even if its certificate is trusted. They are enabled per default if Smack is
+ * able to use the channel binding type 'tls-exporter' (RFC 9266). This requires one of the following in the class path:
+ * </p>
+ * <ul>
+ * <li><code>smack-java25</code>, and Java 25 or higher</li>
+ * <li><code>smack-android31</code>, and Android 12 (API level 31) or higher</li>
+ * </ul>
+ * <p>
+ * Otherwise, the mechanisms are blacklisted. If the server is known to support the channel binding type
+ * 'tls-server-end-point', then they can be enabled by removing them from the blacklist via
+ * {@link #unBlacklistSASLMechanism(String)}.
+ * </p>
+ * <p>
+ * If the mechanisms are enabled, then the authentication is aborted if what the server announced regarding channel binding
+ * is not consistent, or if there is no common channel binding type, as this could be caused by an attacker. This is
+ * required by XEP-0440: SASL Channel-Binding Type Capability, but it also affects servers which do not implement it. To
+ * use such a server, add <b>all</b> mechanisms with the suffix '-PLUS' to the blacklist via
+ * {@link #blacklistSASLMechanism(String)}, or only enable the desired mechanisms via
+ * {@link ConnectionConfiguration.Builder#addEnabledSaslMechanism(String)}.
+ * </p>
+ * <p>
+ * If channel binding can be used, then all other mechanisms which require a password are ignored, no matter which priority
+ * they have. See {@link SASLMechanism#requiresPassword()}.
+ * </p>
+ * <p>
+ * Smack is not able to use 'tls-exporter' if the application uses another TLS implementation than the one of the platform,
+ * for example a bundled Conscrypt. If the server does not support 'tls-server-end-point' either, then the authentication
+ * is performed without channel binding.
+ * </p>
+ * <p>
+ * Note that an attacker is still able to make the server look like one that only supports mechanisms without channel
+ * binding, for example PLAIN, which reveals the password. To prevent this, only enable mechanisms with channel binding.
+ * Also note that channel binding is not possible if WebSocket or BOSH is used, as Smack has no access to the TLS session
+ * then.
+ * </p>
+ *
  * @see org.jivesoftware.smack.sasl.SASLMechanism
  *
  * @author Gaston Dombiak
@@ -85,12 +124,15 @@ public final class SASLAuthentication {
     private static final Set<String> BLACKLISTED_MECHANISMS = new HashSet<>();
 
     static {
-        // Blacklist the SCRAM -PLUS mechanisms for now. They only support the channel binding type 'tls-server-end-point',
-        // but servers may offer them without supporting this type. As we do not evaluate the channel binding types
-        // announced by the server (XEP-0440), we would select such a mechanism and the authentication would fail.
-        blacklistSASLMechanism(ScramSha1PlusMechanism.NAME);
-        blacklistSASLMechanism(ScramSha256PlusMechanism.NAME);
-        blacklistSASLMechanism(ScramSha512PlusMechanism.NAME);
+        // Implementations that support channel binding with TLS 1.3 must implement the channel binding type 'tls-exporter'
+        // (RFC 9266 § 3). There are servers which only support this type, for example Prosody 13 if it is not configured
+        // otherwise. If the SCRAM -PLUS mechanisms were enabled without support for 'tls-exporter', then the
+        // authentication would have to be aborted with those servers (XEP-0440 § 3).
+        if (!TlsKeyingMaterial.isExporterAvailable()) {
+            blacklistSASLMechanism(ScramSha1PlusMechanism.NAME);
+            blacklistSASLMechanism(ScramSha256PlusMechanism.NAME);
+            blacklistSASLMechanism(ScramSha512PlusMechanism.NAME);
+        }
     }
 
     /**

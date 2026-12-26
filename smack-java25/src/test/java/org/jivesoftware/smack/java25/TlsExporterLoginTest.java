@@ -32,8 +32,7 @@ import org.jivesoftware.smack.tcp.ChannelBindingTestServer.ClientKind;
 import org.jivesoftware.smack.test.util.ServerSslContext;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -44,18 +43,9 @@ public class TlsExporterLoginTest extends SmackTestSuite {
 
     private static final String MECHANISM = "SCRAM-SHA-256-PLUS";
 
-    private boolean removedFromBlacklist;
-
-    @BeforeEach
-    public void enableChannelBinding() {
-        removedFromBlacklist = SASLAuthentication.unBlacklistSASLMechanism(MECHANISM);
-    }
-
-    @AfterEach
-    public void restoreBlacklist() {
-        if (removedFromBlacklist) {
-            SASLAuthentication.blacklistSASLMechanism(MECHANISM);
-        }
+    @Test
+    public void mechanismsWithChannelBindingAreNotBlacklisted() {
+        assertEquals(Collections.emptySet(), SASLAuthentication.getBlacklistedSASLMechanisms());
     }
 
     /**

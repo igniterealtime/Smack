@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.jivesoftware.smack.SASLAuthentication;
 import org.jivesoftware.smack.bind2.Bind2Module;
 import org.jivesoftware.smack.bind2.Bind2ModuleDescriptor;
 import org.jivesoftware.smack.bind2.element.Bind2Elements;
@@ -65,6 +66,7 @@ public class FastIntegrationTest extends AbstractSmackSpecificLowLevelIntegratio
                 .setPreferredFastMechanism("HT-SHA-256-NONE")
                 .setAutoRequestToken(true)
                 .buildModule();
+            enableIfNotBlacklisted(modularBuilder, "SCRAM-SHA-256-PLUS");
             modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-256");
             modularBuilder.addEnabledSaslMechanism("HT-SHA-256-NONE");
             modularBuilder.addEnabledSaslMechanism("HT-SHA-256-ENDP");
@@ -173,8 +175,11 @@ public class FastIntegrationTest extends AbstractSmackSpecificLowLevelIntegratio
                 .setAutoRequestToken(true)
                 .buildModule();
             // Only enable non-FAST mechanisms.
+            enableIfNotBlacklisted(modularBuilder, "SCRAM-SHA-512-PLUS");
             modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-512");
+            enableIfNotBlacklisted(modularBuilder, "SCRAM-SHA-256-PLUS");
             modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-256");
+            enableIfNotBlacklisted(modularBuilder, "SCRAM-SHA-1-PLUS");
             modularBuilder.addEnabledSaslMechanism("SCRAM-SHA-1");
         });
 
@@ -195,6 +200,19 @@ public class FastIntegrationTest extends AbstractSmackSpecificLowLevelIntegratio
             } finally {
                 testConn.disconnect();
             }
+        }
+    }
+
+    /**
+     * The mechanisms with channel binding are blacklisted if Smack can not use 'tls-exporter' on the current platform.
+     *
+     * @param builder the builder of the configuration.
+     * @param mechanism the name of the mechanism to enable.
+     */
+    private static void enableIfNotBlacklisted(ModularXmppClientToServerConnectionConfiguration.Builder builder,
+                    String mechanism) {
+        if (!SASLAuthentication.getBlacklistedSASLMechanisms().contains(mechanism)) {
+            builder.addEnabledSaslMechanism(mechanism);
         }
     }
 }

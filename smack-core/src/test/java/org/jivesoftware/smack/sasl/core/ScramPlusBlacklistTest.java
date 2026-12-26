@@ -16,27 +16,21 @@
  */
 package org.jivesoftware.smack.sasl.core;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
-import java.lang.reflect.Proxy;
 import java.util.stream.Stream;
-
-import javax.net.ssl.SSLSession;
 
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.DummyConnection.DummyConnectionConfiguration;
-import org.jivesoftware.smack.sasl.packet.SaslNonza.AuthMechanism;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
-import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.jxmpp.jid.JidTestUtil;
 
 /**
- * The SCRAM mechanisms with channel binding are blacklisted, as servers may announce them without supporting the only
- * channel binding type we support.
+ * The SCRAM mechanisms with channel binding are blacklisted if there is no
+ * {@link org.jivesoftware.smack.util.tls.TlsKeyingMaterialExporter}, as it is the case for the tests of smack-core. See
+ * smack-java25 for the opposite.
  */
 public class ScramPlusBlacklistTest extends SmackTestSuite {
 
@@ -49,28 +43,5 @@ public class ScramPlusBlacklistTest extends SmackTestSuite {
     public void plusVariantIsNotEnabledPerDefault(ScramMechanism mechanism) {
         DummyConnectionConfiguration configuration = DummyConnection.getDummyConfigurationBuilder().build();
         assertFalse(configuration.isEnabledSaslMechanism(mechanism.getName() + "-PLUS"));
-    }
-
-    /**
-     * If we would send the GS2 flag 'y', then a server which announced the '-PLUS' variant has to assume a downgrade
-     * attack, and fails the authentication.
-     *
-     * @param mechanism the mechanism without channel binding.
-     * @throws Exception if an exception occurs.
-     */
-    @ParameterizedTest
-    @MethodSource("mechanisms")
-    public void channelBindingIsNotClaimedToBeSupported(ScramMechanism mechanism) throws Exception {
-        DummyConnectionConfiguration configuration = DummyConnection.getDummyConfigurationBuilder().build();
-        DummyConnection connection = new DummyConnection(configuration);
-        SSLSession sslSession = (SSLSession) Proxy.newProxyInstance(getClass().getClassLoader(),
-                        new Class<?>[] { SSLSession.class }, (proxy, method, args) -> null);
-
-        mechanism.instanceForAuthentication(connection, configuration)
-                        .authenticate("user", "unused", JidTestUtil.DOMAIN_BARE_JID_1, "pencil", null, sslSession);
-
-        AuthMechanism authMechanism = connection.getSentPacket();
-        String clientFirstMessage = Base64.decodeToString(authMechanism.getAuthenticationText());
-        assertEquals("n,,", clientFirstMessage.substring(0, 3));
     }
 }
