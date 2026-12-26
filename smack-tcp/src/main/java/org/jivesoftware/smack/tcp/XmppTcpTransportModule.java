@@ -70,6 +70,7 @@ import org.jivesoftware.smack.fsm.StateDescriptor;
 import org.jivesoftware.smack.fsm.StateTransitionResult;
 import org.jivesoftware.smack.internal.DebugXmlPrinter;
 import org.jivesoftware.smack.internal.SmackTlsContext;
+import org.jivesoftware.smack.internal.TlsKeyingMaterial;
 import org.jivesoftware.smack.packet.AbstractStreamClose;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StartTls;
@@ -988,6 +989,15 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             }
 
             return tlsState.engine.getSession();
+        }
+
+        @Override
+        protected byte[] exportTlsKeyingMaterial(String label, byte[] context, int length) {
+            final TlsState tlsState = XmppTcpTransportModule.this.tlsState;
+            if (tlsState == null) {
+                return null;
+            }
+            return TlsKeyingMaterial.export(tlsState.engine, label, context, length);
         }
 
         @Override

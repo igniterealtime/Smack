@@ -1105,6 +1105,15 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     }
 
     @Override
+    protected byte[] exportTlsKeyingMaterial(String label, byte[] context, int length) {
+        final XmppClientToServerTransport transport = activeTransport;
+        if (transport == null) {
+            return null;
+        }
+        return transport.exportTlsKeyingMaterial(label, context, length);
+    }
+
+    @Override
     protected void afterFeaturesReceived() {
         featuresReceived = true;
         notifyWaitingThreads();

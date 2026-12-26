@@ -78,6 +78,7 @@ import org.jivesoftware.smack.compression.XMPPInputOutputStream;
 import org.jivesoftware.smack.datatypes.UInt16;
 import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.internal.SmackTlsContext;
+import org.jivesoftware.smack.internal.TlsKeyingMaterial;
 import org.jivesoftware.smack.packet.Element;
 import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Message;
@@ -381,6 +382,15 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         // Reset the flag in case it was set
         disconnectedButResumeable = false;
         super.afterSuccessfulLogin(resumed);
+    }
+
+    @Override
+    protected byte[] exportTlsKeyingMaterial(String label, byte[] context, int length) {
+        final SSLSocket secureSocket = this.secureSocket;
+        if (secureSocket == null || !isSecureConnection()) {
+            return null;
+        }
+        return TlsKeyingMaterial.export(secureSocket, label, context, length);
     }
 
     @Override

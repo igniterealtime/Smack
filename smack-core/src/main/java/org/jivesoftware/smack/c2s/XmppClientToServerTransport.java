@@ -22,6 +22,7 @@ import javax.net.ssl.SSLSession;
 
 import org.jivesoftware.smack.SmackFuture;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
+import org.jivesoftware.smack.util.tls.TlsKeyingMaterialExporter;
 
 public abstract class XmppClientToServerTransport {
 
@@ -70,6 +71,20 @@ public abstract class XmppClientToServerTransport {
     protected abstract void notifyAboutNewOutgoingElements();
 
     public abstract SSLSession getSslSession();
+
+    /**
+     * Export keying material of the TLS connection used by this transport, see RFC 5705 and RFC 8446 § 7.5. The default
+     * implementation returns <code>null</code>.
+     *
+     * @param label the label.
+     * @param context the context, which may be empty.
+     * @param length the number of bytes to export.
+     * @return the exported keying material, or <code>null</code> if it can not be exported, for example because TLS is not
+     *         used, or because there is no {@link TlsKeyingMaterialExporter} for the current platform.
+     */
+    protected byte[] exportTlsKeyingMaterial(String label, byte[] context, int length) {
+        return null;
+    }
 
     public boolean isTransportSecured() {
         return getSslSession() != null;

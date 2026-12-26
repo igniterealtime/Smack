@@ -121,6 +121,7 @@ import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.util.ParserUtils;
 import org.jivesoftware.smack.util.StringUtils;
+import org.jivesoftware.smack.util.tls.TlsKeyingMaterialExporter;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
@@ -1002,6 +1003,20 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
         SASLMechanism saslMechanism = saslAuthentication.authenticate(username, password, authzid, sslSession);
         afterSaslAuthenticationSuccess();
         return saslMechanism;
+    }
+
+    /**
+     * Export keying material of the TLS connection used by this connection, see RFC 5705 and RFC 8446 § 7.5. The default
+     * implementation returns <code>null</code>.
+     *
+     * @param label the label.
+     * @param context the context, which may be empty.
+     * @param length the number of bytes to export.
+     * @return the exported keying material, or <code>null</code> if it can not be exported, for example because TLS is not
+     *         used, or because there is no {@link TlsKeyingMaterialExporter} for the current platform.
+     */
+    protected byte[] exportTlsKeyingMaterial(String label, byte[] context, int length) {
+        return null;
     }
 
     /**
