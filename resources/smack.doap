@@ -60,6 +60,13 @@
                 <xmpp:status>complete</xmpp:status>
             </xmpp:SupportedXep>
         </implements>
+        <implements>
+            <xmpp:SupportedXep>
+                <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0440.html"/>
+                <xmpp:status>complete</xmpp:status>
+                <xmpp:version>1.0.0</xmpp:version>
+            </xmpp:SupportedXep>
+        </implements>
 
         <!-- Currently supported XEPs of smack-tcp -->
         <implements>

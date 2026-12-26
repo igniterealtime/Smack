@@ -22,12 +22,28 @@ import java.security.cert.CertificateEncodingException;
 import javax.net.ssl.SSLPeerUnverifiedException;
 
 import org.jivesoftware.smack.SmackException.SmackSaslException;
+import org.jivesoftware.smack.sasl.internal.ChannelBinding;
+import org.jivesoftware.smack.sasl.packet.SaslChannelBindingFeature;
 import org.jivesoftware.smack.util.TLSUtils;
 
 /**
- * SCRAM-X-PLUS implementation. Due limitations of the Java API, this mechanism only supports the 'tls-server-end-point'
- * channel binding type. But on the other hand, the other relevant channel binding type 'tls-unique' has some flaws (see
- * 3SHAKE, RFC 7627).
+ * SCRAM-X-PLUS implementation.
+ * <p>
+ * The supported channel binding types are
+ * </p>
+ * <ul>
+ * <li>'tls-exporter' (RFC 9266), if TLS 1.3 is used and if there is a
+ * {@link org.jivesoftware.smack.util.tls.TlsKeyingMaterialExporter} for the current platform, and</li>
+ * <li>'tls-server-end-point' (RFC 5929 § 4).</li>
+ * </ul>
+ * <p>
+ * The channel binding type 'tls-unique' is not supported: there is no Java API for it, it is not defined for TLS 1.3, and
+ * it has some flaws (see 3SHAKE, RFC 7627).
+ * </p>
+ * <p>
+ * Note that RFC 7677 § 4 requires that the extended master secret extension (RFC 7627) was negotiated, or that the TLS
+ * session was not resumed, if TLS 1.2 is used. Smack can not verify this, as there is no Java API for it.
+ * </p>
  *
  * @author Florian Schmaus
  */
@@ -44,11 +60,24 @@ public abstract class ScramPlusMechanism extends ScramMechanism {
 
     @Override
     protected String getGs2CbindFlag() {
-        return "p=tls-server-end-point";
+        final ChannelBinding channelBinding = getNegotiatedChannelBinding();
+        if (channelBinding == null) {
+            return "p=" + SaslChannelBindingFeature.TLS_SERVER_END_POINT;
+        }
+        return channelBinding.getGs2CbindFlag();
     }
 
     @Override
     protected byte[] getChannelBindingData() throws SmackSaslException {
+        final ChannelBinding channelBinding = getNegotiatedChannelBinding();
+        if (channelBinding != null) {
+            return channelBinding.getData();
+        }
+
+        if (sslSession == null) {
+            throw new SmackSaslException(getName() + " requires a TLS session");
+        }
+
         byte[] cbData;
         try {
             cbData = TLSUtils.getChannelBindingTlsServerEndPoint(sslSession);

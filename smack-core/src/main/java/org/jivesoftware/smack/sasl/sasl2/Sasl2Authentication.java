@@ -150,6 +150,7 @@ public class Sasl2Authentication {
             sasl2Feature.getAllAvailableMechanisms(),
             connection,
             configuration,
+            connectionInternal.getSslSession(),
             skipReasonProvider
         );
 

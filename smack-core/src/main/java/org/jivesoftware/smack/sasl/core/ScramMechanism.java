@@ -26,8 +26,11 @@ import java.util.Random;
 
 import javax.security.auth.callback.CallbackHandler;
 
+import org.jivesoftware.smack.ConnectionConfiguration;
 import org.jivesoftware.smack.SmackException.SmackSaslException;
+import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.sasl.SASLMechanism;
+import org.jivesoftware.smack.sasl.internal.ChannelBinding;
 import org.jivesoftware.smack.util.ByteUtils;
 import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.util.stringencoder.Base64;
@@ -76,6 +79,30 @@ public abstract class ScramMechanism extends SASLMechanism {
 
     private String clientFirstMessageBare;
     private byte[] serverSignature;
+
+    /**
+     * The negotiated channel binding, or <code>null</code> if this instance was not created by SASLAuthentication.
+     */
+    private ChannelBinding channelBinding;
+
+    /**
+     * Create a new instance for an authentication with the given channel binding. Smack internal API.
+     *
+     * @param connection the XMPP connection.
+     * @param connectionConfiguration the connection configuration.
+     * @param channelBinding the negotiated channel binding.
+     * @return the new instance.
+     */
+    public final SASLMechanism instanceForAuthentication(XMPPConnection connection,
+                    ConnectionConfiguration connectionConfiguration, ChannelBinding channelBinding) {
+        ScramMechanism scramMechanism = (ScramMechanism) instanceForAuthentication(connection, connectionConfiguration);
+        scramMechanism.channelBinding = channelBinding;
+        return scramMechanism;
+    }
+
+    final ChannelBinding getNegotiatedChannelBinding() {
+        return channelBinding;
+    }
 
     @Override
     protected void authenticateInternal(CallbackHandler cbh) {
@@ -249,15 +276,10 @@ public abstract class ScramMechanism extends SASLMechanism {
      * @see <a href="https://tools.ietf.org/html/rfc5802#section-6">RFC 5802 § 6.</a>
      */
     protected String getGs2CbindFlag() {
-        // Check if we are using TLS and if a "-PLUS" variant of this mechanism is enabled. Assuming that the "-PLUS"
-        // variants always have precedence before the non-"-PLUS" variants this means that the server did not announce
-        // the "-PLUS" variant, as otherwise we would have tried it.
-        if (sslSession != null && connectionConfiguration.isEnabledSaslMechanism(getName() + "-PLUS")) {
-            // Announce that we support Channel Binding, i.e., the '-PLUS' flavor of this SASL mechanism, but that we
-            // believe the server does not.
-            return "y";
+        if (channelBinding == null) {
+            return ChannelBinding.NOT_SUPPORTED.getGs2CbindFlag();
         }
-        return "n";
+        return channelBinding.getGs2CbindFlag();
     }
 
     /**

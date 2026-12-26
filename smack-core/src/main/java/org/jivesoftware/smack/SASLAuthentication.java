@@ -18,7 +18,10 @@
 package org.jivesoftware.smack;
 
 import java.io.IOException;
+import java.security.NoSuchAlgorithmException;
+import java.security.cert.CertificateEncodingException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -29,6 +32,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.logging.Logger;
 
+import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import javax.security.auth.callback.CallbackHandler;
 
@@ -36,16 +40,21 @@ import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.SmackException.SmackSaslException;
 import org.jivesoftware.smack.XMPPException.XMPPErrorException;
+import org.jivesoftware.smack.internal.TlsKeyingMaterial;
 import org.jivesoftware.smack.packet.Mechanisms;
 import org.jivesoftware.smack.sasl.SASLErrorException;
 import org.jivesoftware.smack.sasl.SASLMechanism;
+import org.jivesoftware.smack.sasl.core.ScramMechanism;
 import org.jivesoftware.smack.sasl.core.ScramSha1PlusMechanism;
 import org.jivesoftware.smack.sasl.core.ScramSha256PlusMechanism;
 import org.jivesoftware.smack.sasl.core.ScramSha512PlusMechanism;
+import org.jivesoftware.smack.sasl.internal.ChannelBinding;
+import org.jivesoftware.smack.sasl.packet.SaslChannelBindingFeature;
 import org.jivesoftware.smack.sasl.packet.SaslNonza;
 import org.jivesoftware.smack.sasl.packet.SaslNonza.SASLFailure;
 import org.jivesoftware.smack.sasl.packet.SaslNonza.Success;
 import org.jivesoftware.smack.util.StringUtils;
+import org.jivesoftware.smack.util.TLSUtils;
 
 import org.jxmpp.jid.DomainBareJid;
 import org.jxmpp.jid.EntityBareJid;
@@ -209,7 +218,7 @@ public final class SASLAuthentication {
     SASLMechanism authenticate(String username, String password, EntityBareJid authzid, SSLSession sslSession)
                     throws XMPPErrorException, SASLErrorException, IOException,
                     InterruptedException, SmackSaslException, NotConnectedException, NoResponseException {
-        final SASLMechanism mechanism = selectMechanism(authzid, password);
+        final SASLMechanism mechanism = selectMechanism(authzid, password, sslSession);
         final CallbackHandler callbackHandler = configuration.getCallbackHandler();
         final String host = connection.getHost();
         final DomainBareJid xmppServiceDomain = connection.getXMPPServiceDomain();
@@ -336,26 +345,39 @@ public final class SASLAuthentication {
         return lastUsedMech.getName();
     }
 
-    private SASLMechanism selectMechanism(EntityBareJid authzid, String password)
+    private SASLMechanism selectMechanism(EntityBareJid authzid, String password, SSLSession sslSession)
                     throws SmackException.SmackSaslException {
         final List<String> serverMechanisms = getServerMechanisms();
         if (serverMechanisms.isEmpty()) {
             LOGGER.warning("Server did not report any SASL mechanisms");
         }
-        return selectMechanism(authzid, password, serverMechanisms, connection, configuration);
+        return selectMechanism(authzid, password, serverMechanisms, connection, configuration, sslSession, null);
     }
 
+    /**
+     * Select the SASL mechanism for an authentication. If mechanisms with channel binding are enabled, then this also
+     * verifies what the server announced regarding channel binding, as required by XEP-0440.
+     *
+     * @param authzid the authorization identity, or <code>null</code>.
+     * @param password the password, or <code>null</code>.
+     * @param serverMechanisms the mechanisms offered by the server.
+     * @param connection the connection.
+     * @param configuration the configuration of the connection.
+     * @param sslSession the TLS session of the connection, or <code>null</code> if there is none, or if it is not known.
+     * @param skipReasonProvider an optional function which returns the reason why a mechanism should be skipped, or
+     *        <code>null</code> if it should not be skipped.
+     * @return a new instance of the selected mechanism.
+     * @throws SmackSaslException if there is no suitable mechanism, or if the authentication must be aborted because of
+     *         what the server announced regarding channel binding.
+     */
     public static SASLMechanism selectMechanism(EntityBareJid authzid, String password, List<String> serverMechanisms,
-                    AbstractXMPPConnection connection, ConnectionConfiguration configuration)
-                    throws SmackException.SmackSaslException {
-        return selectMechanism(authzid, password, serverMechanisms, connection, configuration, null);
-    }
-
-    public static SASLMechanism selectMechanism(EntityBareJid authzid, String password, List<String> serverMechanisms,
-                    AbstractXMPPConnection connection, ConnectionConfiguration configuration,
+                    AbstractXMPPConnection connection, ConnectionConfiguration configuration, SSLSession sslSession,
                     Function<SASLMechanism, String> skipReasonProvider)
                     throws SmackException.SmackSaslException {
         final boolean passwordAvailable = StringUtils.isNotEmpty(password);
+
+        final ChannelBinding channelBinding = negotiateChannelBinding(authzid, passwordAvailable, serverMechanisms,
+                        connection, configuration, sslSession);
 
         Iterator<SASLMechanism> it = REGISTERED_MECHANISMS.iterator();
 
@@ -374,6 +396,9 @@ public final class SASLAuthentication {
             if (skipReason == null && mechanism.requiresPassword() && !passwordAvailable) {
                 skipReason = "a password is required for it, but none was provided to the connection configuration";
             }
+            if (skipReason == null) {
+                skipReason = getChannelBindingSkipReason(mechanism, channelBinding);
+            }
             if (skipReason == null && skipReasonProvider != null) {
                 skipReason = skipReasonProvider.apply(mechanism);
             }
@@ -383,7 +408,13 @@ public final class SASLAuthentication {
             }
 
             // Create a new instance of the SASLMechanism for every authentication attempt.
-            return mechanism.instanceForAuthentication(connection, configuration);
+            if (!(mechanism instanceof ScramMechanism)) {
+                return mechanism.instanceForAuthentication(connection, configuration);
+            }
+            if (SaslChannelBindingFeature.TLS_EXPORTER.equals(channelBinding.getType())) {
+                connection.lastTlsExporterChannelBindingData = channelBinding.getData();
+            }
+            return ((ScramMechanism) mechanism).instanceForAuthentication(connection, configuration, channelBinding);
         }
 
         synchronized (BLACKLISTED_MECHANISMS) {
@@ -398,6 +429,158 @@ public final class SASLAuthentication {
                             );
             // @formatter:on
         }
+    }
+
+    private static boolean isChannelBindingMechanism(String mechanismName) {
+        return mechanismName.endsWith("-PLUS");
+    }
+
+    private static String getChannelBindingSkipReason(SASLMechanism mechanism, ChannelBinding channelBinding) {
+        if (isChannelBindingMechanism(mechanism.getName())) {
+            if (!channelBinding.isUsed()) {
+                return "channel binding is not possible, as there is no access to the TLS session of the connection, or to"
+                                + " its keying material";
+            }
+        } else if (channelBinding.isUsed() && (mechanism.requiresPassword() || mechanism instanceof ScramMechanism)) {
+            return "the server also offers mechanisms with channel binding";
+        }
+        return null;
+    }
+
+    /**
+     * Negotiate the channel binding, as specified by the business rules of XEP-0440 § 3.
+     * <p>
+     * Those rules distinguish between SASL and SASL2 if the server only announced channel binding types, or only
+     * mechanisms with channel binding: they require to abort the authentication in case of SASL2, while they allow it or
+     * recommend it in case of SASL. We always abort, as an attacker who is able to modify the stream features could
+     * otherwise remove the one of SASL2 to avoid it.
+     * </p>
+     * <p>
+     * The rules do not apply if channel binding can not be used at all, which does not depend on what the server
+     * announced: if there is no access to a TLS session, if the mechanisms with channel binding are disabled, or if there
+     * is no password. Nor do they apply if 'tls-exporter' would have to be used, but the TLS implementation does not allow
+     * to export keying material.
+     * </p>
+     *
+     * @param authzid the authorization identity, or <code>null</code>.
+     * @param passwordAvailable <code>true</code> if there is a password.
+     * @param serverMechanisms the mechanisms offered by the server.
+     * @param connection the connection.
+     * @param configuration the configuration of the connection.
+     * @param sslSession the TLS session of the connection, or <code>null</code>.
+     * @return the channel binding.
+     * @throws SmackSaslException if the authentication must be aborted.
+     * @see <a href="https://xmpp.org/extensions/xep-0440.html#business-rules">XEP-0440 § 3</a>
+     */
+    private static ChannelBinding negotiateChannelBinding(EntityBareJid authzid, boolean passwordAvailable,
+                    List<String> serverMechanisms, AbstractXMPPConnection connection,
+                    ConnectionConfiguration configuration, SSLSession sslSession) throws SmackSaslException {
+        if (sslSession == null || !passwordAvailable) {
+            return ChannelBinding.NOT_SUPPORTED;
+        }
+
+        final List<String> usableMechanisms = new ArrayList<>();
+        for (SASLMechanism mechanism : getRegisteredSASLMechanisms()) {
+            if (isChannelBindingMechanism(mechanism.getName())
+                            && getSkipReason(mechanism, authzid, configuration) == null) {
+                usableMechanisms.add(mechanism.getName());
+            }
+        }
+        if (usableMechanisms.isEmpty()) {
+            return ChannelBinding.NOT_SUPPORTED;
+        }
+
+        final List<String> offeredMechanisms = new ArrayList<>();
+        for (String serverMechanism : serverMechanisms) {
+            if (isChannelBindingMechanism(serverMechanism)) {
+                offeredMechanisms.add(serverMechanism);
+            }
+        }
+        final SaslChannelBindingFeature feature = connection.getFeature(SaslChannelBindingFeature.class);
+        final Set<String> announcedTypes = feature == null ? Collections.emptySet() : feature.getChannelBindingTypes();
+
+        if (offeredMechanisms.isEmpty() && announcedTypes.isEmpty()) {
+            return ChannelBinding.NOT_SUPPORTED_BY_SERVER;
+        }
+        if (announcedTypes.isEmpty()) {
+            throw newChannelBindingException("The server offers the mechanisms " + offeredMechanisms
+                            + ", but does not announce the channel binding types it supports", null);
+        }
+        if (offeredMechanisms.isEmpty()) {
+            throw newChannelBindingException("The server announces the channel binding types " + announcedTypes
+                            + ", but offers no mechanism with channel binding", null);
+        }
+        if (Collections.disjoint(offeredMechanisms, usableMechanisms)) {
+            throw newChannelBindingException("The server offers the mechanisms " + offeredMechanisms
+                            + ", but only the following ones are enabled: " + usableMechanisms, null);
+        }
+
+        // XEP-0440 § 3: Use a stronger channel binding type than 'tls-server-end-point' if possible.
+        if (announcedTypes.contains(SaslChannelBindingFeature.TLS_EXPORTER)) {
+            byte[] data = getTlsExporterChannelBindingData(connection, sslSession);
+            if (data != null) {
+                if (Arrays.equals(data, connection.lastTlsExporterChannelBindingData)) {
+                    // RFC 9266 § 4.1: The channel binding must not be used for more than one authentication mechanism
+                    // instance on a given TLS connection.
+                    throw new SmackSaslException("The channel binding type 'tls-exporter' was already used for an"
+                                    + " authentication on this TLS connection and must not be used again."
+                                    + " Disconnect and connect the connection before the next attempt to login");
+                }
+                return ChannelBinding.of(SaslChannelBindingFeature.TLS_EXPORTER, data);
+            }
+        }
+
+        Exception tlsServerEndPointException = null;
+        if (announcedTypes.contains(SaslChannelBindingFeature.TLS_SERVER_END_POINT)) {
+            try {
+                return ChannelBinding.of(SaslChannelBindingFeature.TLS_SERVER_END_POINT,
+                                TLSUtils.getChannelBindingTlsServerEndPoint(sslSession));
+            } catch (SSLPeerUnverifiedException | CertificateEncodingException | NoSuchAlgorithmException
+                            | RuntimeException e) {
+                tlsServerEndPointException = e;
+            }
+        }
+
+        if (TlsKeyingMaterial.isExporterAvailable() && isTlsExporterSuitable(sslSession)
+                        && announcedTypes.contains(SaslChannelBindingFeature.TLS_EXPORTER)) {
+            // There is an exporter, but it can not be used with the TLS implementation of this connection. This is the
+            // case if the application uses a different one than the one of the platform, like a bundled Conscrypt. Hence
+            // we are a client which does not support channel binding, like in case there is no exporter at all. Aborting
+            // would make it impossible to login, and an attacker is not able to cause this.
+            return ChannelBinding.NOT_SUPPORTED;
+        }
+
+        throw newChannelBindingException("None of the channel binding types " + announcedTypes
+                        + " announced by the server can be used with this " + sslSession.getProtocol() + " connection",
+                        tlsServerEndPointException);
+    }
+
+    /**
+     * Get the channel binding data for the channel binding type 'tls-exporter'.
+     *
+     * @param connection the connection.
+     * @param sslSession the TLS session of the connection.
+     * @return the channel binding data, or <code>null</code> if the channel binding type can not be used.
+     * @see <a href="https://www.rfc-editor.org/rfc/rfc9266">RFC 9266</a>
+     */
+    private static byte[] getTlsExporterChannelBindingData(AbstractXMPPConnection connection, SSLSession sslSession) {
+        if (!isTlsExporterSuitable(sslSession)) {
+            return null;
+        }
+        return connection.exportTlsKeyingMaterial("EXPORTER-Channel-Binding", new byte[0], 32);
+    }
+
+    private static boolean isTlsExporterSuitable(SSLSession sslSession) {
+        // With TLS 1.2, this would require the extended master secret extension (RFC 9266 § 4.2), and there is no Java API
+        // to verify that it was negotiated.
+        return TLSUtils.PROTO_TLSV1_3.equals(sslSession.getProtocol());
+    }
+
+    private static SmackSaslException newChannelBindingException(String reason, Exception cause) {
+        return new SmackSaslException("Authentication aborted, as required by XEP-0440: " + reason + "."
+                        + " This could be caused by an attacker."
+                        + " If this is not the case, then it can be avoided by disabling the mechanisms with channel binding,"
+                        + " which have the suffix '-PLUS'", cause);
     }
 
     /**

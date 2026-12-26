@@ -589,6 +589,12 @@
  * <td>Declare body elements of a message as ignorable fallback for naive legacy clients.</td>
  * </tr>
  * <tr>
+ * <td>SASL Channel-Binding Type Capability</td>
+ * <td><a href="https://xmpp.org/extensions/xep-0440.html">XEP-0440</a></td>
+ * <td>org.jivesoftware.smack.SASLAuthentication</td>
+ * <td>Allows servers to announce the supported channel binding types.</td>
+ * </tr>
+ * <tr>
  * <td>File metadata element</td>
  * <td><a href="https://xmpp.org/extensions/xep-0446.html">XEP-0446</a></td>
  * <td>org.jivesoftware.smackx.file_metadata.element</td>

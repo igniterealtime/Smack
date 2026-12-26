@@ -313,6 +313,14 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
     private final SASLAuthentication saslAuthentication;
 
     /**
+     * The channel binding data of the last authentication for which the channel binding type 'tls-exporter' was selected.
+     * Used to ensure that it is only used once per TLS connection (RFC 9266 § 4.1). As the data is unique for every TLS
+     * connection, it does not have to be reset. Note that this could not be recorded in the SSLSession, as its values
+     * are shared with the sessions of the connections which resume it.
+     */
+    byte[] lastTlsExporterChannelBindingData;
+
+    /**
      * A number to uniquely identify connections that are created. This is distinct from the
      * connection ID, which is a value sent by the server once a connection is made.
      */

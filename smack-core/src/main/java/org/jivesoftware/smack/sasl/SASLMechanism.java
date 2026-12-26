@@ -343,6 +343,16 @@ public abstract class SASLMechanism implements Comparable<SASLMechanism> {
         return false;
     }
 
+    /**
+     * Check if this mechanism requires the password of the account.
+     * <p>
+     * If the server and Smack support channel binding, then mechanisms for which this returns <code>true</code> are only
+     * used if they perform channel binding, no matter which priority they have. Hence mechanisms which authenticate by
+     * other means, for example with a token, should return <code>false</code>.
+     * </p>
+     *
+     * @return <code>true</code> if this mechanism requires the password.
+     */
     public boolean requiresPassword() {
         return true;
     }
