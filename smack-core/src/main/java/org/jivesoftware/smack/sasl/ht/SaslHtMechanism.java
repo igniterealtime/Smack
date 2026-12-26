@@ -20,10 +20,13 @@ import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.cert.CertificateEncodingException;
 import java.util.Objects;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSession;
 import javax.security.auth.callback.CallbackHandler;
 
 import org.jivesoftware.smack.ConnectionConfiguration;
@@ -134,13 +137,25 @@ public abstract class SaslHtMechanism extends SASLMechanism implements SaslToken
         return token;
     }
 
-    public String getChannelBindingNotSupportedReason(XMPPConnection connection) {
+    /**
+     * Get the reason why the channel binding type of this mechanism can not be used with the given TLS session.
+     *
+     * @param sslSession the TLS session, or <code>null</code> if there is none, or if it is not known. The latter is the
+     *        case if WebSocket is used.
+     * @return the reason why the channel binding type can not be used, or <code>null</code> if it can be used.
+     */
+    public String getChannelBindingNotSupportedReason(SSLSession sslSession) {
         switch (channelBindingType) {
         case NONE:
             return null;
         case ENDP:
-            if (connection != null && connection.isConnected() && !connection.isSecureConnection()) {
-                return "channel binding type 'tls-server-end-point' (RFC 5929) requires a secure (TLS) connection";
+            if (sslSession == null) {
+                return "channel binding type 'tls-server-end-point' (RFC 5929) requires access to the TLS session of the connection";
+            }
+            try {
+                TLSUtils.getChannelBindingTlsServerEndPoint(sslSession);
+            } catch (SSLPeerUnverifiedException | CertificateEncodingException | NoSuchAlgorithmException e) {
+                return "channel binding type 'tls-server-end-point' (RFC 5929) is not possible: " + e;
             }
             return null;
         default:

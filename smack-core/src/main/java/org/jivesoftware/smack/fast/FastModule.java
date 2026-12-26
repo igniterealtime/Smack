@@ -188,7 +188,7 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
             }
         }
 
-        return htMechanism.getChannelBindingNotSupportedReason(connectionInternal.connection);
+        return htMechanism.getChannelBindingNotSupportedReason(connectionInternal.getSslSession());
     }
 
     /**
@@ -218,7 +218,7 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
             String mechanismName = htMechanism.getName();
             if (!serverMechanisms.contains(mechanismName)
                             || getConfigurationSkipReason(htMechanism) != null
-                            || htMechanism.getChannelBindingNotSupportedReason(connectionInternal.connection) != null) {
+                            || htMechanism.getChannelBindingNotSupportedReason(connectionInternal.getSslSession()) != null) {
                 continue;
             }
 

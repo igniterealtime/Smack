@@ -78,6 +78,8 @@ import org.jivesoftware.smack.sasl.sasl2.Sasl2AuthenticationHook;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Module;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2ModuleDescriptor;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.util.TLSUtils;
+import org.jivesoftware.smack.util.TlsTestUtil;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smack.xml.XmlPullParser;
 
@@ -104,9 +106,15 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
     private static final class MockConnectionInternal extends ModularXmppClientToServerConnectionInternal {
         private final List<Nonza> sentNonzas = new ArrayList<>();
         private final Queue<Function<Nonza, Nonza>> responseHandlers = new ArrayDeque<>();
+        private final SSLSession sslSession;
 
         private MockConnectionInternal(ModularXmppClientToServerConnection connection) {
+            this(connection, null);
+        }
+
+        private MockConnectionInternal(ModularXmppClientToServerConnection connection, SSLSession sslSession) {
             super(connection, null, null);
+            this.sslSession = sslSession;
         }
 
         void queueHandler(Function<Nonza, Nonza> handler) {
@@ -180,7 +188,7 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
 
         @Override
         public SSLSession getSslSession() {
-            return null;
+            return sslSession;
         }
 
         @SuppressWarnings("unchecked")
@@ -1154,6 +1162,79 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
 
     @Test
     public void testChannelBindingFastMechanismIsPreferred() throws Exception {
+        SSLSession sslSession = TlsTestUtil.createSslSession(TLSUtils.PROTO_TLSV1_3,
+                        TlsTestUtil.createCertificate("SHA256withRSA"));
+        // XEP-0484 § 6: "Channel binding mechanisms […] MUST be preferred by the client."
+        assertEquals("HT-SHA-256-ENDP", getRequestedFastMechanism(sslSession));
+    }
+
+    /**
+     * The channel binding data can not be computed without access to the TLS session, for example because WebSocket is
+     * used. A token for a mechanism that requires it would be of no use.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testChannelBindingFastMechanismRequiresTlsSession() throws Exception {
+        assertEquals("HT-SHA-512-NONE", getRequestedFastMechanism(null));
+    }
+
+    @Test
+    public void testChannelBindingFastMechanismRequiresSuitableCertificate() throws Exception {
+        SSLSession sslSession = TlsTestUtil.createSslSession(TLSUtils.PROTO_TLSV1_3,
+                        TlsTestUtil.createCertificate("Ed25519"));
+        assertEquals("HT-SHA-512-NONE", getRequestedFastMechanism(sslSession));
+    }
+
+    @Test
+    public void testStoredTokenForChannelBindingMechanismRequiresChannelBindingData() throws Exception {
+        assertStoredTokenForChannelBindingMechanismUsable(true, TlsTestUtil.createSslSession(TLSUtils.PROTO_TLSV1_3,
+                        TlsTestUtil.createCertificate("SHA256withRSA")));
+        assertStoredTokenForChannelBindingMechanismUsable(false, TlsTestUtil.createSslSession(TLSUtils.PROTO_TLSV1_3,
+                        TlsTestUtil.createCertificate("Ed25519")));
+        assertStoredTokenForChannelBindingMechanismUsable(false, null);
+    }
+
+    private static void assertStoredTokenForChannelBindingMechanismUsable(boolean expected, SSLSession sslSession)
+                    throws Exception {
+        var config = ModularXmppClientToServerConnectionConfiguration.builder()
+            .setUsernameAndPassword("alice", "secret")
+            .setXmppDomain("example.org")
+            .addModule(DummyTransportModuleDescriptor.class)
+            .with(FastModuleDescriptor.Builder.class)
+                .setFastToken(new FastToken("token", "HT-SHA-256-ENDP"))
+                .buildModule()
+            .build();
+
+        var connection = new ModularXmppClientToServerConnection(config);
+        FastModule connectionFastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
+        FastModule fastModule = new FastModule(connectionFastModule.getModuleDescriptor(),
+                        new MockConnectionInternal(connection, sslSession));
+
+        FastElements.Fast fastFeature = new FastElements.Fast(Collections.singletonList("HT-SHA-256-ENDP"), true);
+        Sasl2Feature sasl2Feature = new Sasl2Feature(
+            Arrays.asList("HT-SHA-256-ENDP", "ANONYMOUS"),
+            Collections.singletonList(fastFeature)
+        );
+
+        assertEquals(expected, fastModule.hasUsableToken(sasl2Feature));
+
+        // Exactly one of the mechanisms has to be skipped.
+        Sasl2AuthenticationHook hook = fastModule.getSasl2AuthenticationHook();
+        assertEquals(expected, hook.getSkipReason(SASLAuthentication.getRegisteredSASLMechanism("HT-SHA-256-ENDP"),
+                        sasl2Feature, config) == null);
+        assertEquals(expected, hook.getSkipReason(new SASLAnonymous(), sasl2Feature, config) != null);
+    }
+
+    /**
+     * Get the FAST mechanism for which a token is requested from a server announcing HT-SHA-512-NONE and
+     * HT-SHA-256-ENDP.
+     *
+     * @param sslSession the TLS session of the connection, or <code>null</code>.
+     * @return the name of the mechanism.
+     * @throws Exception if an exception occurs.
+     */
+    private static String getRequestedFastMechanism(SSLSession sslSession) throws Exception {
         // Ensure that HT-SHA-512-NONE is registered, as it has a higher priority than HT-SHA-256-ENDP.
         assertNotNull(SASLAuthentication.getRegisteredSASLMechanism("HT-SHA-512-NONE"));
 
@@ -1168,7 +1249,9 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             .build();
 
         var connection = new ModularXmppClientToServerConnection(config);
-        FastModule fastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
+        FastModule connectionFastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
+        FastModuleDescriptor fastModuleDescriptor = connectionFastModule.getModuleDescriptor();
+        FastModule fastModule = new FastModule(fastModuleDescriptor, new MockConnectionInternal(connection, sslSession));
 
         FastElements.Fast fastFeature = new FastElements.Fast(Arrays.asList("HT-SHA-512-NONE", "HT-SHA-256-ENDP"), true);
         Sasl2Feature sasl2Feature = new Sasl2Feature(
@@ -1180,7 +1263,6 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         var extensions = getAuthenticateExtensions(fastModule, sasl2Feature, loginContext);
         FastElements.RequestToken requestToken = getExtension(extensions, FastElements.RequestToken.class);
         assertNotNull(requestToken);
-        // XEP-0484 § 6: "Channel binding mechanisms […] MUST be preferred by the client."
-        assertEquals("HT-SHA-256-ENDP", requestToken.getMechanism());
+        return requestToken.getMechanism();
     }
 }
