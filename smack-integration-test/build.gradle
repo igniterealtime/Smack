@@ -11,7 +11,30 @@ application {
 	mainClass = 'org.igniterealtime.smack.inttest.SmackIntegrationTestFramework'
 }
 
+configurations {
+	// smack-java25 can only be used by Java 25 or higher. Hence it must not
+	// become a dependency of the published artifact, and it would not be
+	// compatible with the Java version of the other configurations.
+	java25Runtime {
+		canBeConsumed = false
+		canBeResolved = true
+		transitive = false
+		attributes {
+			attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+			attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25)
+		}
+	}
+}
+
+if (JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_25)) {
+	run {
+		classpath += configurations.java25Runtime
+	}
+}
+
 dependencies {
+	java25Runtime project(':smack-java25')
+
 	api project(':smack-java11-full')
 	api project(':smack-websocket-okhttp')
 	api project(':smack-resolver-dnsjava')
