@@ -55,6 +55,8 @@ import org.jivesoftware.smack.sasl.core.ScramSha256Mechanism;
 import org.jivesoftware.smack.sasl.core.ScramSha256PlusMechanism;
 import org.jivesoftware.smack.sasl.core.ScramSha512Mechanism;
 import org.jivesoftware.smack.sasl.core.ScramSha512PlusMechanism;
+import org.jivesoftware.smack.sasl.packet.SaslChannelBindingFeature;
+import org.jivesoftware.smack.sasl.packet.SaslChannelBindingFeatureProvider;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2ModuleDescriptor;
 import org.jivesoftware.smack.util.CloseableUtil;
 import org.jivesoftware.smack.util.FileUtils;
@@ -151,6 +153,8 @@ public final class SmackInitialization {
         ProviderManager.addExtensionProvider(Message.Body.ELEMENT, Message.Body.NAMESPACE, new BodyElementProvider());
         ProviderManager.addExtensionProvider(Message.Thread.ELEMENT, Message.Thread.NAMESPACE, new MessageThreadElementProvider());
         ProviderManager.addExtensionProvider(Message.Subject.ELEMENT, Message.Subject.NAMESPACE, new MessageSubjectElementProvider());
+
+        ProviderManager.addStreamFeatureProvider(SaslChannelBindingFeature.QNAME, SaslChannelBindingFeatureProvider.INSTANCE);
 
         ProviderManager.addNonzaProvider(SaslChallengeProvider.INSTANCE);
         ProviderManager.addNonzaProvider(SaslSuccessProvider.INSTANCE);
