@@ -46,6 +46,7 @@ import org.jivesoftware.smack.SmackException.SecurityRequiredByClientException;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.sasl.SASLErrorException;
 import org.jivesoftware.smack.sasl.core.SASLAnonymous;
+import org.jivesoftware.smack.test.util.ServerSslContext;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.TLSUtils;
 
@@ -63,7 +64,7 @@ public class XMPPTCPConnectionSecurityModeTest extends SmackTestSuite {
 
     @Test
     public void tlsIsRequiredAfterConnectionIsLostWhileConnecting() throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         tlsIsRequiredAfterFailedReconnect(sslContext, s -> {
             s.establishTls(sslContext);
             s.expectStreamOpen();
@@ -76,7 +77,7 @@ public class XMPPTCPConnectionSecurityModeTest extends SmackTestSuite {
 
     @Test
     public void tlsIsRequiredAfterConnectionIsLostDuringLogin() throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         tlsIsRequiredAfterFailedReconnect(sslContext, s -> {
             s.establishTls(sslContext);
             s.openStream(ScriptedServerConnection.MECHANISMS);
@@ -97,7 +98,7 @@ public class XMPPTCPConnectionSecurityModeTest extends SmackTestSuite {
 
     @Test
     public void tlsIsRequiredAfterAuthenticationWasRejected() throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         tlsIsRequiredAfterFailedReconnect(sslContext, s -> {
             s.establishTls(sslContext);
             s.rejectAuthentication();
@@ -117,7 +118,7 @@ public class XMPPTCPConnectionSecurityModeTest extends SmackTestSuite {
      */
     @Test
     public void tlsIsRequiredIfPreviousConnectionWasNotShutDown() throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         tlsIsRequiredAfterFailedReconnect(sslContext, s -> {
             s.establishTls(sslContext);
             s.openStream(ScriptedServerConnection.MECHANISMS);
@@ -237,7 +238,7 @@ public class XMPPTCPConnectionSecurityModeTest extends SmackTestSuite {
      */
     private static void previousConnectionEstablishesTlsLate(SecurityMode securityMode,
                     ScriptedServerConnection.Script serverScript, ClientScript clientScript) throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         final CompletableFuture<Thread> verifying = new CompletableFuture<>();
         final CountDownLatch verified = new CountDownLatch(1);
         final CountDownLatch tlsEstablished = new CountDownLatch(1);

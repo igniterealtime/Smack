@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -36,10 +35,6 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -52,7 +47,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 
@@ -71,6 +65,7 @@ import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.test.util.LogRecordCounter;
+import org.jivesoftware.smack.test.util.ServerSslContext;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.TLSUtils;
 
@@ -1985,7 +1980,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
      */
     @Test
     public void dataOfCompleteTlsRecordIsNotLostIfFollowedByIncompleteRecord() throws Exception {
-        final SSLContext serverSslContext = createServerSslContext();
+        final SSLContext serverSslContext = ServerSslContext.create();
 
         // The socket of the server, below its TLS layer.
         final HoldBackSocket plainSocket = new HoldBackSocket();
@@ -2059,7 +2054,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
      */
     @Test
     public void connectFailsIfHostnameVerificationFails() throws Exception {
-        final SSLContext serverSslContext = createServerSslContext();
+        final SSLContext serverSslContext = ServerSslContext.create();
 
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             FutureTask<SSLSocket> server = acceptAndEstablishTls(serverSocket, serverSslContext);
@@ -2147,46 +2142,6 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 heldBackData.reset();
                 return data;
             }
-        }
-    }
-
-    /**
-     * Create the SSL context of a test server, with a self-signed certificate which is created by the keytool of the
-     * JDK that runs the test. The test is skipped if there is no keytool.
-     *
-     * @return the SSL context.
-     * @throws Exception if an exception occurs.
-     */
-    static SSLContext createServerSslContext() throws Exception {
-        final Path keytool = Paths.get(System.getProperty("java.home"), "bin", "keytool");
-        assumeTrue(Files.isExecutable(keytool), "The keytool of the JDK is required to create a certificate");
-
-        final String password = "password";
-        final Path directory = Files.createTempDirectory("smack-tcp-test");
-        final Path keyStoreFile = directory.resolve("keystore.p12");
-        try {
-            Process process = new ProcessBuilder(keytool.toString(), "-genkeypair", "-alias", "server", "-keyalg", "EC",
-                            "-dname", "CN=example.org", "-validity", "2", "-storetype", "PKCS12", "-keystore",
-                            keyStoreFile.toString(), "-storepass", password, "-keypass", password)
-                            .redirectErrorStream(true)
-                            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                            .start();
-            assertTrue(process.waitFor(60, TimeUnit.SECONDS), "keytool did not terminate");
-            assertEquals(0, process.exitValue(), "keytool failed");
-
-            KeyStore keyStore = KeyStore.getInstance("PKCS12");
-            try (InputStream inputStream = Files.newInputStream(keyStoreFile)) {
-                keyStore.load(inputStream, password.toCharArray());
-            }
-            KeyManagerFactory keyManagerFactory = KeyManagerFactory.getInstance(
-                            KeyManagerFactory.getDefaultAlgorithm());
-            keyManagerFactory.init(keyStore, password.toCharArray());
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(keyManagerFactory.getKeyManagers(), null, null);
-            return sslContext;
-        } finally {
-            Files.deleteIfExists(keyStoreFile);
-            Files.deleteIfExists(directory);
         }
     }
 

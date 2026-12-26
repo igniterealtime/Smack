@@ -52,6 +52,7 @@ import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.sm.StreamManagementModule;
 import org.jivesoftware.smack.sm.StreamManagementModuleDescriptor;
+import org.jivesoftware.smack.test.util.ServerSslContext;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.TLSUtils;
 
@@ -112,7 +113,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
         "</stream:stream>",
     })
     public void unacknowledgedStanzasAreKept(String elements) throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             XMPPTCPConnection connection = createXmppTcpConnection(serverSocket, ACCEPT_ALL);
             try {
@@ -144,7 +145,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
         "</stream:stream>",
     })
     public void unacknowledgedStanzasAreKeptWithoutResumption(String elements) throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             XMPPTCPConnection connection = createXmppTcpConnection(serverSocket, ACCEPT_ALL);
             try {
@@ -217,7 +218,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
     @ParameterizedTest
     @EnumSource(ConnectionType.class)
     public void securedConnectionIsNotDisconnectedByEarlierClosedStream(ConnectionType connectionType) throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             AbstractXMPPConnection connection = connectionType.create(serverSocket, ACCEPT_ALL);
             connection.setReplyTimeout(30_000);
@@ -259,7 +260,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
     @ParameterizedTest
     @EnumSource(ConnectionType.class)
     public void closedStreamOfSecuredConnectionIsOrderlyDisconnect(ConnectionType connectionType) throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             AbstractXMPPConnection connection = connectionType.create(serverSocket, ACCEPT_ALL);
             connection.setReplyTimeout(30_000);
@@ -310,7 +311,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
      */
     @Test
     public void stanzaSentWhileReconnectingIsWithheld() throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             XMPPTCPConnection connection = createXmppTcpConnection(serverSocket, ACCEPT_ALL);
             try {
@@ -347,7 +348,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
         "</stream:stream>",
     })
     public void stanzasOfModularConnectionAreWithheld(String elements) throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             ModularXmppClientToServerConnectionConfiguration.Builder builder = configure(
                             ModularXmppClientToServerConnectionConfiguration.builder(), serverSocket, ACCEPT_ALL);
@@ -433,7 +434,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
      */
     @Test
     public void stanzaHeldByPreviousWriterIsWithheld() throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             XMPPTCPConnection connection = createXmppTcpConnection(serverSocket, ACCEPT_ALL);
             final CompletableFuture<Void> deferring = new CompletableFuture<>();
@@ -474,7 +475,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
      */
     @Test
     public void deferredStanzaIsSentOnDisconnect() throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             XMPPTCPConnection connection = createXmppTcpConnection(serverSocket, ACCEPT_ALL);
             final CompletableFuture<Void> deferring = new CompletableFuture<>();
@@ -510,7 +511,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
      */
     @Test
     public void ackRequestIsAnsweredAfterAckWasWithheld() throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             XMPPTCPConnection connection = createXmppTcpConnection(serverSocket, ACCEPT_ALL);
             try {
@@ -546,7 +547,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
     @ParameterizedTest
     @EnumSource(value = SecurityMode.class, names = { "required", "ifpossible" })
     public void stanzasLeftInQueueAreNotSentByNextConnection(SecurityMode securityMode) throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             XMPPTCPConnection connection = new XMPPTCPConnection(
                             configure(XMPPTCPConnectionConfiguration.builder(), serverSocket, ACCEPT_ALL)
@@ -637,7 +638,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
         // The quotes of the last attribute are closed by the first attribute of the stream open received via TLS.
         final String plainText = "<stream:stream xmlns:stream='http://etherx.jabber.org/streams' xmlns=\"jabber:client'>"
                         + "<message from='bob@example.org/x'><body>Hi</body></message><x y='\" ";
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             AbstractXMPPConnection connection = connectionType.create(serverSocket, ACCEPT_ALL);
             connection.setReplyTimeout(30_000);
@@ -668,7 +669,7 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
     @ParameterizedTest
     @EnumSource(ConnectionType.class)
     public void tlsIsNotEstablishedBeforeHostnameIsVerified(ConnectionType connectionType) throws Exception {
-        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        final SSLContext sslContext = ServerSslContext.create();
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             final CompletableFuture<Void> verifying = new CompletableFuture<>();
             final CompletableFuture<Void> verified = new CompletableFuture<>();
