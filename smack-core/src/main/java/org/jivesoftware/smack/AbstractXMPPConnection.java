@@ -1188,8 +1188,8 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
             setCurrentConnectionExceptionAndNotify(exception);
 
             // Closes the connection temporary. A if the connection supports stream management, then a reconnection is
-            // possible. Note that a connection listener of e.g. XMPPTCPConnection will drop the SM state in
-            // case the Exception is a StreamErrorException.
+            // possible. Note that XMPPTCPConnection may drop the SM state if there was a stream error, and that a
+            // connection listener of it does so in case the exception is a StreamManagementException.
             instantShutdown();
 
             for (StanzaCollector collector : collectors) {

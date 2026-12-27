@@ -210,6 +210,17 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
     private volatile boolean smEnabledSyncPoint;
 
     /**
+     * Set once the client requested to resume the previous stream, or to enable stream management, on the current stream.
+     * Until then, the stream management state belongs to the previous stream.
+     */
+    private boolean smRequestedOnCurrentStream;
+
+    /**
+     * Set by the reader thread if the connection is about to be shut down because of a stream error.
+     */
+    private volatile boolean streamErrorReceived;
+
+    /**
      * The client's preferred maximum resumption time in seconds.
      */
     private int smClientMaxResumptionTime = -1;
@@ -307,7 +318,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         addConnectionListener(new ConnectionListener() {
             @Override
             public void connectionClosedOnError(Exception e) {
-                if (e instanceof XMPPException.StreamErrorException || e instanceof StreamManagementException) {
+                if (e instanceof StreamManagementException) {
                     dropSmState();
                 }
             }
@@ -402,6 +413,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         smResumptionFailed = null;
         if (isSmResumptionPossible()) {
             smResumedSyncPoint = SyncPointState.request_sent;
+            smRequestedOnCurrentStream = true;
             sendNonza(new Resume(clientHandledStanzasCount, smSessionId));
             waitForConditionOrThrowConnectionException(() -> smResumedSyncPoint == SyncPointState.successful || smResumptionFailed != null, "resume previous stream");
             if (smResumedSyncPoint == SyncPointState.successful) {
@@ -442,6 +454,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         if (isSmAvailable() && useSm) {
             // Remove what is maybe left from previously stream managed sessions
             serverHandledStanzasCount = 0;
+            smRequestedOnCurrentStream = true;
             sendNonza(new Enable(useSmResumption, smClientMaxResumptionTime));
             // XEP-198 3. Enabling Stream Management. If the server response to 'Enable' is 'Failed'
             // then this is a non recoverable error and we therefore throw an exception.
@@ -542,6 +555,10 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             LOGGER.log(Level.FINE, "Interrupted while waiting for reader and writer threads to terminate", e);
         }
 
+        if (streamErrorReceived) {
+            updateSmStateAfterStreamError();
+        }
+
         if (disconnectedButResumeable) {
             // This is only reset by a successful login. So the connection which is shut down here either was already shut
             // down, or it is the one of a failed attempt to reconnect. What is left of the stream management state belongs
@@ -577,6 +594,29 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         writer = null;
 
         initState();
+    }
+
+    /**
+     * A stream error terminates the stream, and with it the stream management session. But only if this session belongs to
+     * the stream which was terminated.
+     */
+    private void updateSmStateAfterStreamError() {
+        if (!smRequestedOnCurrentStream) {
+            // The state belongs to the previous stream, which can still be resumed. An example is a server which is about
+            // to shut down, and hence terminates every new stream right away.
+            return;
+        }
+
+        if (smResumedSyncPoint == SyncPointState.request_sent && smResumptionFailed == null) {
+            // Assume that the server terminated the stream in response to the request to resume the previous one. Do not
+            // request this again, as otherwise every further attempt to log in could fail the same way. But keep the
+            // unacknowledged stanzas, so that they are sent once a new stream is established.
+            smSessionId = null;
+            return;
+        }
+
+        // This includes the unacknowledged stanzas, as one of them may be the reason for the stream error.
+        dropSmState();
     }
 
     private interface SmAckAction<E extends Exception> {
@@ -697,6 +737,9 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
      */
     private void initConnection() throws IOException, InterruptedException {
         compressionHandler = null;
+
+        smRequestedOnCurrentStream = false;
+        streamErrorReceived = false;
 
         // Set the reader and writer instance variables
         initReaderAndWriter();
@@ -1177,6 +1220,12 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                     // because the connection got lost while the remainder of an unparsable stanza was skipped.
                     // Report the I/O exception itself, like the ones which are thrown while reading other elements.
                     connectionException = ((UncheckedIOException) e).getCause();
+                }
+
+                if (e instanceof StreamErrorException) {
+                    // Set this before the error is reported, as the connection may be shut down by the thread which waits
+                    // for connect() or login().
+                    streamErrorReceived = true;
                 }
 
                 // Close the connection and notify connection listeners of the error.
