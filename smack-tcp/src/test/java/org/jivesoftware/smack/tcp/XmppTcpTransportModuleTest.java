@@ -591,7 +591,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
      * @return the SSL context.
      * @throws Exception if an exception occurs.
      */
-    private static SSLContext createServerSslContext() throws Exception {
+    static SSLContext createServerSslContext() throws Exception {
         final Path keytool = Paths.get(System.getProperty("java.home"), "bin", "keytool");
         assumeTrue(Files.isExecutable(keytool), "The keytool of the JDK is required to create a certificate");
 
