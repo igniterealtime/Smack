@@ -1146,6 +1146,9 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                             // did re-start the queue again, causing this writer to assume that the queue is not
                             // shutdown, which results in a call to disconnect().
                             final boolean queueWasShutdown = packetWriter.queue.isShutdown();
+                            if (!queueWasShutdown) {
+                                throwIfStreamClosedBeforeTls();
+                            }
                             closingStreamReceived = true;
                             notifyWaitingThreads();
 

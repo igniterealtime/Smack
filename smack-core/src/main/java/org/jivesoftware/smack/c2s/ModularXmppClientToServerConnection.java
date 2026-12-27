@@ -753,6 +753,15 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     }
 
     private void onStreamClosed() {
+        if (!outgoingElementsQueue.isShutdown()) {
+            try {
+                throwIfStreamClosedBeforeTls();
+            } catch (SecurityRequiredByClientException e) {
+                notifyConnectionError(e);
+                return;
+            }
+        }
+
         closingStreamReceived = true;
         notifyWaitingThreads();
 

@@ -951,6 +951,20 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
                         + "' element qualified by '" + namespace + "' before TLS was established");
     }
 
+    /**
+     * Throw if the closing stream element, which was just received, must not cause an orderly shutdown of the connection.
+     * This is the case if TLS is required, see {@link SecurityMode#required}, but not established. Closing the stream is
+     * then a connection error, as it is unknown if it was the server who closed it.
+     *
+     * @throws SecurityRequiredByClientException if the closing stream element must be handled as connection error.
+     */
+    protected final void throwIfStreamClosedBeforeTls() throws SecurityRequiredByClientException {
+        if (isTlsRequiredButNotEstablished()) {
+            throw new SecurityRequiredByClientException(
+                            "SSL/TLS required by client, but the stream was closed before TLS was established");
+        }
+    }
+
     @Override
     public final void sendStanza(Stanza stanza) throws NotConnectedException, InterruptedException {
         stanza = preSendStanza(stanza);
