@@ -184,6 +184,22 @@ artifacts {
 	testRuntime testsJar
 }
 
+// Do not publish the test fixtures. Otherwise their dependencies, for
+// example JUnit and Mockito, show up as (optional) compile scope
+// dependencies in the POMs of all subprojects.
+afterEvaluate {
+	// The sources variant is added late by gradle-maven-publish-plugin,
+	// hence this needs to be done in afterEvaluate.
+	[
+		'testFixturesApiElements',
+		'testFixturesRuntimeElements',
+		'testFixturesSourcesElements',
+	].each {
+		components.java.withVariantsFromConfiguration(configurations[it]) {
+			skip()
+		}
+	}
+}
 
 mavenPublishing {
 	publishToMavenCentral()
