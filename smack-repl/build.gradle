@@ -36,6 +36,12 @@ scala {
 tasks.withType(ScalaCompile).configureEach {
     // Without this, Gradle would make Scala generate code for Java 8.
     scalaCompileOptions.additionalParameters = ['-java-output-version:17']
+
+    // Zinc uses sun.misc.Unsafe via net.openhft:zero-allocation-hashing,
+    // which causes a warning since Java 24.
+    if (JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_24)) {
+        scalaCompileOptions.forkOptions.jvmArgs = ['--sun-misc-unsafe-memory-access=allow']
+    }
 }
 
 dependencies {
