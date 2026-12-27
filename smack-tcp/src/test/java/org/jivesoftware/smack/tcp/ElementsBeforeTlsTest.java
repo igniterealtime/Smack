@@ -19,6 +19,7 @@ package org.jivesoftware.smack.tcp;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -31,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -40,6 +42,7 @@ import javax.net.ssl.SSLContext;
 import org.jivesoftware.smack.AbstractXMPPConnection;
 import org.jivesoftware.smack.ConnectionConfiguration;
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.SmackException.SecurityRequiredByClientException;
@@ -90,8 +93,8 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
     }
 
     /**
-     * The unacknowledged stanzas must neither be sent nor get lost, no matter which stream management elements are
-     * received before TLS is established. They are sent once the stream is resumed.
+     * The unacknowledged stanzas must neither be sent nor get lost, no matter what is received before TLS is
+     * established. They are sent once the stream is resumed.
      *
      * @param elements the elements the server sends after it opened the stream.
      * @throws Exception if an exception occurs.
@@ -103,6 +106,8 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
         "<a xmlns='urn:xmpp:sm:3' h='1'/>",
         "<r xmlns='urn:xmpp:sm:3'/>",
         "<failed xmlns='urn:xmpp:sm:3'/>",
+        ScriptedServerConnection.STREAM_ERROR,
+        "</stream:stream>",
     })
     public void unacknowledgedStanzasAreKept(String elements) throws Exception {
         final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
@@ -122,6 +127,177 @@ public class ElementsBeforeTlsTest extends SmackTestSuite {
                 connection.instantShutdown();
             }
         }
+    }
+
+    /**
+     * If the previous stream can not be resumed, then its unacknowledged stanzas are sent once a new stream is established,
+     * no matter how a stream was terminated in between, before TLS was established.
+     *
+     * @param elements what the server sends after it opened the stream.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        ScriptedServerConnection.STREAM_ERROR,
+        "</stream:stream>",
+    })
+    public void unacknowledgedStanzasAreKeptWithoutResumption(String elements) throws Exception {
+        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            XMPPTCPConnection connection = createXmppTcpConnection(serverSocket, ACCEPT_ALL);
+            try {
+                FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> {
+                    s.establishTls(sslContext);
+                    s.loginWithoutSmResumption();
+                });
+                connection.connect();
+                connection.login();
+                Message message = createMessage(connection);
+                connection.sendStanza(message);
+                try (ScriptedServerConnection serverConnection = server.get(30, TimeUnit.SECONDS)) {
+                    serverConnection.expect(message.getStanzaId());
+                }
+                XMPPTCPConnectionReconnectTest.awaitDisconnected(connection);
+                assertFalse(connection.isDisconnectedButSmResumptionPossible());
+
+                CompletableFuture<String> sent = acceptWithoutTls(serverSocket, s -> s.send(elements));
+                assertThrows(SmackException.class, () -> connection.connect());
+                assertOnlyStreamOpen(sent.get(30, TimeUnit.SECONDS));
+
+                server = ScriptedServerConnection.accept(serverSocket, s -> {
+                    s.establishTls(sslContext);
+                    s.loginWithoutSmResumption();
+                    s.expect(message.getStanzaId());
+                });
+                connection.connect();
+                connection.login();
+                server.get(30, TimeUnit.SECONDS).close();
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * If the stream is closed before TLS is established, then this is a connection error. It must not look like an orderly
+     * disconnect, as the reconnection manager would give up on the connection.
+     *
+     * @param connectionType the type of the connection.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(ConnectionType.class)
+    public void closedStreamIsConnectionError(ConnectionType connectionType) throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            AbstractXMPPConnection connection = connectionType.create(serverSocket, ACCEPT_ALL);
+            connection.setReplyTimeout(30_000);
+            CompletableFuture<Exception> closed = getConnectionClosedFuture(connection);
+            try {
+                CompletableFuture<String> sent = acceptWithoutTls(serverSocket, s -> s.send("</stream:stream>"));
+                SmackException exception = assertThrows(SmackException.class, () -> connection.connect());
+                assertInstanceOf(SecurityRequiredByClientException.class, exception.getCause());
+                assertOnlyStreamOpen(sent.get(30, TimeUnit.SECONDS));
+                assertFalse(connection.isConnected());
+                assertInstanceOf(SecurityRequiredByClientException.class, closed.get(30, TimeUnit.SECONDS));
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * If the stream is closed, without TLS, right after the server accepted the request for TLS, then this must not cause
+     * the connection to be disconnected once it is secured.
+     *
+     * @param connectionType the type of the connection.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(ConnectionType.class)
+    public void securedConnectionIsNotDisconnectedByEarlierClosedStream(ConnectionType connectionType) throws Exception {
+        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            AbstractXMPPConnection connection = connectionType.create(serverSocket, ACCEPT_ALL);
+            connection.setReplyTimeout(30_000);
+            CompletableFuture<Exception> closed = getConnectionClosedFuture(connection);
+            try {
+                FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> {
+                    s.openStream(ScriptedServerConnection.STARTTLS);
+                    s.proceedWithTls(sslContext, "</stream:stream>");
+                    s.openStream(ScriptedServerConnection.MECHANISMS);
+                });
+                switch (connectionType) {
+                case xmppTcpConnection:
+                    // Discards everything that was received before TLS.
+                    connection.connect();
+                    server.get(30, TimeUnit.SECONDS);
+                    assertThrows(TimeoutException.class, () -> closed.get(500, TimeUnit.MILLISECONDS));
+                    assertTrue(connection.isConnected());
+                    server.get().close();
+                    break;
+                case modular:
+                    // Already processed it when TLS is initiated.
+                    SmackException exception = assertThrows(SmackException.class, () -> connection.connect());
+                    assertInstanceOf(SecurityRequiredByClientException.class, exception.getCause());
+                    assertInstanceOf(SecurityRequiredByClientException.class, closed.get(30, TimeUnit.SECONDS));
+                    break;
+                }
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * If the server closes the stream after TLS was established, then this is an orderly disconnect.
+     *
+     * @param connectionType the type of the connection.
+     * @throws Exception if an exception occurs.
+     */
+    @ParameterizedTest
+    @EnumSource(ConnectionType.class)
+    public void closedStreamOfSecuredConnectionIsOrderlyDisconnect(ConnectionType connectionType) throws Exception {
+        final SSLContext sslContext = XmppTcpTransportModuleTest.createServerSslContext();
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            AbstractXMPPConnection connection = connectionType.create(serverSocket, ACCEPT_ALL);
+            connection.setReplyTimeout(30_000);
+            CompletableFuture<Exception> closed = getConnectionClosedFuture(connection);
+            try {
+                FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> {
+                    s.establishTls(sslContext);
+                    s.openStream(ScriptedServerConnection.MECHANISMS);
+                });
+                connection.connect();
+                try (ScriptedServerConnection serverConnection = server.get(30, TimeUnit.SECONDS)) {
+                    serverConnection.send("</stream:stream>");
+                    assertNull(closed.get(30, TimeUnit.SECONDS));
+                }
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * Get notified once the connection is closed.
+     *
+     * @param connection the connection.
+     * @return a future which is completed with the connection error, or with <code>null</code> if the connection was
+     *         disconnected orderly.
+     */
+    private static CompletableFuture<Exception> getConnectionClosedFuture(AbstractXMPPConnection connection) {
+        final CompletableFuture<Exception> closed = new CompletableFuture<>();
+        connection.addConnectionListener(new ConnectionListener() {
+            @Override
+            public void connectionClosed() {
+                closed.complete(null);
+            }
+            @Override
+            public void connectionClosedOnError(Exception e) {
+                closed.complete(e);
+            }
+        });
+        return closed;
     }
 
     /**

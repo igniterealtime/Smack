@@ -16,7 +16,9 @@
  */
 package org.jivesoftware.smack.tcp;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,9 +35,12 @@ import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.ReconnectionManager;
 import org.jivesoftware.smack.SmackException;
+import org.jivesoftware.smack.SmackException.AlreadyConnectedException;
 import org.jivesoftware.smack.XMPPConnection;
+import org.jivesoftware.smack.XMPPException.StreamErrorException;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.sasl.SASLErrorException;
+import org.jivesoftware.smack.sm.StreamManagementException;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
 import org.junit.jupiter.api.Test;
@@ -238,6 +243,252 @@ public class XMPPTCPConnectionReconnectTest extends SmackTestSuite {
                 connection.instantShutdown();
             }
         }
+    }
+
+    /**
+     * A server may terminate every new stream, for example because it is about to shut down. This does not affect the stream
+     * that was lost before.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorOnNewStreamDoesNotAffectPreviousStream() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            XMPPTCPConnection connection = createConnection(serverSocket);
+            try {
+                Message message = loginAndLoseConnectionWithUnacknowledgedStanza(connection, serverSocket);
+
+                FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> {
+                    s.expectStreamOpen();
+                    s.sendStreamOpenWithoutFeatures();
+                    s.send(ScriptedServerConnection.STREAM_ERROR);
+                });
+                SmackException exception = assertThrows(SmackException.class, () -> connection.connect());
+                assertInstanceOf(StreamErrorException.class, exception.getCause());
+                server.get(30, TimeUnit.SECONDS).close();
+                assertDisconnectedButResumable(connection);
+
+                server = ScriptedServerConnection.accept(serverSocket, s -> {
+                    s.loginAndResume(SM_ID);
+                    s.expect(message.getStanzaId());
+                });
+                connection.connect();
+                connection.login();
+                assertTrue(connection.streamWasResumed());
+
+                // This connection is lost without a stream error, hence the stream can be resumed again.
+                server.get(30, TimeUnit.SECONDS).close();
+                awaitDisconnected(connection);
+                assertDisconnectedButResumable(connection);
+
+                server = ScriptedServerConnection.accept(serverSocket, s -> {
+                    s.loginAndResume(SM_ID);
+                    s.expect(message.getStanzaId());
+                });
+                connection.connect();
+                connection.login();
+                assertTrue(connection.streamWasResumed());
+                server.get(30, TimeUnit.SECONDS).close();
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * If the server terminates the stream after the client requested to resume the previous one, then this is not requested
+     * again. But the unacknowledged stanzas are sent via the next stream.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void resumptionIsNotRequestedAgainAfterStreamError() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            XMPPTCPConnection connection = createConnection(serverSocket);
+            try {
+                Message message = loginAndLoseConnectionWithUnacknowledgedStanza(connection, serverSocket);
+
+                FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> {
+                    s.loginAndExpectResume(SM_ID);
+                    s.send(ScriptedServerConnection.STREAM_ERROR);
+                });
+                connection.connect();
+                assertThrows(SmackException.class, () -> connection.login());
+                server.get(30, TimeUnit.SECONDS).close();
+                awaitDisconnected(connection);
+                assertFalse(connection.isDisconnectedButSmResumptionPossible());
+
+                server = ScriptedServerConnection.accept(serverSocket, s -> {
+                    s.login("another");
+                    s.expect(message.getStanzaId());
+                });
+                connection.connect();
+                connection.login();
+                assertFalse(connection.streamWasResumed());
+                server.get(30, TimeUnit.SECONDS).close();
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * If the server terminates a stream with stream management enabled, then the unacknowledged stanzas are not sent again,
+     * as one of them may be the reason. See SMACK-696.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorEndsStreamManagementSession() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            XMPPTCPConnection connection = createConnection(serverSocket);
+            try {
+                FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> s.login(SM_ID));
+                connection.connect();
+                connection.login();
+                Message message = sendMessage(connection);
+                assertStreamErrorEndsSession(connection, serverSocket, server, message);
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * The same applies if the stanza was sent again because the stream was resumed. Otherwise the client could end up in a
+     * loop.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorEndsResumedStreamManagementSession() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            XMPPTCPConnection connection = createConnection(serverSocket);
+            try {
+                Message message = loginAndLoseConnectionWithUnacknowledgedStanza(connection, serverSocket);
+
+                FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> s.loginAndResume(SM_ID));
+                connection.connect();
+                connection.login();
+                assertTrue(connection.streamWasResumed());
+                assertStreamErrorEndsSession(connection, serverSocket, server, message);
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * The same applies if the session was established after the server refused to resume the previous one.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamErrorEndsStreamManagementSessionAfterRefusedResumption() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            XMPPTCPConnection connection = createConnection(serverSocket);
+            try {
+                loginAndLoseConnection(connection, serverSocket);
+
+                FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket,
+                                s -> s.loginAndRefuseResumption(SM_ID, "second"));
+                connection.connect();
+                connection.login();
+                assertFalse(connection.streamWasResumed());
+                Message message = sendMessage(connection);
+                assertStreamErrorEndsSession(connection, serverSocket, server, message);
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * Let the server send a stream error once it received the message, and assert that the message is not sent again.
+     */
+    private static void assertStreamErrorEndsSession(XMPPTCPConnection connection, ServerSocket serverSocket,
+                    FutureTask<ScriptedServerConnection> server, Message message) throws Exception {
+        try (ScriptedServerConnection serverConnection = server.get(30, TimeUnit.SECONDS)) {
+            serverConnection.expect(message.getStanzaId());
+            serverConnection.send(ScriptedServerConnection.STREAM_ERROR);
+            awaitDisconnected(connection);
+        }
+        assertFalse(connection.isDisconnectedButSmResumptionPossible());
+
+        FutureTask<ScriptedServerConnection> nextServer = ScriptedServerConnection.accept(serverSocket, s -> s.login("another"));
+        connection.connect();
+        // There is nothing left that could be resumed, hence the connection is just an ordinary connected one.
+        assertThrows(AlreadyConnectedException.class, () -> connection.connect());
+        connection.login();
+        assertFalse(connection.streamWasResumed());
+        try (ScriptedServerConnection serverConnection = nextServer.get(30, TimeUnit.SECONDS)) {
+            assertEquals("", serverConnection.readAvailable());
+        }
+    }
+
+    /**
+     * If the server resumed another stream than the requested one, then the client must not request it again and again.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void resumptionIsNotRequestedAgainAfterWrongStreamWasResumed() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            XMPPTCPConnection connection = createConnection(serverSocket);
+            try {
+                loginAndLoseConnection(connection, serverSocket);
+
+                // The listeners are invoked in the order they were added, hence the one of the connection comes first.
+                CompletableFuture<Void> closed = new CompletableFuture<>();
+                connection.addConnectionListener(new ConnectionListener() {
+                    @Override
+                    public void connectionClosedOnError(Exception e) {
+                        if (e instanceof StreamManagementException) {
+                            closed.complete(null);
+                        }
+                    }
+                });
+                FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> {
+                    s.loginAndExpectResume(SM_ID);
+                    s.send("<resumed xmlns='urn:xmpp:sm:3' h='0' previd='wrong'/>");
+                });
+                connection.connect();
+                assertThrows(SmackException.class, () -> connection.login());
+                closed.get(30, TimeUnit.SECONDS);
+                server.get(30, TimeUnit.SECONDS).close();
+
+                server = ScriptedServerConnection.accept(serverSocket, s -> s.login("another"));
+                connection.connect();
+                connection.login();
+                assertFalse(connection.streamWasResumed());
+                server.get(30, TimeUnit.SECONDS).close();
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    private static Message sendMessage(XMPPTCPConnection connection) throws Exception {
+        Message message = connection.getStanzaFactory().buildMessageStanza()
+                        .to("bob@example.org")
+                        .setBody("Not acknowledged")
+                        .build();
+        connection.sendStanza(message);
+        return message;
+    }
+
+    private static Message loginAndLoseConnectionWithUnacknowledgedStanza(XMPPTCPConnection connection,
+                    ServerSocket serverSocket) throws Exception {
+        FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> s.login(SM_ID));
+        connection.connect();
+        connection.login();
+        Message message = sendMessage(connection);
+        try (ScriptedServerConnection serverConnection = server.get(30, TimeUnit.SECONDS)) {
+            serverConnection.expect(message.getStanzaId());
+        }
+        awaitDisconnected(connection);
+        assertDisconnectedButResumable(connection);
+        return message;
     }
 
     private static void loginAndLoseConnection(XMPPTCPConnection connection, ServerSocket serverSocket)

@@ -43,6 +43,7 @@ final class ScriptedServerConnection implements Closeable {
     static final String MECHANISMS = "<mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'>"
                     + "<mechanism>ANONYMOUS</mechanism></mechanisms>";
     static final String SASL_FAILURE = "<failure xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><not-authorized/></failure>";
+    static final String STREAM_ERROR = "<stream:error><conflict xmlns='urn:ietf:params:xml:ns:xmpp-streams'/></stream:error>";
     static final String BIND_AND_SM = "<bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'/><sm xmlns='urn:xmpp:sm:3'/>";
 
     private static final String STREAM_OPEN = "<stream:stream xmlns='jabber:client'"
@@ -226,13 +227,28 @@ final class ScriptedServerConnection implements Closeable {
      */
     void login(String smId) throws IOException {
         loginWithoutSm();
+        enableSm(smId);
+    }
+
+    private void enableSm(String smId) throws IOException {
         expect("<enable");
         expect(">");
         send("<enabled xmlns='urn:xmpp:sm:3' id='" + smId + "' resume='true'/>");
     }
 
+    void loginWithoutSmResumption() throws IOException {
+        loginWithoutSm();
+        expect("<enable");
+        expect(">");
+        send("<enabled xmlns='urn:xmpp:sm:3'/>");
+    }
+
     void loginWithoutSm() throws IOException {
         authenticate();
+        bind();
+    }
+
+    private void bind() throws IOException {
         String bindRequest = expect("</iq>");
         int idStart = bindRequest.indexOf(" id='") + " id='".length();
         String id = bindRequest.substring(idStart, bindRequest.indexOf('\'', idStart));
@@ -247,13 +263,31 @@ final class ScriptedServerConnection implements Closeable {
      * @throws IOException if an I/O error occurs.
      */
     void loginAndResume(String smId) throws IOException {
+        loginAndExpectResume(smId);
+        send("<resumed xmlns='urn:xmpp:sm:3' h='0' previd='" + smId + "'/>");
+    }
+
+    /**
+     * Let the client log in, refuse to resume a stream, and let the client enable stream management with a new one.
+     *
+     * @param smId the ID of the stream the client wants to resume.
+     * @param newSmId the ID of the new stream.
+     * @throws IOException if an I/O error occurs.
+     */
+    void loginAndRefuseResumption(String smId, String newSmId) throws IOException {
+        loginAndExpectResume(smId);
+        send("<failed xmlns='urn:xmpp:sm:3'><item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></failed>");
+        bind();
+        enableSm(newSmId);
+    }
+
+    void loginAndExpectResume(String smId) throws IOException {
         authenticate();
         expect("<resume");
         String resume = expect(">");
         if (!resume.contains("previd='" + smId + "'")) {
             throw new IOException("The client wants to resume another stream: " + resume);
         }
-        send("<resumed xmlns='urn:xmpp:sm:3' h='0' previd='" + smId + "'/>");
     }
 
     /**
