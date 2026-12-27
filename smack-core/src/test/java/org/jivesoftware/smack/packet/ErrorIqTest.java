@@ -421,4 +421,16 @@ public class ErrorIqTest extends SmackTestSuite {
             connection.disconnect();
         }
     }
+
+    @Test
+    public void builderDoesNotAffectTypeOfOtherIqs() {
+        StanzaError error = StanzaError.getBuilder(StanzaError.Condition.bad_request).build();
+        ErrorIQ errorIq = ErrorIQ.builder(error).build();
+        assertEquals(IQ.Type.error, errorIq.getType());
+
+        // Must use the constructor of IQ which is not given any IqData.
+        IQ otherIq = new SimpleIQ("test", "urn:example:test") {
+        };
+        assertEquals(IQ.Type.get, otherIq.getType());
+    }
 }
