@@ -137,14 +137,14 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
     /**
      * The socket which is used for this connection.
      */
-    private Socket socket;
+    private volatile Socket socket;
 
     /**
      *
      */
     private boolean disconnectedButResumeable = false;
 
-    private SSLSocket secureSocket;
+    private volatile SSLSocket secureSocket;
 
     /**
      * Protected access level because of unit test purposes
@@ -957,6 +957,8 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                 while (!done) {
                     switch (eventType) {
                     case START_ELEMENT:
+                        throwIfProcessingNotAllowed(parser);
+
                         final String name = parser.getName();
                         final String namespace = parser.getNamespace();
 
@@ -1255,6 +1257,11 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
          */
         private boolean shouldBundleAndDefer;
 
+        /**
+         * The most recent bundle and defer period of the writer thread, or <code>null</code>.
+         */
+        private volatile BundleAndDefer currentBundleAndDefer;
+
         private boolean running;
 
         /**
@@ -1275,6 +1282,8 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             } else {
                 stanzasToResend.clear();
                 stanzaWaitingForAcks = null;
+                // What is left of the previous stream would be written ahead of the stream open.
+                queue.clear();
             }
 
             queue.start();
@@ -1309,6 +1318,14 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             }
         }
 
+        private void throwNotConnectedExceptionIfSendingNotPossible(Element element) throws NotConnectedException {
+            throwNotConnectedExceptionIfDoneAndResumptionNotPossible();
+            // If there is a resumable stream, then the writer withholds the element.
+            if (!isSendingAllowed(element) && !isSmResumptionPossible()) {
+                throw new NotConnectedException(XMPPTCPConnection.this, "TLS is required, but not established yet");
+            }
+        }
+
         /**
          * Sends the specified element to the server.
          *
@@ -1317,7 +1334,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
          * @throws InterruptedException if the calling thread was interrupted.
          */
         protected void sendStreamElement(Element element) throws NotConnectedException, InterruptedException {
-            throwNotConnectedExceptionIfDoneAndResumptionNotPossible();
+            throwNotConnectedExceptionIfSendingNotPossible(element);
             try {
                 queue.put(element);
             }
@@ -1340,7 +1357,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
          * @throws OutgoingQueueFullException if there is no space in the outgoing queue.
          */
         protected void sendNonBlocking(Element element) throws NotConnectedException, OutgoingQueueFullException {
-            throwNotConnectedExceptionIfDoneAndResumptionNotPossible();
+            throwNotConnectedExceptionIfSendingNotPossible(element);
             boolean enqueued = queue.offer(element);
             if (!enqueued) {
                 throwNotConnectedExceptionIfDoneAndResumptionNotPossible();
@@ -1357,6 +1374,11 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             shutdownTimestamp = System.currentTimeMillis();
             queue.shutdown();
             notifyWaitForAcksMonitor();
+            // Do not let the writer thread outlive the connection because it defers an element.
+            final BundleAndDefer bundleAndDefer = currentBundleAndDefer;
+            if (bundleAndDefer != null) {
+                bundleAndDefer.stopCurrentBundleAndDefer();
+            }
         }
 
         /**
@@ -1453,19 +1475,30 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                         // queue is empty again.
                         shouldBundleAndDefer = false;
                         final AtomicBoolean bundlingAndDeferringStopped = new AtomicBoolean();
-                        final int bundleAndDeferMillis = localBundleAndDeferCallback.getBundleAndDeferMillis(new BundleAndDefer(
-                                        bundlingAndDeferringStopped));
+                        final BundleAndDefer bundleAndDefer = new BundleAndDefer(bundlingAndDeferringStopped);
+                        currentBundleAndDefer = bundleAndDefer;
+                        final int bundleAndDeferMillis = localBundleAndDeferCallback.getBundleAndDeferMillis(bundleAndDefer);
                         if (bundleAndDeferMillis > 0) {
                             long remainingWait = bundleAndDeferMillis;
                             final long waitStart = System.currentTimeMillis();
                             synchronized (bundlingAndDeferringStopped) {
-                                while (!bundlingAndDeferringStopped.get() && remainingWait > 0) {
+                                while (!bundlingAndDeferringStopped.get() && !done() && remainingWait > 0) {
                                     bundlingAndDeferringStopped.wait(remainingWait);
                                     remainingWait = bundleAndDeferMillis
                                                     - (System.currentTimeMillis() - waitStart);
                                 }
                             }
                         }
+                    }
+
+                    // Check this right before the element is written, and not before the wait above.
+                    if (!isSendingAllowed(element)) {
+                        withhold(element);
+                        // The previous element was not flushed, as the queue was not empty.
+                        if (queue.isEmpty()) {
+                            writer.flush();
+                        }
+                        continue;
                     }
 
                     Stanza packet = null;
@@ -1503,6 +1536,10 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                         }
                         while (!queue.isEmpty()) {
                             Element packet = queue.remove();
+                            if (!isSendingAllowed(packet)) {
+                                withhold(packet);
+                                continue;
+                            }
                             if (packet instanceof Stanza) {
                                 // Do not wait for acks, the stream management state gets dropped after the stream is
                                 // closed anyway.
@@ -1563,6 +1600,22 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             }
         }
 
+        /**
+         * Do not write the element, as TLS is required but not established. This only happens if there is a stream which
+         * may be resumed, or if the element was sent right before the previous connection was lost.
+         *
+         * @param element the element which must not be written.
+         */
+        private void withhold(Element element) {
+            final BlockingQueue<Stanza> unackedStanzas = unacknowledgedStanzas;
+            if (unackedStanzas != null && element instanceof Stanza) {
+                // The stanza is sent once the stream is resumed, or once the resumption failed.
+                unackedStanzas.add((Stanza) element);
+                return;
+            }
+            LOGGER.fine("Not sending " + element.getClass() + " as TLS is not established");
+        }
+
         private void writeElement(Element element) throws IOException {
             CharSequence elementXml = element.toXML(outgoingStreamXmlEnvironment);
             if (elementXml instanceof XmlStringBuilder) {
@@ -1586,6 +1639,13 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
          */
         private boolean writeHandedOverElements() throws IOException {
             if (!hasHandedOverElements()) {
+                return false;
+            }
+            // None of the handed over elements is used to negotiate TLS, hence it does not matter which one is checked.
+            if (!isSendingAllowed(AckRequest.INSTANCE)) {
+                // As in init(), an ack answer for the previous stream is not needed. If it stayed pending, then no further
+                // ack answer would wake up the writer.
+                smAckAnswerPending.set(false);
                 return false;
             }
 
