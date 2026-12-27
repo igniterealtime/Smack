@@ -11,5 +11,6 @@ javax.naming API (e.g. Android)."""
 dependencies {
 	api project(':smack-core')
 	api "org.minidns:minidns-hla:$miniDnsVersion"
+	implementation "org.minidns:minidns-dane:$miniDnsVersion"
 	implementation "org.jxmpp:jxmpp-util-cache:$jxmppVersion"
 }

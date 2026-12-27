@@ -217,6 +217,10 @@ public abstract class SmackException extends Exception {
         public SecurityRequiredByClientException() {
             super("SSL/TLS required by client but not supported by server");
         }
+
+        SecurityRequiredByClientException(String message) {
+            super(message);
+        }
     }
 
     public static class SecurityRequiredByServerException extends SecurityRequiredException {

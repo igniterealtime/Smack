@@ -25,14 +25,11 @@ import java.net.InetAddress;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
-import org.minidns.DnsCache;
 import org.minidns.DnsClient;
 import org.minidns.MiniDnsFuture;
 import org.minidns.dnsmessage.DnsMessage;
 import org.minidns.dnsmessage.DnsMessage.RESPONSE_CODE;
 import org.minidns.dnsmessage.Question;
-import org.minidns.dnsname.DnsName;
-import org.minidns.dnsqueryresult.CachedDnsQueryResult;
 import org.minidns.dnsqueryresult.DnsQueryResult;
 import org.minidns.dnssec.DnssecClient;
 import org.minidns.dnssec.DnssecValidationFailedException;
@@ -46,10 +43,10 @@ public final class DnsOverXmppMiniDnsResolverTest {
         TestDnsDataSource dnsSource = new TestDnsDataSource();
         TestDnsDataSource dnssecSource = new TestDnsDataSource();
 
-        DnsClient dnsClient = new DnsClient(NoopDnsCache.INSTANCE);
+        DnsClient dnsClient = new DnsClient(null);
         dnsClient.setDataSource(dnsSource);
 
-        DnssecClient dnssecClient = new DnssecClient(NoopDnsCache.INSTANCE);
+        DnssecClient dnssecClient = new DnssecClient(null);
         dnssecClient.setDataSource(dnssecSource);
 
         DnsOverXmppMiniDnsResolver doxResolver = new DnsOverXmppMiniDnsResolver(dnsClient, dnssecClient);
@@ -142,26 +139,5 @@ public final class DnsOverXmppMiniDnsResolverTest {
                 return response;
             }
         }
-    }
-
-    // TODO: Workaround for NPE-if-no-cache-set bug in MiniDNS. Remove we use a MiniDNS version where this is fixed,
-    // i.e. one that has 864fbb5 ("Fix NPE in AbstractDnsClient if cache is 'null'")
-    private static final class NoopDnsCache extends DnsCache {
-
-        private static final NoopDnsCache INSTANCE = new NoopDnsCache();
-
-        @Override
-        protected void putNormalized(DnsMessage normalizedQuery, DnsQueryResult result) {
-        }
-
-        @Override
-        public void offer(DnsMessage query, DnsQueryResult result, DnsName authoritativeZone) {
-        }
-
-        @Override
-        protected CachedDnsQueryResult getNormalized(DnsMessage normalizedQuery) {
-            return null;
-        }
-
     }
 }

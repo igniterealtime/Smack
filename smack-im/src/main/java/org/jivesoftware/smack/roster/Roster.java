@@ -311,9 +311,16 @@ public final class Roster extends Manager {
     }
 
     /**
-     * The current state of the roster.
+     * The current state of the roster. Only changed while the monitor of this instance is held, whose waiting threads are
+     * notified if the state is no longer {@link RosterState#loading}.
      */
-    private RosterState rosterState = RosterState.uninitialized;
+    private volatile RosterState rosterState = RosterState.uninitialized;
+
+    /**
+     * Identifies the latest roster request, so that the failure of a previous one can be ignored. Guarded by the monitor of
+     * this instance.
+     */
+    private int latestRosterRequest;
 
     private final PresencePacketListener presencePacketListener = new PresencePacketListener();
 
@@ -440,13 +447,16 @@ public final class Roster extends Manager {
 
                 // Ensure that all available presences received so far in an eventually existing previous session are
                 // marked 'offline'.
-                setOfflinePresencesAndResetLoaded();
+                setOfflinePresences();
 
                 try {
+                    // This also changes the state to loading. Do not reset it before, as this would release the threads
+                    // which are waiting for the roster, although it is about to be loaded.
                     Roster.this.reload();
                 }
                 catch (InterruptedException | SmackException e) {
                     LOGGER.log(Level.SEVERE, "Could not reload Roster", e);
+                    resetLoaded();
                     return;
                 }
             }
@@ -566,7 +576,11 @@ public final class Roster extends Manager {
         if (rosterStore != null && isRosterVersioningSupported()) {
             packet.setVersion(rosterStore.getRosterVersion());
         }
-        rosterState = RosterState.loading;
+        final int rosterRequest;
+        synchronized (this) {
+            rosterRequest = ++latestRosterRequest;
+            rosterState = RosterState.loading;
+        }
 
         SmackFuture<IQ, Exception> future = connection.sendIqRequestAsync(packet);
 
@@ -574,7 +588,16 @@ public final class Roster extends Manager {
 
             @Override
             public void processException(Exception exception) {
-                rosterState = RosterState.uninitialized;
+                synchronized (Roster.this) {
+                    if (rosterRequest != latestRosterRequest) {
+                        // The outcome of the latest request is what matters. The request which failed was possibly even sent
+                        // in a previous session, as it only fails after the reply timeout if the connection was lost.
+                        LOGGER.log(Level.FINE, "Ignoring the failure of an outdated roster request", exception);
+                        return;
+                    }
+                    rosterState = RosterState.uninitialized;
+                    Roster.this.notifyAll();
+                }
                 Level logLevel = Level.SEVERE;
                 if (exception instanceof NotConnectedException) {
                     logLevel = Level.FINE;
@@ -594,7 +617,8 @@ public final class Roster extends Manager {
     }
 
     /**
-     * Reload the roster and block until it is reloaded.
+     * Reload the roster and block until it is reloaded, reloading it failed or the reply timeout elapsed. Use
+     * {@link #isLoaded()} to check if the roster was reloaded.
      *
      * @throws NotLoggedInException if the XMPP connection is not authenticated.
      * @throws NotConnectedException if the XMPP connection is not connected.
@@ -625,15 +649,22 @@ public final class Roster extends Manager {
         return true;
     }
 
+    /**
+     * Wait while the roster is loading, but not longer than the reply timeout. Returns immediately if the roster is not
+     * loading.
+     *
+     * @return true if the roster is loaded.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
     boolean waitUntilLoaded() throws InterruptedException {
         long waitTime = connection().getReplyTimeout();
         long start = System.currentTimeMillis();
-        while (!isLoaded()) {
+        while (rosterState == RosterState.loading) {
             if (waitTime <= 0) {
                 break;
             }
             synchronized (this) {
-                if (!isLoaded()) {
+                if (rosterState == RosterState.loading) {
                     wait(waitTime);
                 }
             }
@@ -1364,7 +1395,7 @@ public final class Roster extends Manager {
      * presence sent from the server.
      */
     private void setOfflinePresences() {
-        outerloop: for (Jid user : presenceMap.keySet()) {
+        for (Jid user : presenceMap.keySet()) {
             Map<Resourcepart, Presence> resources = presenceMap.get(user);
             if (resources != null) {
                 for (Resourcepart resource : resources.keySet()) {
@@ -1376,17 +1407,10 @@ public final class Roster extends Manager {
                         continue;
                     }
                     presenceBuilder.from(JidCreate.fullFrom(bareUserJid, resource));
-                    try {
-                        presencePacketListener.processStanza(presenceBuilder.build());
-                    }
-                    catch (NotConnectedException e) {
-                        throw new IllegalStateException(
-                                        "presencePacketListener should never throw a NotConnectedException when processStanza is called with a presence of type unavailable",
-                                        e);
-                    }
-                    catch (InterruptedException e) {
-                        break outerloop;
-                    }
+                    // Do not invoke processStanza(), as it waits for the roster if it is loading. This may be the thread
+                    // which has to request the roster afterwards, while the request of a previous session is possibly never
+                    // answered.
+                    presencePacketListener.processPresence(presenceBuilder.build());
                 }
             }
         }
@@ -1398,8 +1422,13 @@ public final class Roster extends Manager {
      * to offline.
      */
     private void setOfflinePresencesAndResetLoaded() {
+        resetLoaded();
         setOfflinePresences();
+    }
+
+    private synchronized void resetLoaded() {
         rosterState = RosterState.uninitialized;
+        notifyAll();
     }
 
     /**
@@ -1630,7 +1659,7 @@ public final class Roster extends Manager {
     private final class PresencePacketListener implements StanzaListener {
 
         @Override
-        public void processStanza(Stanza packet) throws NotConnectedException, InterruptedException {
+        public void processStanza(Stanza packet) {
             // Try to ensure that the roster is loaded when processing presence stanzas. While the
             // presence listener is synchronous, the roster result listener is not, which means that
             // the presence listener may be invoked with a not yet loaded roster.
@@ -1644,21 +1673,31 @@ public final class Roster extends Manager {
                 }
             }
 
-            final Jid from = packet.getFrom();
-            final Presence presence = (Presence) packet;
             final XMPPConnection connection = connection();
-            if (connection == null) {
-                LOGGER.finest("Connection was null while trying to handle exotic presence stanza: " + presence);
-                return;
-            }
-
-            if (!isLoaded() && rosterLoadedAtLogin) {
+            if (connection != null && !isLoaded() && rosterLoadedAtLogin) {
+                final Jid from = packet.getFrom();
                 // Only log the warning, if this is not the reflected self-presence. Otherwise,
                 // the reflected self-presence may cause a spurious warning in case the
                 // connection got quickly shut down. See SMACK-941.
                 if (from != null && !from.equals(connection.getUser())) {
                     LOGGER.warning("Roster not loaded while processing " + packet);
                 }
+            }
+
+            processPresence((Presence) packet);
+        }
+
+        /**
+         * Process the given presence, without waiting for the roster.
+         *
+         * @param presence the presence to process.
+         */
+        private void processPresence(final Presence presence) {
+            final Jid from = presence.getFrom();
+            final XMPPConnection connection = connection();
+            if (connection == null) {
+                LOGGER.finest("Connection was null while trying to handle exotic presence stanza: " + presence);
+                return;
             }
 
             final BareJid key;
@@ -1876,8 +1915,8 @@ public final class Roster extends Manager {
                 }
             }
 
-            rosterState = RosterState.loaded;
             synchronized (Roster.this) {
+                rosterState = RosterState.loaded;
                 Roster.this.notifyAll();
             }
             // Fire event for roster listeners.

@@ -19,6 +19,7 @@ package org.jivesoftware.smackx.dox;
 import java.io.IOException;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.jivesoftware.smack.Manager;
@@ -87,10 +88,12 @@ public final class DnsOverXmppManager extends Manager {
             try {
                 response = resolver.resolve(query);
             } catch (IOException exception) {
+                // Do not send the exception to the requester, as it may contain the addresses of the DNS servers.
+                LOGGER.log(Level.INFO, "Exception while resolving the DNS query of " + iqRequest.getFrom(), exception);
                 StanzaError errorBuilder = StanzaError.getBuilder()
                         .setType(StanzaError.Type.CANCEL)
                         .setCondition(Condition.internal_server_error)
-                        .setDescriptiveEnText("Exception while resolving your DNS query", exception)
+                        .setDescriptiveEnText("Exception while resolving your DNS query")
                         .build()
                         ;
 

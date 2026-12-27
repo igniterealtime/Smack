@@ -30,7 +30,7 @@ ext {
 	oneLineDesc = 'An Open Source XMPP (Jabber) client library'
 
 	jxmppVersion = '[1.1.1, 1.1.999]'
-	miniDnsVersion = '[1.1.0-alpha3, 1.1.999]'
+	miniDnsVersion = '[2.0.0, 2.0.999]'
 	junitVersion = '5.14.4'
 	commonsIoVersion = '2.22.0'
 	bouncyCastleVersion = '1.87'

@@ -186,6 +186,12 @@ public final class ReconnectionManager {
 
     boolean done = false;
 
+    /**
+     * Set if the connection was closed by {@link AbstractXMPPConnection#disconnect()}, and nobody tried to connect it
+     * again since then.
+     */
+    private volatile boolean disconnected;
+
     private Thread reconnectionThread;
 
     private ReconnectionManager(AbstractXMPPConnection connection) {
@@ -328,6 +334,8 @@ public final class ReconnectionManager {
         if (connection == null) {
             throw new IllegalStateException("Connection instance no longer available");
         }
+        // The listener was not informed about what happened while the mechanism was disabled.
+        disconnected = false;
         connection.addConnectionListener(connectionListener);
         automaticReconnectEnabled = true;
     }
@@ -404,7 +412,13 @@ public final class ReconnectionManager {
     private final ConnectionListener connectionListener = new ConnectionListener() {
 
         @Override
+        public void connecting(XMPPConnection connection) {
+            disconnected = false;
+        }
+
+        @Override
         public void connectionClosed() {
+            disconnected = true;
             done = true;
         }
 
@@ -415,6 +429,12 @@ public final class ReconnectionManager {
 
         @Override
         public void connectionClosedOnError(Exception e) {
+            if (disconnected) {
+                // The error occurred before the connection was closed by disconnect(), but is only reported now, for
+                // example because login() blocked the thread which reports it. Do not undo the disconnect().
+                LOGGER.log(Level.FINE, "Not reconnecting, as the connection was closed by disconnect()", e);
+                return;
+            }
             done = false;
             if (!isAutomaticReconnectEnabled()) {
                 return;

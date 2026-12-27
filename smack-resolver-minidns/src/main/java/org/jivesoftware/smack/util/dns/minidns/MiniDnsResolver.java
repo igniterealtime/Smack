@@ -20,7 +20,6 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -128,23 +127,9 @@ public class MiniDnsResolver extends DNSResolver implements SmackInitializer {
             return null;
         }
 
-        // TODO: Use ResolverResult.getAnswersOrEmptySet() once we updated MiniDNS.
-        Set<A> aResults;
-        if (aResult.wasSuccessful()) {
-            aResults = aResult.getAnswers();
-        }
-        else {
-            aResults = Collections.emptySet();
-        }
-
-        // TODO: Use ResolverResult.getAnswersOrEmptySet() once we updated MiniDNS.
-        Set<AAAA> aaaaResults;
-        if (aaaaResult.wasSuccessful()) {
-            aaaaResults = aaaaResult.getAnswers();
-        }
-        else {
-            aaaaResults = Collections.emptySet();
-        }
+        // At most one of the results was not successful, and hence has no answers.
+        Set<A> aResults = aResult.getAnswersOrEmptySet();
+        Set<AAAA> aaaaResults = aaaaResult.getAnswersOrEmptySet();
 
         List<InetAddress> inetAddresses = new ArrayList<>(aResults.size()
                         + aaaaResults.size());

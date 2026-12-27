@@ -79,8 +79,10 @@ import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.filter.StanzaIdFilter;
 import org.jivesoftware.smack.internal.SmackTlsContext;
 import org.jivesoftware.smack.iqrequest.IQRequestHandler;
+import org.jivesoftware.smack.packet.AbstractStreamClose;
 import org.jivesoftware.smack.packet.AbstractStreamOpen;
 import org.jivesoftware.smack.packet.Bind;
+import org.jivesoftware.smack.packet.Element;
 import org.jivesoftware.smack.packet.ErrorIQ;
 import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Mechanisms;
@@ -98,6 +100,8 @@ import org.jivesoftware.smack.packet.StanzaFactory;
 import org.jivesoftware.smack.packet.StartTls;
 import org.jivesoftware.smack.packet.StreamError;
 import org.jivesoftware.smack.packet.StreamOpen;
+import org.jivesoftware.smack.packet.TlsFailure;
+import org.jivesoftware.smack.packet.TlsProceed;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
@@ -563,7 +567,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
             // If TLS is required but the server doesn't offer it, disconnect
             // from the server and throw an error. First check if we've already negotiated TLS
             // and are secure, however (features get parsed a second time after TLS is established).
-            if (!isSecureConnection() && getConfiguration().getSecurityMode() == SecurityMode.required) {
+            if (isTlsRequiredButNotEstablished()) {
                 throw new SecurityRequiredByClientException();
             }
         } catch (SmackException | IOException | XMPPException | InterruptedException e) {
@@ -893,6 +897,75 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
         return stanzaAfterInterceptors;
     }
 
+    private boolean isTlsRequiredButNotEstablished() {
+        return config.getSecurityMode() == SecurityMode.required && !isSecureConnection();
+    }
+
+    /**
+     * Check if the given element may be sent right now. If TLS is required, see {@link SecurityMode#required}, then only
+     * the elements which are necessary to negotiate TLS may be sent before TLS is established.
+     *
+     * @param element the element to send.
+     * @return <code>true</code> if the element may be sent.
+     */
+    protected final boolean isSendingAllowed(Element element) {
+        return element instanceof AbstractStreamOpen
+                        || element instanceof AbstractStreamClose
+                        || element instanceof StartTls
+                        || !isTlsRequiredButNotEstablished();
+    }
+
+    /**
+     * Throw if the top-level stream element at which the given parser is positioned must not be processed. If TLS is
+     * required, see {@link SecurityMode#required}, then only the elements which are necessary to negotiate TLS are
+     * processed before TLS is established, as everything else may have been sent by anyone.
+     *
+     * @param parser the parser, positioned at the start tag of the element.
+     * @throws SecurityRequiredByClientException if the element must not be processed.
+     */
+    protected final void throwIfProcessingNotAllowed(XmlPullParser parser) throws SecurityRequiredByClientException {
+        if (!isTlsRequiredButNotEstablished()) {
+            return;
+        }
+
+        final String name = parser.getName();
+        final String namespace = parser.getNamespace();
+        switch (name) {
+        case "stream":
+        case "features":
+        case "error":
+            if (StreamOpen.ETHERX_JABBER_STREAMS_NAMESPACE.equals(namespace)) {
+                return;
+            }
+            break;
+        case TlsProceed.ELEMENT:
+        case TlsFailure.ELEMENT:
+            if (TlsProceed.NAMESPACE.equals(namespace)) {
+                return;
+            }
+            break;
+        default:
+            break;
+        }
+
+        throw new SecurityRequiredByClientException("SSL/TLS required by client, but received '" + name
+                        + "' element qualified by '" + namespace + "' before TLS was established");
+    }
+
+    /**
+     * Throw if the closing stream element, which was just received, must not cause an orderly shutdown of the connection.
+     * This is the case if TLS is required, see {@link SecurityMode#required}, but not established. Closing the stream is
+     * then a connection error, as it is unknown if it was the server who closed it.
+     *
+     * @throws SecurityRequiredByClientException if the closing stream element must be handled as connection error.
+     */
+    protected final void throwIfStreamClosedBeforeTls() throws SecurityRequiredByClientException {
+        if (isTlsRequiredButNotEstablished()) {
+            throw new SecurityRequiredByClientException(
+                            "SSL/TLS required by client, but the stream was closed before TLS was established");
+        }
+    }
+
     @Override
     public final void sendStanza(Stanza stanza) throws NotConnectedException, InterruptedException {
         stanza = preSendStanza(stanza);
@@ -1130,8 +1203,8 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
             setCurrentConnectionExceptionAndNotify(exception);
 
             // Closes the connection temporary. A if the connection supports stream management, then a reconnection is
-            // possible. Note that a connection listener of e.g. XMPPTCPConnection will drop the SM state in
-            // case the Exception is a StreamErrorException.
+            // possible. Note that XMPPTCPConnection may drop the SM state if there was a stream error, and that a
+            // connection listener of it does so in case the exception is a StreamManagementException.
             instantShutdown(exception);
 
             for (StanzaCollector collector : collectors) {

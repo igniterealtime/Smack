@@ -138,11 +138,11 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
     /**
      * The socket which is used for this connection.
      */
-    private Socket socket;
+    private volatile Socket socket;
 
     private boolean disconnectedButResumeable = false;
 
-    private SSLSocket secureSocket;
+    private volatile SSLSocket secureSocket;
 
     /**
      * Protected access level because of unit test purposes.
@@ -200,6 +200,17 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
      * </p>
      */
     private volatile boolean smEnabledSyncPoint;
+
+    /**
+     * Set once the client requested to resume the previous stream, or to enable stream management, on the current stream.
+     * Until then, the stream management state belongs to the previous stream.
+     */
+    private boolean smRequestedOnCurrentStream;
+
+    /**
+     * Set by the reader thread if the connection is about to be shut down because of a stream error.
+     */
+    private volatile boolean streamErrorReceived;
 
     /**
      * The client's preferred maximum resumption time in seconds.
@@ -299,7 +310,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         addConnectionListener(new ConnectionListener() {
             @Override
             public void connectionClosedOnError(Exception e) {
-                if (e instanceof XMPPException.StreamErrorException || e instanceof StreamManagementException) {
+                if (e instanceof StreamManagementException) {
                     dropSmState();
                 }
             }
@@ -376,7 +387,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
     protected synchronized void loginInternal(String username, String password, Resourcepart resource) throws XMPPException,
                     SmackException, IOException, InterruptedException {
         // Authenticate using SASL
-        SSLSession sslSession = secureSocket != null ? secureSocket.getSession() : null;
+        SSLSession sslSession = isSecureConnection() ? secureSocket.getSession() : null;
 
         streamFeaturesAfterAuthenticationReceived = false;
         authenticate(username, password, config.getAuthzid(), sslSession);
@@ -394,6 +405,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         smResumptionFailed = null;
         if (isSmResumptionPossible()) {
             smResumedSyncPoint = SyncPointState.request_sent;
+            smRequestedOnCurrentStream = true;
             sendNonza(new Resume(clientHandledStanzasCount, smSessionId));
             waitForConditionOrThrowConnectionException(() -> smResumedSyncPoint == SyncPointState.successful || smResumptionFailed != null, "resume previous stream");
             if (smResumedSyncPoint == SyncPointState.successful) {
@@ -434,6 +446,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         if (isSmAvailable() && useSm) {
             // Remove what is maybe left from previously stream managed sessions
             serverHandledStanzasCount = 0;
+            smRequestedOnCurrentStream = true;
             sendNonza(new Enable(useSmResumption, smClientMaxResumptionTime));
             // XEP-198 3. Enabling Stream Management. If the server response to 'Enable' is 'Failed'
             // then this is a non recoverable error and we therefore throw an exception.
@@ -471,9 +484,13 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         afterSuccessfulLogin(false);
     }
 
+    @SuppressWarnings("ReferenceEquality")
     @Override
     public boolean isSecureConnection() {
-        return secureSocket != null;
+        final SSLSocket secureSocket = this.secureSocket;
+        // Compare with the current socket, as a reader thread which did not terminate timely may set the secure socket of
+        // its connection after the next connection was established.
+        return secureSocket != null && secureSocket == socket;
     }
 
     /**
@@ -531,14 +548,17 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             LOGGER.log(Level.FINE, "Interrupted while waiting for reader and writer threads to terminate", e);
         }
 
-        if (disconnectedButResumeable) {
-            return;
+        if (streamErrorReceived) {
+            updateSmStateAfterStreamError();
         }
 
-        // If we are able to resume the stream, then don't set
-        // connected/authenticated/usingTLS to false since we like to behave like we are still
-        // connected (e.g. sendStanza should not throw a NotConnectedException).
-        if (instant) {
+        if (disconnectedButResumeable) {
+            // This is only reset by a successful login. So the connection which is shut down here either was already shut
+            // down, or it is the one of a failed attempt to reconnect. What is left of the stream management state belongs
+            // to the stream that was lost before. It is still needed to resume that stream, or to resend its
+            // unacknowledged stanzas, so do not touch it.
+            LOGGER.finer("Keeping the stream management state of the previous stream");
+        } else if (instant) {
             disconnectedButResumeable = isSmResumptionPossible();
             if (!disconnectedButResumeable) {
                 // Reset the stream management session id to null, since the stream is no longer resumable. Note that we
@@ -557,6 +577,9 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             // Note that we deliberately do not reset authenticatedConnectionInitiallyEstablishedTimestamp here, so that the
             // information is available in the connectionClosedOnError() listeners.
         }
+
+        // Always reset the state of the connection itself, even if there is a stream which can be resumed. Otherwise the
+        // next connection would inherit it.
         authenticated = false;
         connected = false;
         secureSocket = null;
@@ -564,6 +587,29 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         writer = null;
 
         initState();
+    }
+
+    /**
+     * A stream error terminates the stream, and with it the stream management session. But only if this session belongs to
+     * the stream which was terminated.
+     */
+    private void updateSmStateAfterStreamError() {
+        if (!smRequestedOnCurrentStream) {
+            // The state belongs to the previous stream, which can still be resumed. An example is a server which is about
+            // to shut down, and hence terminates every new stream right away.
+            return;
+        }
+
+        if (smResumedSyncPoint == SyncPointState.request_sent && smResumptionFailed == null) {
+            // Assume that the server terminated the stream in response to the request to resume the previous one. Do not
+            // request this again, as otherwise every further attempt to log in could fail the same way. But keep the
+            // unacknowledged stanzas, so that they are sent once a new stream is established.
+            smSessionId = null;
+            return;
+        }
+
+        // This includes the unacknowledged stanzas, as one of them may be the reason for the stream error.
+        dropSmState();
     }
 
     private interface SmAckAction<E extends Exception> {
@@ -684,6 +730,9 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
      */
     private void initConnection() throws IOException, InterruptedException {
         compressionHandler = null;
+
+        smRequestedOnCurrentStream = false;
+        streamErrorReceived = false;
 
         // Set the reader and writer instance variables
         initReaderAndWriter();
@@ -944,6 +993,8 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                 while (!done) {
                     switch (eventType) {
                     case START_ELEMENT:
+                        throwIfProcessingNotAllowed(parser);
+
                         final String name = parser.getName();
                         final String namespace = parser.getNamespace();
 
@@ -1088,6 +1139,9 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                             // did re-start the queue again, causing this writer to assume that the queue is not
                             // shutdown, which results in a call to disconnect().
                             final boolean queueWasShutdown = packetWriter.queue.isShutdown();
+                            if (!queueWasShutdown) {
+                                throwIfStreamClosedBeforeTls();
+                            }
                             closingStreamReceived = true;
                             notifyWaitingThreads();
 
@@ -1162,6 +1216,12 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                     // because the connection got lost while the remainder of an unparsable stanza was skipped.
                     // Report the I/O exception itself, like the ones which are thrown while reading other elements.
                     connectionException = ((UncheckedIOException) e).getCause();
+                }
+
+                if (e instanceof StreamErrorException) {
+                    // Set this before the error is reported, as the connection may be shut down by the thread which waits
+                    // for connect() or login().
+                    streamErrorReceived = true;
                 }
 
                 // Close the connection and notify connection listeners of the error.
@@ -1242,6 +1302,11 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
          */
         private boolean shouldBundleAndDefer;
 
+        /**
+         * The most recent bundle and defer period of the writer thread, or <code>null</code>.
+         */
+        private volatile BundleAndDefer currentBundleAndDefer;
+
         private boolean running;
 
         /**
@@ -1262,6 +1327,8 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             } else {
                 stanzasToResend.clear();
                 stanzaWaitingForAcks = null;
+                // What is left of the previous stream would be written ahead of the stream open.
+                queue.clear();
             }
 
             queue.start();
@@ -1296,6 +1363,14 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             }
         }
 
+        private void throwNotConnectedExceptionIfSendingNotPossible(Element element) throws NotConnectedException {
+            throwNotConnectedExceptionIfDoneAndResumptionNotPossible();
+            // If there is a resumable stream, then the writer withholds the element.
+            if (!isSendingAllowed(element) && !isSmResumptionPossible()) {
+                throw new NotConnectedException(XMPPTCPConnection.this, "TLS is required, but not established yet");
+            }
+        }
+
         /**
          * Sends the specified element to the server.
          *
@@ -1304,7 +1379,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
          * @throws InterruptedException if the calling thread was interrupted.
          */
         protected void sendStreamElement(Element element) throws NotConnectedException, InterruptedException {
-            throwNotConnectedExceptionIfDoneAndResumptionNotPossible();
+            throwNotConnectedExceptionIfSendingNotPossible(element);
             try {
                 queue.put(element);
             }
@@ -1327,7 +1402,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
          * @throws OutgoingQueueFullException if there is no space in the outgoing queue.
          */
         protected void sendNonBlocking(Element element) throws NotConnectedException, OutgoingQueueFullException {
-            throwNotConnectedExceptionIfDoneAndResumptionNotPossible();
+            throwNotConnectedExceptionIfSendingNotPossible(element);
             boolean enqueued = queue.offer(element);
             if (!enqueued) {
                 throwNotConnectedExceptionIfDoneAndResumptionNotPossible();
@@ -1344,6 +1419,11 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             shutdownTimestamp = System.currentTimeMillis();
             queue.shutdown();
             notifyWaitForAcksMonitor();
+            // Do not let the writer thread outlive the connection because it defers an element.
+            final BundleAndDefer bundleAndDefer = currentBundleAndDefer;
+            if (bundleAndDefer != null) {
+                bundleAndDefer.stopCurrentBundleAndDefer();
+            }
         }
 
         /**
@@ -1440,19 +1520,30 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                         // queue is empty again.
                         shouldBundleAndDefer = false;
                         final AtomicBoolean bundlingAndDeferringStopped = new AtomicBoolean();
-                        final int bundleAndDeferMillis = localBundleAndDeferCallback.getBundleAndDeferMillis(new BundleAndDefer(
-                                        bundlingAndDeferringStopped));
+                        final BundleAndDefer bundleAndDefer = new BundleAndDefer(bundlingAndDeferringStopped);
+                        currentBundleAndDefer = bundleAndDefer;
+                        final int bundleAndDeferMillis = localBundleAndDeferCallback.getBundleAndDeferMillis(bundleAndDefer);
                         if (bundleAndDeferMillis > 0) {
                             long remainingWait = bundleAndDeferMillis;
                             final long waitStart = System.currentTimeMillis();
                             synchronized (bundlingAndDeferringStopped) {
-                                while (!bundlingAndDeferringStopped.get() && remainingWait > 0) {
+                                while (!bundlingAndDeferringStopped.get() && !done() && remainingWait > 0) {
                                     bundlingAndDeferringStopped.wait(remainingWait);
                                     remainingWait = bundleAndDeferMillis
                                                     - (System.currentTimeMillis() - waitStart);
                                 }
                             }
                         }
+                    }
+
+                    // Check this right before the element is written, and not before the wait above.
+                    if (!isSendingAllowed(element)) {
+                        withhold(element);
+                        // The previous element was not flushed, as the queue was not empty.
+                        if (queue.isEmpty()) {
+                            writer.flush();
+                        }
+                        continue;
                     }
 
                     Stanza packet = null;
@@ -1490,6 +1581,10 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                         }
                         while (!queue.isEmpty()) {
                             Element packet = queue.remove();
+                            if (!isSendingAllowed(packet)) {
+                                withhold(packet);
+                                continue;
+                            }
                             if (packet instanceof Stanza) {
                                 // Do not wait for acks, the stream management state gets dropped after the stream is
                                 // closed anyway.
@@ -1550,6 +1645,22 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             }
         }
 
+        /**
+         * Do not write the element, as TLS is required but not established. This only happens if there is a stream which
+         * may be resumed, or if the element was sent right before the previous connection was lost.
+         *
+         * @param element the element which must not be written.
+         */
+        private void withhold(Element element) {
+            final BlockingQueue<Stanza> unackedStanzas = unacknowledgedStanzas;
+            if (unackedStanzas != null && element instanceof Stanza) {
+                // The stanza is sent once the stream is resumed, or once the resumption failed.
+                unackedStanzas.add((Stanza) element);
+                return;
+            }
+            LOGGER.fine("Not sending " + element.getClass() + " as TLS is not established");
+        }
+
         private void writeElement(Element element) throws IOException {
             CharSequence elementXml = element.toXML(outgoingStreamXmlEnvironment);
             if (elementXml instanceof XmlStringBuilder) {
@@ -1573,6 +1684,13 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
          */
         private boolean writeHandedOverElements() throws IOException {
             if (!hasHandedOverElements()) {
+                return false;
+            }
+            // None of the handed over elements is used to negotiate TLS, hence it does not matter which one is checked.
+            if (!isSendingAllowed(AckRequest.INSTANCE)) {
+                // As in init(), an ack answer for the previous stream is not needed. If it stayed pending, then no further
+                // ack answer would wake up the writer.
+                smAckAnswerPending.set(false);
                 return false;
             }
 
