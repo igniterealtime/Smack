@@ -2,6 +2,69 @@
 
 <!-- towncrier release notes start -->
 
+# 4.5.1 -- 2026-12-27
+
+### Breaking Change
+
+- MiniDNS is now version 2.0.0, whose API is not compatible with previous versions. Applications which depend on `minidns-android21` have to use `minidns-android23` instead.
+- `XMPPTCPConnection.sendSmAcknowledgement()` no longer throws `NotConnectedException` and `InterruptedException`.
+
+### Security
+
+- Bind the sessions of Ad-Hoc Commands (XEP-0050) to their requester, and only store them while their command is executing.
+- Bump PGPainless to 1.6.9 and Bouncy Castle to 1.87. The previous version of Bouncy Castle used by `smack-openpgp` is affected by known vulnerabilities, for example CVE-2024-30172.
+- Do not apply the XML limits of the JDK to the stream, as these caused connections to be closed, especially with Java 24 and newer.
+- Do not let the sender of an IQ request inject XML into the error response, or cause the connection to be closed by it.
+- Do not process the content of a stanza, or of a presence extension element, which failed to parse as if it was a part of the stream or the presence.
+- Do not trust the field types of received data forms, and limit how many of them are remembered.
+- Fix an endless loop when parsing User Tune (XEP-0118) elements with unknown child elements.
+- IQ request handlers which throw a runtime exception no longer reduce the number of requests that are handled concurrently.
+- Limit the depth up to which nested elements are parsed. The default limit of 128 can be changed via `SmackConfiguration.setMaxElementDepth(int)`.
+- Limit the size and the number of signatures of decrypted OpenPGP messages, and how often the keys of their sender are fetched.
+- Replace characters which are not allowed in XML with U+FFFD when sending, instead of sending XML which causes the server to close the stream.
+- Use new versions of known OpenPGP keys, so that revocations, new subkeys and extended expiration dates take effect.
+- Verify that signed OpenPGP for XMPP (XEP-0373) messages were signed by a key of the sender, and that they are addressed to the recipient, before passing them to the listeners.
+- `XmppTcpTransportModule` now rejects XML processing instructions, as required by RFC 6120 § 11.1.
+- `XmppTcpTransportModule` now verifies that the certificate of the server was issued for the XMPP service domain, using the configured `HostnameVerifier`.
+
+### New Feature
+
+- Add `Presence.isActive()`, to check if a user is available and neither away nor in do-not-disturb mode.
+
+### Improvement
+
+- Do not log every unknown or malformed element of received stanzas at a high level.
+- If `SecurityMode.required` is set, then only the elements which are necessary to negotiate TLS are sent and processed until TLS is established. Sending a stanza before that fails with a `NotConnectedException`, or, if there is a stream which can be resumed, `XMPPTCPConnection` sends the stanza later. A stream which is closed before TLS is established is now handled as connection error.
+- Register the types of the form fields of further XEPs.
+
+### Bug
+
+- [SMACK-881](https://igniterealtime.atlassian.net/browse/SMACK-881) Fix a deadlock between the reader and the writer thread of `XMPPTCPConnection` when using Stream Management (XEP-0198).
+- A stream error while reconnecting no longer causes `XMPPTCPConnection` to drop the unacknowledged stanzas of the previous stream.
+- Accept unknown field types and skip unknown elements when parsing data forms (XEP-0004).
+- Always answer Ad-Hoc Command (XEP-0050) requests, including the ones to cancel a command and the ones without a form. For the latter, the form handed to the command is `null`.
+- Always invoke the stanza sending listeners and the debugger for the elements sent by `XmppTcpTransportModule`.
+- Always reset the state of `XMPPTCPConnection` on shutdown. Previously, `ReconnectionManager` could stop after a failed attempt if there was a stream which could be resumed.
+- Detect if the server closes the TCP connection or the stream of a modular connection.
+- Do not block `login()` and `disconnect()` if the connection was lost while the roster was loading.
+- Do not end the connection if the stream can not be pretty printed for the debugger.
+- Do not include the stack trace in error responses to DNS queries over XMPP (XEP-0418).
+- Do not reconnect if a connection error is reported after `disconnect()` was called.
+- Do not send the stream open in many small pieces in `XmppTcpTransportModule`, as some servers, for example Prosody 13.0.1, do not respond to it.
+- Find the XML parser of Smack if the context class loader of the current thread can not see it.
+- Fix a `NullPointerException` when reading the node configuration of a PubSub (XEP-0060) event notification.
+- Fix multiple issues which could prevent a modular connection from being connected again, for example after `connect()` or `login()` failed.
+- Fix multiple race conditions in `XmppTcpTransportModule` which caused data not to be sent, and `connect()` or `login()` to fail or block.
+- Fix requests to continue an Ad-Hoc Command (XEP-0050) not being answered. The fields `Action.allowedAction` and `AllowedAction.action`, which may be `null`, are now deprecated. Use `getAllowedAction()` and `getAction()` instead.
+- Fix the `NoClassDefFoundError` when using `smack-websocket-okhttp` with Maven.
+- Fix the loss of incoming stanzas in `XmppTcpTransportModule` if a TLS record was received only partially.
+- Fix valid OpenPGP messages getting lost or being considered invalid if multiple messages are received at the same time, and process the messages of a contact in the order they arrive.
+- Handle Stream Management (XEP-0198) counters which wrapped around.
+- Ignore the events of an OkHttp WebSocket after it was disconnected.
+- Only throw checked exceptions for malformed OpenPGP messages and keys.
+- Report every exception and error thrown while the data of a connection is processed as connection error. Previously, some of them silently ended the thread, which for modular connections also affected other connections.
+- Require jXMPP 1.1.1, which fixes multiple issues of the XML splitter used by the modular connection.
+
 # 4.5.0 -- 2026-09-15
 
 ### Improvement
