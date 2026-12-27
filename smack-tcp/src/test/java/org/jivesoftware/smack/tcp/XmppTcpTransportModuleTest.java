@@ -591,7 +591,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
      * @return the SSL context.
      * @throws Exception if an exception occurs.
      */
-    private static SSLContext createServerSslContext() throws Exception {
+    static SSLContext createServerSslContext() throws Exception {
         final Path keytool = Paths.get(System.getProperty("java.home"), "bin", "keytool");
         assumeTrue(Files.isExecutable(keytool), "The keytool of the JDK is required to create a certificate");
 
@@ -2277,7 +2277,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
      * @return what was read, including the given string.
      * @throws IOException if an I/O error occurs, or if the input stream ends before the string was read.
      */
-    private static String readUntil(InputStream inputStream, String string) throws IOException {
+    static String readUntil(InputStream inputStream, String string) throws IOException {
         StringBuilder read = new StringBuilder();
         while (read.length() < string.length() || read.lastIndexOf(string) != read.length() - string.length()) {
             int b = inputStream.read();

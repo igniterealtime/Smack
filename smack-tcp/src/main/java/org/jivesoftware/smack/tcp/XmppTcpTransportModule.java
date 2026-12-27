@@ -829,6 +829,10 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         }
         tlsState.handshakeStatus = TlsHandshakeStatus.initiated;
 
+        // Everything that was received before TLS must be discarded, see RFC 6120 § 5.4.3.3. This includes an incomplete
+        // element, which would otherwise be completed by the first data received via TLS.
+        createSplitters();
+
         // Make the callback invoke the filters, even though there is no outgoing data. The TLS state, which is a
         // filter, then produces the first message of the handshake.
         pendingOutputFilterData = true;
@@ -986,7 +990,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         @Override
         public boolean isTransportSecured() {
             final TlsState tlsState = XmppTcpTransportModule.this.tlsState;
-            return tlsState != null && tlsState.handshakeStatus == TlsHandshakeStatus.successful;
+            return tlsState != null && tlsState.serverVerified;
         }
 
         @Override
@@ -1252,6 +1256,12 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
          */
         private volatile TlsHandshakeStatus handshakeStatus = TlsHandshakeStatus.initial;
         private SSLException handshakeException;
+
+        /**
+         * Set once the handshake was successful <b>and</b> it was verified that the certificate of the server was issued
+         * for the XMPP service. The connection must not be considered secure earlier.
+         */
+        private volatile boolean serverVerified;
 
         private ByteBuffer myNetData;
         private ByteBuffer peerAppData;
@@ -1561,6 +1571,8 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
             // The SSLEngine only establishes that the certificate of the server is trusted, but not that it was issued for
             // the XMPP service we want to connect to.
             TlsHostnameVerification.verify(connectionInternal.connection.getConfiguration(), engine.getSession());
+
+            serverVerified = true;
         }
 
         @Override

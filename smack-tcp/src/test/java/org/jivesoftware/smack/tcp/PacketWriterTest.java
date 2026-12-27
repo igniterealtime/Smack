@@ -44,10 +44,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.jivesoftware.smack.AbstractXMPPConnection;
+import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
+import org.jivesoftware.smack.packet.StartTls;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.sm.StreamManagementException.StreamManagementCounterError;
 import org.jivesoftware.smack.tcp.XMPPTCPConnection.PacketWriter;
@@ -62,6 +64,20 @@ import org.jxmpp.stringprep.XmppStringprepException;
 public class PacketWriterTest {
 
     private static final Reader DUMMY_READER = new StringReader("");
+
+    private static XMPPTCPConnection createConnection() throws XmppStringprepException {
+        // The writer does not write stanzas if TLS is required but not established.
+        return createConnection(SecurityMode.disabled);
+    }
+
+    private static XMPPTCPConnection createConnection(SecurityMode securityMode) throws XmppStringprepException {
+        XMPPTCPConnectionConfiguration configuration = XMPPTCPConnectionConfiguration.builder()
+                        .setUsernameAndPassword("user", "pass")
+                        .setXmppDomain("example.org")
+                        .setSecurityMode(securityMode)
+                        .build();
+        return new XMPPTCPConnection(configuration);
+    }
 
     private volatile boolean shutdown;
     private volatile boolean prematureUnblocked;
@@ -83,7 +99,7 @@ public class PacketWriterTest {
      */
     @Test
     public void shouldBlockAndUnblockTest() throws InterruptedException, BrokenBarrierException, NotConnectedException, XmppStringprepException, NoSuchFieldException, SecurityException, IllegalArgumentException, IllegalAccessException {
-        XMPPTCPConnection connection = new XMPPTCPConnection("user", "pass", "example.org");
+        XMPPTCPConnection connection = createConnection();
 
         // Get the protected "Reader reader" field from AbstractXMPPConnection and set it to a dummy Reader,
         // as otherwise it will be null when we perform the writer threads init() which will make the StAX parser
@@ -428,6 +444,50 @@ public class PacketWriterTest {
     }
 
     /**
+     * If a stanza is withheld because TLS is not established, then what was written before must be flushed nevertheless.
+     * Otherwise the server would not receive the request for TLS.
+     *
+     * @throws Exception in case of an exception.
+     */
+    @Test
+    public void elementWrittenBeforeWithheldStanzaIsFlushed() throws Exception {
+        final XMPPTCPConnection connection = createConnection(SecurityMode.required);
+        final RecordingWriter output = new RecordingWriter();
+        setField(AbstractXMPPConnection.class, connection, "reader", DUMMY_READER);
+        setField(AbstractXMPPConnection.class, connection, "outgoingStreamXmlEnvironment", XmlEnvironment.EMPTY);
+        connection.setWriter(output);
+        final PacketWriter packetWriter = connection.packetWriter;
+        packetWriter.init();
+        try {
+            // There is a stream which can be resumed.
+            final BlockingQueue<Stanza> unacknowledgedStanzas = new LinkedBlockingQueue<>();
+            setField(XMPPTCPConnection.class, connection, "unacknowledgedStanzas", unacknowledgedStanzas);
+            setField(XMPPTCPConnection.class, connection, "smSessionId", "resumable");
+            setField(PacketWriter.class, packetWriter, "instantShutdown", true);
+
+            // Block the writer, so that the stanza is in the queue once it wrote the request for TLS.
+            output.blockWrites();
+            packetWriter.sendStreamElement(StartTls.INSTANCE);
+            output.awaitBlockedWrite();
+            final Stanza stanza = StanzaBuilder.buildMessage("withheld").build();
+            packetWriter.sendStreamElement(stanza);
+            output.unblockWrites();
+
+            final long deadline = System.currentTimeMillis() + 10000;
+            while (!output.flushedContains("<starttls") && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10);
+            }
+            assertTrue(output.flushedContains("<starttls"), () -> output.toString());
+            assertFalse(output.contains("withheld"), () -> output.toString());
+            assertEquals(1, unacknowledgedStanzas.size());
+        }
+        finally {
+            output.unblockWrites();
+            packetWriter.shutdown(true);
+        }
+    }
+
+    /**
      * A connection with stream management enabled, as if the connection was established before.
      */
     private static final class SmConnection {
@@ -447,7 +507,7 @@ public class PacketWriterTest {
          * @throws Exception in case of an exception.
          */
         private SmConnection(int unacknowledgedStanzasCount, boolean smEnabledOnCurrentStream) throws Exception {
-            connection = new XMPPTCPConnection("user", "pass", "example.org");
+            connection = createConnection();
             setField(AbstractXMPPConnection.class, connection, "reader", DUMMY_READER);
             // Normally set when the stream is opened, needed to write stanzas.
             setField(AbstractXMPPConnection.class, connection, "outgoingStreamXmlEnvironment", XmlEnvironment.EMPTY);

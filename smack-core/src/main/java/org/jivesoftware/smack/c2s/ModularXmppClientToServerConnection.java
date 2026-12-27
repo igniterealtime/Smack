@@ -40,6 +40,7 @@ import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.SmackException.OutgoingQueueFullException;
+import org.jivesoftware.smack.SmackException.SecurityRequiredByClientException;
 import org.jivesoftware.smack.SmackException.SmackWrappedException;
 import org.jivesoftware.smack.SmackFuture;
 import org.jivesoftware.smack.XMPPException;
@@ -141,7 +142,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     private final ArrayBlockingQueueWithShutdown<TopLevelStreamElement> outgoingElementsQueue = new ArrayBlockingQueueWithShutdown<>(
                     100, true);
 
-    private XmppClientToServerTransport activeTransport;
+    private volatile XmppClientToServerTransport activeTransport;
 
     private final List<ConnectionStateMachineListener> connectionStateMachineListeners = new CopyOnWriteArrayList<>();
 
@@ -561,12 +562,20 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         return transitionSuccessResult;
     }
 
-    @Override
-    protected void sendInternal(TopLevelStreamElement element) throws NotConnectedException, InterruptedException {
+    private XmppClientToServerTransport getTransportToSend(TopLevelStreamElement element) throws NotConnectedException {
         final XmppClientToServerTransport transport = activeTransport;
         if (transport == null) {
             throw new NotConnectedException();
         }
+        if (!isSendingAllowed(element)) {
+            throw new NotConnectedException(this, "TLS is required, but not established yet");
+        }
+        return transport;
+    }
+
+    @Override
+    protected void sendInternal(TopLevelStreamElement element) throws NotConnectedException, InterruptedException {
+        final XmppClientToServerTransport transport = getTransportToSend(element);
 
         // Note that this returns false, and does not throw, if the queue is shut down while we are waiting for free
         // space in it. Hence an InterruptedException always means that this thread was interrupted.
@@ -581,10 +590,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
 
     @Override
     protected void sendNonBlockingInternal(TopLevelStreamElement element) throws NotConnectedException, OutgoingQueueFullException {
-        final XmppClientToServerTransport transport = activeTransport;
-        if (transport == null) {
-            throw new NotConnectedException();
-        }
+        final XmppClientToServerTransport transport = getTransportToSend(element);
 
         boolean enqueued = outgoingElementsQueue.offer(element);
         if (!enqueued) {
@@ -686,6 +692,8 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             outerloop: while (true) {
                 switch (event) {
                 case START_ELEMENT:
+                    throwIfProcessingNotAllowed(parser);
+
                     final String name = parser.getName();
                     // Note that we don't handle "stream" here as it's done in the splitter.
                     switch (name) {
@@ -722,6 +730,13 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         } catch (XmlPullParserException | IOException | InterruptedException | StreamErrorException
                         | SmackParsingException e) {
             notifyConnectionError(e);
+        } catch (SecurityRequiredByClientException e) {
+            if (activeTransport == null) {
+                // The connection was shut down while elements which were received earlier are still being processed.
+                LOGGER.log(Level.FINE, "Ignoring element received by " + this + " as it was shut down", e);
+                return;
+            }
+            notifyConnectionError(e);
         } catch (RuntimeException e) {
             // This method is invoked by the thread which reads from the transport, which is typically a thread shared
             // by multiple connections, like a reactor thread. Hence a runtime exception, for example thrown by a
@@ -738,6 +753,15 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     }
 
     private void onStreamClosed() {
+        if (!outgoingElementsQueue.isShutdown()) {
+            try {
+                throwIfStreamClosedBeforeTls();
+            } catch (SecurityRequiredByClientException e) {
+                notifyConnectionError(e);
+                return;
+            }
+        }
+
         closingStreamReceived = true;
         notifyWaitingThreads();
 
