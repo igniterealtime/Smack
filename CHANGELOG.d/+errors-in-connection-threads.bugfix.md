@@ -1,0 +1,1 @@
+Report every exception and error thrown while the data of a connection is processed as connection error. Previously, some of them silently ended the thread, which for modular connections also affected other connections.
