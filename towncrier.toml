@@ -1,0 +1,51 @@
+[tool.towncrier]
+filename = "CHANGELOG.md"
+directory = "CHANGELOG.d"
+template = "CHANGELOG.d/template.j2"
+# New releases are inserted below this line.
+start_string = "<!-- towncrier release notes start -->\n"
+issue_format = "[{issue}](https://igniterealtime.atlassian.net/browse/{issue})"
+# Fragments are named after a Jira issue or start with '+'.
+issue_pattern = "SMACK-\\d+"
+all_bullets = false
+# Use an explicit ignore list, so that unknown types in the names of
+# fragments, for example SMACK-123.bugfx.md, are rejected by towncrier.
+ignore = ["README.md", "template.j2"]
+
+# Categories are listed in the order they appear in the changelog.
+
+[[tool.towncrier.type]]
+directory = "summary"
+name = "Summary"
+showcontent = true
+check = false
+
+[[tool.towncrier.type]]
+directory = "breaking"
+name = "Breaking Change"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "security"
+name = "Security"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "feature"
+name = "New Feature"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "improvement"
+name = "Improvement"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "bugfix"
+name = "Bug"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "task"
+name = "Task"
+showcontent = true

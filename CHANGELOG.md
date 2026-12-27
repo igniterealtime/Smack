@@ -1,5 +1,7 @@
 # Smack Changelog
 
+<!-- towncrier release notes start -->
+
 # 4.5.0 -- 2026-09-15
 
 ### Improvement

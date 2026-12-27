@@ -1,0 +1,1 @@
+Fix requests to continue an Ad-Hoc Command (XEP-0050) not being answered. The fields `Action.allowedAction` and `AllowedAction.action`, which may be `null`, are now deprecated. Use `getAllowedAction()` and `getAction()` instead.

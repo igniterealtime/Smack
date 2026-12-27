@@ -1,0 +1,30 @@
+{#
+  towncrier template reproducing the layout of CHANGELOG.md.
+
+  Summary fragments become plain paragraphs below the release heading.
+  All other fragments become "- " bullets, sorted by their issue, with
+  those without an issue last. Continuation lines are indented by two
+  spaces. The issues, which are part of the fragment file name, are put
+  in front of the text.
+#}
+{% if render_title %}
+# {{ versiondata.version }} -- {{ versiondata.date }}
+
+{% endif %}
+{% for section in sections %}
+{% for category, definition in definitions.items() if category in sections[section] %}
+{% if category == "summary" %}
+{% for text in sections[section][category] %}
+{{ text }}
+
+{% endfor %}
+{% else %}
+### {{ definition.name }}
+
+{% for text, issues in sections[section][category].items() %}
+- {% if issues %}{{ issues|join(", ") }} {% endif %}{{ text|indent(2) }}
+{% endfor %}
+
+{% endif %}
+{% endfor %}
+{% endfor %}
