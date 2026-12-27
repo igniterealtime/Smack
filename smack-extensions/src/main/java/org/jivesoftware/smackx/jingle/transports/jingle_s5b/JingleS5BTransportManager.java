@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -29,7 +30,6 @@ import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.packet.IQ;
 
 import org.jivesoftware.smackx.bytestreams.socks5.Socks5BytestreamManager;
-import org.jivesoftware.smackx.bytestreams.socks5.Socks5Proxy;
 import org.jivesoftware.smackx.bytestreams.socks5.packet.Bytestream;
 import org.jivesoftware.smackx.jingle.JingleSession;
 import org.jivesoftware.smackx.jingle.element.Jingle;
@@ -53,8 +53,11 @@ public final class JingleS5BTransportManager extends JingleTransportManager<Jing
 
     private static final WeakHashMap<XMPPConnection, JingleS5BTransportManager> INSTANCES = new WeakHashMap<>();
 
-    private List<Bytestream.StreamHost> localStreamHosts = null;
-    private List<Bytestream.StreamHost> availableStreamHosts = null;
+    /**
+     * The stream hosts of the proxies, which are queried when they are first needed. Every session gets a new reference,
+     * so that a query which was started in a previous session does not affect the current one.
+     */
+    private volatile AtomicReference<List<Bytestream.StreamHost>> availableStreamHosts = new AtomicReference<>();
 
     private static boolean useLocalCandidates = true;
     private static boolean useExternalCandidates = true;
@@ -86,41 +89,52 @@ public final class JingleS5BTransportManager extends JingleTransportManager<Jing
     private List<Bytestream.StreamHost> queryAvailableStreamHosts() throws XMPPException.XMPPErrorException, SmackException.NotConnectedException, InterruptedException, SmackException.NoResponseException {
         Socks5BytestreamManager s5m = Socks5BytestreamManager.getBytestreamManager(getConnection());
         List<Jid> proxies = s5m.determineProxies();
-        return determineStreamHostInfo(proxies);
+
+        List<Bytestream.StreamHost> streamHosts = new ArrayList<>();
+        for (Jid proxy : proxies) {
+            try {
+                streamHosts.addAll(queryStreamHosts(proxy));
+            } catch (SmackException.NotConnectedException | InterruptedException e) {
+                // The query was aborted. Do not return an incomplete result, as it would be cached.
+                throw e;
+            } catch (Exception e) {
+                LOGGER.log(Level.FINE, "Could not query the stream hosts of " + proxy, e);
+            }
+        }
+        return streamHosts;
     }
 
-    private List<Bytestream.StreamHost> queryLocalStreamHosts() {
-        return Socks5BytestreamManager.getBytestreamManager(getConnection())
-                .getLocalStreamHost();
+    private List<Bytestream.StreamHost> queryStreamHosts(Jid proxy) throws XMPPException.XMPPErrorException, SmackException.NotConnectedException, InterruptedException, SmackException.NoResponseException {
+        Bytestream request = new Bytestream();
+        request.setType(IQ.Type.get);
+        request.setTo(proxy);
+
+        Bytestream response = getConnection().sendIqRequestAndWaitForResponse(request);
+        return response.getStreamHosts();
     }
 
     public List<Bytestream.StreamHost> getAvailableStreamHosts() throws XMPPException.XMPPErrorException, SmackException.NotConnectedException, InterruptedException, SmackException.NoResponseException {
-        if (availableStreamHosts == null) {
-            availableStreamHosts = queryAvailableStreamHosts();
+        AtomicReference<List<Bytestream.StreamHost>> sessionStreamHosts = availableStreamHosts;
+        List<Bytestream.StreamHost> streamHosts = sessionStreamHosts.get();
+        if (streamHosts == null) {
+            streamHosts = queryAvailableStreamHosts();
+            sessionStreamHosts.set(streamHosts);
         }
-        return availableStreamHosts;
+        return streamHosts;
     }
 
     public List<Bytestream.StreamHost> getLocalStreamHosts() {
-        if (localStreamHosts == null) {
-            localStreamHosts = queryLocalStreamHosts();
-        }
-        return localStreamHosts;
+        return Socks5BytestreamManager.getBytestreamManager(getConnection()).getLocalStreamHost();
     }
 
     public List<Bytestream.StreamHost> determineStreamHostInfo(List<Jid> proxies) {
-        XMPPConnection connection = getConnection();
         List<Bytestream.StreamHost> streamHosts = new ArrayList<>();
 
         Iterator<Jid> iterator = proxies.iterator();
         while (iterator.hasNext()) {
             Jid proxy = iterator.next();
-            Bytestream request = new Bytestream();
-            request.setType(IQ.Type.get);
-            request.setTo(proxy);
             try {
-                Bytestream response = connection.sendIqRequestAndWaitForResponse(request);
-                streamHosts.addAll(response.getStreamHosts());
+                streamHosts.addAll(queryStreamHosts(proxy));
             }
             catch (Exception e) {
                 iterator.remove();
@@ -133,16 +147,12 @@ public final class JingleS5BTransportManager extends JingleTransportManager<Jing
 
     @Override
     public void authenticated(XMPPConnection connection, boolean resumed) {
-        if (!resumed) try {
-            Socks5Proxy socks5Proxy = Socks5Proxy.getSocks5Proxy();
-            if (!socks5Proxy.isRunning()) {
-                socks5Proxy.start();
-            }
-            localStreamHosts = queryLocalStreamHosts();
-            availableStreamHosts = queryAvailableStreamHosts();
-        } catch (InterruptedException | SmackException.NoResponseException | SmackException.NotConnectedException | XMPPException.XMPPErrorException e) {
-            LOGGER.log(Level.WARNING, "Could not query available StreamHosts: " + e, e);
+        if (resumed) {
+            return;
         }
+
+        // Do not query the stream hosts here, as this would block login().
+        availableStreamHosts = new AtomicReference<>();
     }
 
     public Jingle createCandidateUsed(FullJid recipient, FullJid initiator, String sessionId, JingleContent.Senders contentSenders,

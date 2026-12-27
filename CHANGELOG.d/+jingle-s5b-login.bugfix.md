@@ -1,0 +1,1 @@
+Do not block `login()` while the stream hosts for the Jingle SOCKS5 Bytestreams transport (XEP-0260) are queried. They are now queried when they are first needed. The local SOCKS5 proxy is also no longer started at login, which happened even if it was disabled.
