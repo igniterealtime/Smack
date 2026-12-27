@@ -26,6 +26,7 @@ import java.util.logging.Logger;
 import javax.xml.XMLConstants;
 import javax.xml.namespace.QName;
 
+import org.jivesoftware.smack.packet.id.StandardStanzaIdSource;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.util.XmlStringBuilder;
 import org.jivesoftware.smack.xml.XmlPullParser;
@@ -67,7 +68,9 @@ public final class ErrorIQ extends IQ {
     }
 
     public static Builder builder(StanzaError error) {
-        return new Builder(error, IqData.EMPTY.ofType(IQ.Type.error));
+        // Do not use IqData.EMPTY here, as ofType() would change the type of this shared instance.
+        IqData iqData = new IqData(StandardStanzaIdSource.DEFAULT).ofType(IQ.Type.error);
+        return new Builder(error, iqData);
     }
 
     public static Builder builder(StanzaError error, IqData iqData) {
