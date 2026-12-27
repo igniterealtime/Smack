@@ -1,7 +1,7 @@
 plugins {
 	id 'org.igniterealtime.smack.java-common-conventions'
-	id 'com.diffplug.spotless' version '6.25.0'
-	id 'io.github.cosmicsilence.scalafix' version '0.2.9'
+	id 'com.diffplug.spotless' version '8.12.0'
+	id 'io.github.cosmicsilence.scalafix' version '0.3.1'
 }
 
 description = """\
@@ -53,6 +53,6 @@ task printClasspath(dependsOn: assemble) {
 
 spotless {
     scala {
-        scalafmt('3.7.17').configFile(rootProject.file('.scalafmt.conf'))
+        scalafmt('3.11.5').configFile(rootProject.file('.scalafmt.conf'))
     }
 }
