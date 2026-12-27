@@ -384,7 +384,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
     protected synchronized void loginInternal(String username, String password, Resourcepart resource) throws XMPPException,
                     SmackException, IOException, InterruptedException {
         // Authenticate using SASL
-        SSLSession sslSession = secureSocket != null ? secureSocket.getSession() : null;
+        SSLSession sslSession = isSecureConnection() ? secureSocket.getSession() : null;
 
         streamFeaturesAfterAuthenticationReceived = false;
         authenticate(username, password, config.getAuthzid(), sslSession);
@@ -481,7 +481,10 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
 
     @Override
     public boolean isSecureConnection() {
-        return secureSocket != null;
+        final SSLSocket secureSocket = this.secureSocket;
+        // Compare with the current socket, as a reader thread which did not terminate timely may set the secure socket of
+        // its connection after the next connection was established.
+        return secureSocket != null && secureSocket == socket;
     }
 
     /**
@@ -540,13 +543,12 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         }
 
         if (disconnectedButResumeable) {
-            return;
-        }
-
-        // If we are able to resume the stream, then don't set
-        // connected/authenticated/usingTLS to false since we like to behave like we are still
-        // connected (e.g. sendStanza should not throw a NotConnectedException).
-        if (instant) {
+            // This is only reset by a successful login. So the connection which is shut down here either was already shut
+            // down, or it is the one of a failed attempt to reconnect. What is left of the stream management state belongs
+            // to the stream that was lost before. It is still needed to resume that stream, or to resend its
+            // unacknowledged stanzas, so do not touch it.
+            LOGGER.finer("Keeping the stream management state of the previous stream");
+        } else if (instant) {
             disconnectedButResumeable = isSmResumptionPossible();
             if (!disconnectedButResumeable) {
                 // Reset the stream management session id to null, since the stream is no longer resumable. Note that we
@@ -565,6 +567,9 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             // Note that we deliberately do not reset authenticatedConnectionInitiallyEstablishedTimestamp here, so that the
             // information is available in the connectionClosedOnError() listeners.
         }
+
+        // Always reset the state of the connection itself, even if there is a stream which can be resumed. Otherwise the
+        // next connection would inherit it.
         authenticated = false;
         connected = false;
         secureSocket = null;
