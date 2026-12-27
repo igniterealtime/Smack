@@ -40,6 +40,23 @@ public class SCRAMSHA1MechanismTest extends SmackTestSuite {
 
     @Test
     public void testScramSha1Mechanism() throws NotConnectedException, SmackException, InterruptedException {
+        exchange(SERVER_FIRST_MESSAGE, CLIENT_FINAL_MESSAGE, SERVER_FINAL_MESSAGE);
+    }
+
+    /**
+     * The keys derived from the password are cached. They must not be used if the server changed the iteration count, even
+     * if it kept the salt.
+     */
+    @Test
+    public void changedIterationCountIsRespected() throws NotConnectedException, SmackException, InterruptedException {
+        exchange("r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,s=QSXCR+Q6sek8bf92,i=1",
+                        "c=biws,r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,p=oOYHM9v6xY2rjZbx0JQ45hHFv6E=",
+                        "v=P6N4Vl84JNocmS1b12mXWu5//mY=");
+        exchange(SERVER_FIRST_MESSAGE, CLIENT_FINAL_MESSAGE, SERVER_FINAL_MESSAGE);
+    }
+
+    private static void exchange(String serverFirstMessage, String clientFinalMessage, String serverFinalMessage)
+                    throws NotConnectedException, SmackException, InterruptedException {
         final DummyConnection con = new DummyConnection();
         SCRAMSHA1Mechanism mech = new SCRAMSHA1Mechanism() {
             @Override
@@ -54,11 +71,11 @@ public class SCRAMSHA1MechanismTest extends SmackTestSuite {
         assertEquals(SCRAMSHA1Mechanism.NAME, authMechanism.getMechanism());
         assertEquals(CLIENT_FIRST_MESSAGE, saslLayerString(authMechanism.getAuthenticationText()));
 
-        mech.challengeReceived(Base64.encode(SERVER_FIRST_MESSAGE), false);
+        mech.challengeReceived(Base64.encode(serverFirstMessage), false);
         Response response = con.getSentPacket();
-        assertEquals(CLIENT_FINAL_MESSAGE, saslLayerString(response.getAuthenticationText()));
+        assertEquals(clientFinalMessage, saslLayerString(response.getAuthenticationText()));
 
-        mech.challengeReceived(Base64.encode(SERVER_FINAL_MESSAGE), true);
+        mech.challengeReceived(Base64.encode(serverFinalMessage), true);
         mech.checkIfSuccessfulOrThrow();
     }
 
