@@ -24,6 +24,7 @@ import java.net.UnknownHostException;
 import org.minidns.dnslabel.DnsLabel;
 import org.minidns.dnsname.DnsName;
 import org.minidns.dnsname.InvalidDnsNameException;
+import org.minidns.idna.MiniDnsIdna;
 import org.minidns.util.InetAddressUtil;
 
 /**
@@ -101,7 +102,8 @@ public abstract class InternetAddress implements CharSequence {
             }
             internetAddress = domainNameInternetAddress;
         } else {
-            DnsLabel dnsLabel = DnsLabel.from(address);
+            // Like DnsName.from(), convert internationalized names, as a DNS label consists of octets.
+            DnsLabel dnsLabel = DnsLabel.from(MiniDnsIdna.toASCII(address));
             internetAddress = new InternetAddress.DomainNameLabel(address, dnsLabel);
         }
         return internetAddress;
