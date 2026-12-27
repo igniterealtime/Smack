@@ -58,10 +58,37 @@ public class SASLErrorException extends XMPPException {
         this.texts = texts;
     }
 
+    /**
+     * Get the SASL error condition, independent of whether SASL or SASL2 (XEP-0388) was used to authenticate.
+     * <p>
+     * If the server reported no condition, or an unknown one, then this returns {@link SASLError#not_authorized}, since
+     * RFC 6120 § 6.5 requires that unknown conditions are treated as generic authentication failure.
+     * </p>
+     *
+     * @return the SASL error condition, never <code>null</code>.
+     * @since 4.6
+     */
+    public SASLError getSASLError() {
+        SASLError saslError = saslFailure != null ? saslFailure.getSASLError() : sasl2Failure.getSASLError();
+        return saslError != null ? saslError : SASLError.not_authorized;
+    }
+
+    /**
+     * Get the failure element if SASL was used to authenticate. Consider using {@link #getSASLError()}, which also works
+     * if SASL2 was used.
+     *
+     * @return the SASL failure element, or <code>null</code> if SASL2 was used.
+     */
     public SASLFailure getSASLFailure() {
         return saslFailure;
     }
 
+    /**
+     * Get the failure element if SASL2 was used to authenticate. Consider using {@link #getSASLError()}, which also
+     * works if SASL was used.
+     *
+     * @return the SASL2 failure element, or <code>null</code> if SASL was used.
+     */
     public Sasl2Nonza.Failure getSasl2Failure() {
         return sasl2Failure;
     }

@@ -25,7 +25,6 @@ import java.security.NoSuchAlgorithmException;
 
 import org.jivesoftware.smack.sasl.SASLError;
 import org.jivesoftware.smack.sasl.SASLErrorException;
-import org.jivesoftware.smack.sasl.packet.SaslNonza;
 import org.jivesoftware.smack.util.StringUtils;
 
 import org.igniterealtime.smack.inttest.AbstractSmackLowLevelIntegrationTest;
@@ -63,8 +62,8 @@ public class LoginIntegrationTest extends AbstractSmackLowLevelIntegrationTest {
             SASLErrorException saslErrorException = assertThrows(SASLErrorException.class,
                             () -> connection.login(nonExistentUserString, invalidPassword));
 
-            SaslNonza.SASLFailure saslFailure = saslErrorException.getSASLFailure();
-            assertEquals(SASLError.not_authorized, saslFailure.getSASLError(),
+            // The connection uses SASL or SASL2, depending on its type and on what the server supports.
+            assertEquals(SASLError.not_authorized, saslErrorException.getSASLError(),
         "Expected the server to return the appropriate SASL failure condition (but it did not)");
         } finally {
             connection.disconnect();
