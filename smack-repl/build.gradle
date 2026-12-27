@@ -10,7 +10,28 @@ A REPL (Read-Eval-Print-Loop) for Smack, or, in other words, a CLI (Command Line
 apply plugin: 'scala'
 
 ext {
-    scalaVersion = '3.3.7'
+    // Ammonite is released for specific Scala versions, so check if there
+    // is a version of Ammonite before bumping this.
+    scalaVersion = '3.8.1'
+}
+
+// Scala 3.8 (or higher) requires Java 17.
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+}
+
+tasks.withType(Javadoc).configureEach {
+    options.addStringOption('-release', '17')
+}
+
+tasks.withType(ScalaCompile).configureEach {
+    // Without this, Gradle would make Scala generate code for Java 8.
+    scalaCompileOptions.additionalParameters = ['-java-output-version:17']
 }
 
 dependencies {

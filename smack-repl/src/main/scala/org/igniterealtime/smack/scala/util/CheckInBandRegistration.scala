@@ -22,7 +22,7 @@ import org.jxmpp.jid.DomainBareJid
 object CheckInBandRegistration:
 
   def supportsIbr(xmppServiceString: String): Boolean =
-    val xmppServiceAddress = JidCreate domainBareFrom (xmppServiceString)
+    val xmppServiceAddress = JidCreate.domainBareFrom(xmppServiceString)
 
     val config = XMPPTCPConnectionConfiguration
       .builder()
