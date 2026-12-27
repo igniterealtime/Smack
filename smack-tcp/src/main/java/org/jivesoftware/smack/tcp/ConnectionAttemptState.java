@@ -25,6 +25,7 @@ import java.nio.channels.SocketChannel;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.logging.Logger;
 
 import org.jivesoftware.smack.SmackException.EndpointConnectionException;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
@@ -32,10 +33,13 @@ import org.jivesoftware.smack.fsm.StateTransitionResult;
 import org.jivesoftware.smack.tcp.XmppTcpTransportModule.EstablishingTcpConnectionState;
 import org.jivesoftware.smack.tcp.rce.Rfc6120TcpRemoteConnectionEndpoint;
 import org.jivesoftware.smack.util.Async;
+import org.jivesoftware.smack.util.CloseableUtil;
 import org.jivesoftware.smack.util.rce.RemoteConnectionEndpoint;
 import org.jivesoftware.smack.util.rce.RemoteConnectionException;
 
 public final class ConnectionAttemptState {
+
+    private static final Logger LOGGER = Logger.getLogger(ConnectionAttemptState.class.getName());
 
     private final ModularXmppClientToServerConnectionInternal connectionInternal;
 
@@ -43,14 +47,18 @@ public final class ConnectionAttemptState {
 
     private final EstablishingTcpConnectionState establishingTcpConnectionState;
 
-    // TODO: Check if we can re-use the socket channel in case some InetSocketAddress fail to connect to.
-    final SocketChannel socketChannel;
+    /**
+     * The socket channel of the current connection attempt. Every attempt requires a new one, since a socket channel is
+     * closed if it could not be connected.
+     */
+    volatile SocketChannel socketChannel;
 
     final List<RemoteConnectionException<?>> connectionExceptions;
 
-    EndpointConnectionException connectionException;
-    boolean connected;
-    long deadline;
+    // Volatile, as all but the first attempt are performed by other threads than the one which waits for the result.
+    volatile EndpointConnectionException connectionException;
+    volatile boolean connected;
+    volatile long deadline;
 
     final Iterator<Rfc6120TcpRemoteConnectionEndpoint> connectionEndpointIterator;
     /** The current connection endpoint we are trying */
@@ -59,13 +67,10 @@ public final class ConnectionAttemptState {
 
     ConnectionAttemptState(ModularXmppClientToServerConnectionInternal connectionInternal,
                     XmppTcpTransportModule.XmppTcpNioTransport.DiscoveredTcpEndpoints discoveredEndpoints,
-                    EstablishingTcpConnectionState establishingTcpConnectionState) throws IOException {
+                    EstablishingTcpConnectionState establishingTcpConnectionState) {
         this.connectionInternal = connectionInternal;
         this.discoveredEndpoints = discoveredEndpoints;
         this.establishingTcpConnectionState = establishingTcpConnectionState;
-
-        socketChannel = SocketChannel.open();
-        socketChannel.configureBlocking(false);
 
         List<Rfc6120TcpRemoteConnectionEndpoint> endpoints = discoveredEndpoints.result.discoveredRemoteConnectionEndpoints;
         connectionEndpointIterator = endpoints.iterator();
@@ -80,6 +85,7 @@ public final class ConnectionAttemptState {
             while (!connected && connectionException == null) {
                 final long now = System.currentTimeMillis();
                 if (now >= deadline) {
+                    CloseableUtil.maybeClose(socketChannel, LOGGER);
                     return new StateTransitionResult.FailureCausedByTimeout("Timeout waiting to establish connection");
                 }
                 wait (deadline - now);
@@ -105,6 +111,8 @@ public final class ConnectionAttemptState {
         // XMPPTCPConnectionConfiguration. into XMPPConnectionConfiguration.
         deadline = System.currentTimeMillis() + connectionInternal.connection.getReplyTimeout();
         try {
+            socketChannel = SocketChannel.open();
+            socketChannel.configureBlocking(false);
             connected = socketChannel.connect(inetSocketAddress);
         } catch (IOException e) {
             onIOExceptionWhenEstablishingTcpConnection(e, address);
@@ -156,6 +164,16 @@ public final class ConnectionAttemptState {
 
     private void onIOExceptionWhenEstablishingTcpConnection(IOException exception,
                     RemoteConnectionEndpoint.InetSocketAddressCoupling<Rfc6120TcpRemoteConnectionEndpoint> failedAddress) {
+        CloseableUtil.maybeClose(socketChannel, LOGGER);
+
+        RemoteConnectionException<Rfc6120TcpRemoteConnectionEndpoint> rce = new RemoteConnectionException<>(
+                        failedAddress, exception);
+        connectionExceptions.add(rce);
+
+        TcpHostEvent.ConnectionToHostFailedEvent connectionToHostFailedEvent = new TcpHostEvent.ConnectionToHostFailedEvent(
+                        establishingTcpConnectionState, failedAddress, exception);
+        connectionInternal.invokeConnectionStateMachineListener(connectionToHostFailedEvent);
+
         RemoteConnectionEndpoint.InetSocketAddressCoupling<Rfc6120TcpRemoteConnectionEndpoint> nextInetSocketAddress = nextAddress();
         if (nextInetSocketAddress == null) {
             connectionException = EndpointConnectionException.from(
@@ -165,14 +183,6 @@ public final class ConnectionAttemptState {
             }
             return;
         }
-
-        RemoteConnectionException<Rfc6120TcpRemoteConnectionEndpoint> rce = new RemoteConnectionException<>(
-                        failedAddress, exception);
-        connectionExceptions.add(rce);
-
-        TcpHostEvent.ConnectionToHostFailedEvent connectionToHostFailedEvent = new TcpHostEvent.ConnectionToHostFailedEvent(
-                        establishingTcpConnectionState, nextInetSocketAddress, exception);
-        connectionInternal.invokeConnectionStateMachineListener(connectionToHostFailedEvent);
 
         establishTcpConnection(nextInetSocketAddress);
     }
