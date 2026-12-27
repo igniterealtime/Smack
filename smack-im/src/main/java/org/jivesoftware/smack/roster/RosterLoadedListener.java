@@ -42,6 +42,10 @@ public interface RosterLoadedListener {
      * connected, in which case the exception will be a
      * {@link org.jivesoftware.smack.SmackException.NotConnectedException}.
      * </p>
+     * <p>
+     * This is not called if the roster was requested again in the meantime, for example because of a new login, as then
+     * only the outcome of the latest request matters.
+     * </p>
      *
      * @param exception the exception which caused the failure.
      * @since 4.2
