@@ -46,6 +46,7 @@ import org.jivesoftware.smack.XMPPConnectionRegistry;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.XMPPException.XMPPErrorException;
 import org.jivesoftware.smack.proxy.ProxyInfo;
+import org.jivesoftware.smack.util.Async;
 
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.disco.packet.DiscoverInfo;
@@ -96,7 +97,7 @@ public final class HttpFileUploadManager extends Manager {
 
     private static final Map<XMPPConnection, HttpFileUploadManager> INSTANCES = new WeakHashMap<>();
 
-    private UploadService defaultUploadService;
+    private volatile UploadService defaultUploadService;
 
     private SSLSocketFactory tlsSocketFactory;
 
@@ -128,12 +129,18 @@ public final class HttpFileUploadManager extends Manager {
                     return;
                 }
 
-                try {
-                    discoverUploadService();
-                } catch (XMPPException.XMPPErrorException | SmackException.NotConnectedException
-                        | SmackException.NoResponseException | InterruptedException e) {
-                    LOGGER.log(Level.WARNING, "Error during discovering HTTP File Upload service", e);
-                }
+                // This listener is invoked by login(), and the discovery queries the server and, one after another, its
+                // services. Do not let login() wait for the responses, as some of the services may never respond.
+                Async.go(() -> {
+                    try {
+                        discoverUploadService();
+                    } catch (SmackException.NotConnectedException e) {
+                        LOGGER.log(Level.FINE, "Connection lost while discovering HTTP File Upload service", e);
+                    } catch (XMPPException.XMPPErrorException | SmackException.NoResponseException
+                            | InterruptedException | RuntimeException e) {
+                        LOGGER.log(Level.WARNING, "Error during discovering HTTP File Upload service", e);
+                    }
+                }, "Smack HTTP File Upload Discovery (" + connection.getConnectionCounter() + ")");
             }
         });
     }
@@ -177,7 +184,8 @@ public final class HttpFileUploadManager extends Manager {
     /**
      * Discover upload service.
      *
-     * Called automatically when connection is authenticated.
+     * Called automatically, in its own thread, when the connection is authenticated. Hence, the discovery may not be
+     * finished when the login returns.
      *
      * Note that this is a synchronous call -- Smack must wait for the server response.
      *
@@ -210,6 +218,9 @@ public final class HttpFileUploadManager extends Manager {
     /**
      * Check if upload service was discovered.
      *
+     * Note that the automatic discovery may still be running after the login. Use {@link #discoverUploadService()} to
+     * wait for the result.
+     *
      * @return true if upload service was discovered
      */
     public boolean isUploadServiceDiscovered() {
@@ -218,6 +229,9 @@ public final class HttpFileUploadManager extends Manager {
 
     /**
      * Get default upload service if it was discovered.
+     *
+     * Note that the automatic discovery may still be running after the login. Use {@link #discoverUploadService()} to
+     * wait for the result.
      *
      * @return upload service JID or null if not available
      */
@@ -384,7 +398,11 @@ public final class HttpFileUploadManager extends Manager {
         UploadService uploadService;
 
         if (uploadServiceAddress == null) {
-            uploadService = defaultUploadService;
+            if (defaultUploadService == null) {
+                // The discovery started after the login may have failed or may not be finished yet.
+                discoverUploadService();
+            }
+            uploadService = this.defaultUploadService;
         } else {
             if (defaultUploadService != null && defaultUploadService.getAddress().equals(uploadServiceAddress)) {
                 // Avoid performing a service discovery if we already know about the given service.

@@ -1,0 +1,1 @@
+Do not block `login()` while `HttpFileUploadManager` discovers the HTTP File Upload (XEP-0363) service. The discovery may therefore not be finished when `login()` returns. Use `HttpFileUploadManager.discoverUploadService()` to wait for its result.
