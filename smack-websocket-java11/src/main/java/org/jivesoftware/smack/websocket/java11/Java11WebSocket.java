@@ -23,6 +23,8 @@ import java.nio.ByteBuffer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 
 import javax.net.ssl.SSLSession;
@@ -34,7 +36,20 @@ import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 
 public final class Java11WebSocket extends AbstractWebSocket {
 
+    /**
+     * How long to wait for the close frame to be sent. Usually it is sent right away, unless the server does not read
+     * what we send. The connection is locked in the meantime, hence this must be short.
+     */
+    private static final int CLOSE_TIMEOUT_SECONDS = 2;
+
     private WebSocket webSocket;
+
+    /**
+     * Set once this WebSocket got disconnected. Afterwards, everything reported for this WebSocket is ignored, for
+     * example that a pending send operation failed because of the disconnect. The connection may already use a new
+     * WebSocket, to which it would be attributed otherwise.
+     */
+    private volatile boolean disconnected;
 
     enum PingPong {
         ping,
@@ -55,6 +70,10 @@ public final class Java11WebSocket extends AbstractWebSocket {
 
             @Override
             public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+                if (disconnected) {
+                    return null;
+                }
+
                 received.append(data);
                 webSocket.request(1);
 
@@ -69,7 +88,7 @@ public final class Java11WebSocket extends AbstractWebSocket {
 
             @Override
             public void onError(WebSocket webSocket, Throwable error) {
-                onWebSocketFailure(error);
+                onWebSocketFailureUnlessDisconnected(error);
             }
 
             @Override
@@ -134,7 +153,7 @@ public final class Java11WebSocket extends AbstractWebSocket {
         try {
             completableFuture.get();
         } catch (ExecutionException e) {
-            onWebSocketFailure(e);
+            onWebSocketFailureUnlessDisconnected(e.getCause());
         } catch (InterruptedException e) {
             // This thread should never be interrupted, as it is a Smack internal thread.
             throw new AssertionError(e);
@@ -143,17 +162,22 @@ public final class Java11WebSocket extends AbstractWebSocket {
 
     @Override
     public void disconnect(int code, String message) {
+        disconnected = true;
+
         try {
             if (!webSocket.isOutputClosed()) {
                 CompletableFuture<WebSocket> completableFuture = webSocket.sendClose(code, message);
-                completableFuture.get();
+                completableFuture.get(CLOSE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             }
         } catch (ExecutionException e) {
             LOGGER.log(Level.WARNING, "Failed to send final close when disconnecting " + this, e);
+        } catch (TimeoutException e) {
+            LOGGER.log(Level.INFO, "Could not send final close in time when disconnecting " + this + ", aborting", e);
         } catch (InterruptedException e) {
-            // This thread should never be interrupted, as it is a Smack internal thread.
-            throw new AssertionError(e);
+            // This is invoked by the thread which disconnects the connection, which may be one of the user.
+            Thread.currentThread().interrupt();
         } finally {
+            // This also causes pending send operations to fail.
             webSocket.abort();
         }
     }
@@ -163,8 +187,11 @@ public final class Java11WebSocket extends AbstractWebSocket {
         return null;
     }
 
-    private void onWebSocketFailure(ExecutionException executionException) {
-        Throwable cause = executionException.getCause();
-        onWebSocketFailure(cause);
+    private void onWebSocketFailureUnlessDisconnected(Throwable throwable) {
+        if (disconnected) {
+            LOGGER.log(Level.FINER, "Ignoring failure of " + this + " as it got disconnected", throwable);
+            return;
+        }
+        onWebSocketFailure(throwable);
     }
 }
