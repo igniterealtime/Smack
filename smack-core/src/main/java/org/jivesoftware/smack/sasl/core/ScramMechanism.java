@@ -193,8 +193,8 @@ public abstract class ScramMechanism extends SASLMechanism {
             // RFC 5802 § 5.1 "Note that a client implementation MAY cache ClientKey&ServerKey … for later reauthentication …
             // as it is likely that the server is going to advertise the same salt value upon reauthentication."
             // Note that we also mangle the mechanism's name into the cache key, since the cache is used by multiple
-            // mechanisms.
-            final String cacheKey = password + ',' + salt + ',' + getName();
+            // mechanisms. The iteration count is part of the key, since the server may change it but keep the salt.
+            final String cacheKey = password + ',' + salt + ',' + iterations + ',' + getName();
             byte[] serverKey, clientKey;
             Keys keys = CACHE.lookup(cacheKey);
             if (keys == null) {
