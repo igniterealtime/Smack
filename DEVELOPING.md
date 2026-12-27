@@ -45,6 +45,12 @@ cd Smack
 gradle assemble
 ```
 
+# Changelog
+
+Do not edit `CHANGELOG.md` directly.
+Instead, add a changelog fragment to `CHANGELOG.d` if your change is relevant for the users of Smack, as described in [CHANGELOG.d/README.md](CHANGELOG.d/README.md).
+The fragments are collected into `CHANGELOG.md` by [towncrier](https://towncrier.readthedocs.io) when a release is made.
+
 # IDE Config
 
 ### Eclipse
