@@ -16,10 +16,13 @@
  */
 package org.jivesoftware.smack.tcp;
 
+import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.FutureTask;
 import java.util.logging.Level;
@@ -93,6 +96,50 @@ final class ScriptedServerConnection implements Closeable {
         return XmppTcpTransportModuleTest.readUntil(socket.getInputStream(), string);
     }
 
+    /**
+     * Read what the client sends, until it did not send anything for a moment, or closed the connection.
+     *
+     * @return what the client sent.
+     * @throws IOException if an I/O error occurs.
+     */
+    String readAvailable() throws IOException {
+        final ByteArrayOutputStream available = new ByteArrayOutputStream();
+        final int soTimeout = socket.getSoTimeout();
+        socket.setSoTimeout(500);
+        try {
+            readUntilClosed(available);
+        } catch (SocketTimeoutException e) {
+            LOGGER.log(Level.FINE, "The client does not send anything right now", e);
+        } finally {
+            socket.setSoTimeout(soTimeout);
+        }
+        return new String(available.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Read what the client sends until it closes the connection.
+     *
+     * @return what the client sent.
+     * @throws IOException if an I/O error occurs, including that the client does not close the connection in time.
+     */
+    String readUntilClosed() throws IOException {
+        final ByteArrayOutputStream read = new ByteArrayOutputStream();
+        readUntilClosed(read);
+        return new String(read.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private void readUntilClosed(ByteArrayOutputStream destination) throws IOException {
+        byte[] buffer = new byte[8192];
+        int length;
+        try {
+            while ((length = socket.getInputStream().read(buffer)) >= 0) {
+                destination.write(buffer, 0, length);
+            }
+        } catch (SocketException e) {
+            LOGGER.log(Level.FINE, "The client closed the connection before it read everything", e);
+        }
+    }
+
     void send(String data) throws IOException {
         socket.getOutputStream().write(data.getBytes(StandardCharsets.UTF_8));
         socket.getOutputStream().flush();
@@ -104,7 +151,16 @@ final class ScriptedServerConnection implements Closeable {
     }
 
     void sendStreamOpen(String features) throws IOException {
-        send(STREAM_OPEN + "<stream:features>" + features + "</stream:features>");
+        sendStreamOpenWithoutFeatures();
+        sendFeatures(features);
+    }
+
+    void sendStreamOpenWithoutFeatures() throws IOException {
+        send(STREAM_OPEN);
+    }
+
+    void sendFeatures(String features) throws IOException {
+        send("<stream:features>" + features + "</stream:features>");
     }
 
     void openStream(String features) throws IOException {
@@ -114,9 +170,20 @@ final class ScriptedServerConnection implements Closeable {
 
     void establishTls(SSLContext sslContext) throws IOException {
         openStream(STARTTLS);
+        proceedWithTls(sslContext, "");
+    }
+
+    /**
+     * Wait for the client to request TLS and establish it.
+     *
+     * @param sslContext the SSL context.
+     * @param plainText what is sent, without TLS, together with the permission to proceed.
+     * @throws IOException if an I/O error occurs.
+     */
+    void proceedWithTls(SSLContext sslContext, String plainText) throws IOException {
         expect("<starttls");
         expect(">");
-        send("<proceed xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>");
+        send("<proceed xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>" + plainText);
         SSLSocket sslSocket = (SSLSocket) sslContext.getSocketFactory().createSocket(socket,
                         socket.getInetAddress().getHostAddress(), socket.getPort(), true);
         sslSocket.setUseClientMode(false);
@@ -158,15 +225,19 @@ final class ScriptedServerConnection implements Closeable {
      * @throws IOException if an I/O error occurs.
      */
     void login(String smId) throws IOException {
+        loginWithoutSm();
+        expect("<enable");
+        expect(">");
+        send("<enabled xmlns='urn:xmpp:sm:3' id='" + smId + "' resume='true'/>");
+    }
+
+    void loginWithoutSm() throws IOException {
         authenticate();
         String bindRequest = expect("</iq>");
         int idStart = bindRequest.indexOf(" id='") + " id='".length();
         String id = bindRequest.substring(idStart, bindRequest.indexOf('\'', idStart));
         send("<iq type='result' id='" + id + "'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'>"
                         + "<jid>alice@example.org/test</jid></bind></iq>");
-        expect("<enable");
-        expect(">");
-        send("<enabled xmlns='urn:xmpp:sm:3' id='" + smId + "' resume='true'/>");
     }
 
     /**
