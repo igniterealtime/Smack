@@ -1,0 +1,1 @@
+Query the services of a server concurrently when searching for a service, for example for HTTP File Upload (XEP-0363), Multi-User Chat (XEP-0045), or a SOCKS5 Bytestreams (XEP-0065) proxy. Previously, the timeouts of services which do not respond added up. Also add `ServiceDiscoveryManager.discoverInfos()`.

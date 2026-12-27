@@ -17,11 +17,16 @@
 package org.jivesoftware.smackx.disco;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,6 +35,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiPredicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
@@ -40,6 +46,7 @@ import org.jivesoftware.smack.Manager;
 import org.jivesoftware.smack.ScheduledAction;
 import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
+import org.jivesoftware.smack.StanzaCollector;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPConnectionRegistry;
 import org.jivesoftware.smack.XMPPException.XMPPErrorException;
@@ -528,8 +535,19 @@ public final class ServiceDiscoveryManager extends Manager {
      * @throws InterruptedException if the calling thread was interrupted.
      */
     public DiscoverInfo discoverInfo(Jid entityID) throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException {
-        if (entityID == null)
-            return discoverInfo(null, null);
+        DiscoverInfo info = lookupDiscoverInfoShortcut(entityID);
+        if (info != null) {
+            return info;
+        }
+
+        // Last resort: Standard discovery.
+        return discoverInfo(entityID, null);
+    }
+
+    private DiscoverInfo lookupDiscoverInfoShortcut(Jid entityID) {
+        if (entityID == null) {
+            return null;
+        }
 
         synchronized (discoInfoLookupShortcutMechanisms) {
             for (DiscoInfoLookupShortcutMechanism discoInfoLookupShortcutMechanism : discoInfoLookupShortcutMechanisms) {
@@ -542,8 +560,142 @@ public final class ServiceDiscoveryManager extends Manager {
             }
         }
 
-        // Last resort: Standard discovery.
-        return discoverInfo(entityID, null);
+        return null;
+    }
+
+    /**
+     * Returns the discovered information of multiple XMPP entities. The entities are queried concurrently, but only a
+     * limited number of them at the same time. Therefore, this usually takes much less time than invoking
+     * {@link #discoverInfo(Jid)} for one entity after another, especially if some of the entities do not respond.
+     * <p>
+     * Note that the lookup shortcuts, for example Entity Capabilities (XEP-0115), are consulted for one entity after
+     * another, and may also query the entity and wait for its response.
+     * </p>
+     *
+     * @param entityIDs the addresses of the XMPP entities.
+     * @param encounteredExceptions an optional map which will be filled with the exceptions of the entities which
+     *        responded with an error, or which did not respond.
+     * @return the discovered information of the entities which responded, in the order of the given addresses.
+     * @throws NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @since 4.6.0
+     */
+    public Map<Jid, DiscoverInfo> discoverInfos(Collection<? extends Jid> entityIDs,
+                    Map<? super Jid, Exception> encounteredExceptions) throws NotConnectedException, InterruptedException {
+        Map<Jid, DiscoverInfo> infos = new LinkedHashMap<>();
+        discoverInfos(new LinkedHashSet<>(entityIDs), (entityID, info) -> {
+            infos.put(entityID, info);
+            return true;
+        }, encounteredExceptions);
+        return infos;
+    }
+
+    /**
+     * The maximum number of entities that are queried concurrently, so that we do not flood the server.
+     */
+    private static final int MAX_CONCURRENT_DISCO_INFO_QUERIES = 16;
+
+    /**
+     * Queries the given entities concurrently, but reports their information in the order of the given addresses.
+     *
+     * @param entityIDs the addresses of the XMPP entities.
+     * @param infoHandler invoked for every discovered information, returns <code>false</code> to stop the discovery.
+     * @param encounteredExceptions an optional map which will be filled with the exceptions encountered
+     * @throws NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private void discoverInfos(Collection<? extends Jid> entityIDs, BiPredicate<Jid, DiscoverInfo> infoHandler,
+                    Map<? super Jid, Exception> encounteredExceptions) throws NotConnectedException, InterruptedException {
+        Iterator<? extends Jid> remainingEntityIDs = entityIDs.iterator();
+        Deque<DiscoverInfoQuery> pendingQueries = new ArrayDeque<>();
+        try {
+            while (true) {
+                while (remainingEntityIDs.hasNext() && pendingQueries.size() < MAX_CONCURRENT_DISCO_INFO_QUERIES) {
+                    pendingQueries.add(new DiscoverInfoQuery(remainingEntityIDs.next()));
+                }
+
+                DiscoverInfoQuery query = pendingQueries.poll();
+                if (query == null) {
+                    return;
+                }
+
+                DiscoverInfo info;
+                try {
+                    info = query.awaitInfo();
+                } catch (XMPPErrorException | NoResponseException e) {
+                    if (encounteredExceptions != null) {
+                        encounteredExceptions.put(query.entityID, e);
+                    }
+                    continue;
+                }
+
+                if (!infoHandler.test(query.entityID, info)) {
+                    return;
+                }
+            }
+        } finally {
+            for (DiscoverInfoQuery query : pendingQueries) {
+                query.cancel();
+            }
+        }
+    }
+
+    /**
+     * A disco#info query, which is sent when it is constructed.
+     */
+    private final class DiscoverInfoQuery {
+        private final Jid entityID;
+
+        /**
+         * The information if it was provided by a lookup shortcut mechanism, otherwise <code>null</code>.
+         */
+        private final DiscoverInfo shortcutInfo;
+
+        private final StanzaCollector collector;
+        private final long replyTimeout;
+        private final long sentNanos;
+
+        private DiscoverInfoQuery(Jid entityID) throws NotConnectedException, InterruptedException {
+            this.entityID = entityID;
+
+            XMPPConnection connection = connection();
+            replyTimeout = connection.getReplyTimeout();
+
+            shortcutInfo = lookupDiscoverInfoShortcut(entityID);
+            if (shortcutInfo != null) {
+                collector = null;
+            } else {
+                DiscoverInfo request = DiscoverInfo.builder(connection)
+                                .to(entityID)
+                                .build();
+                collector = connection.createStanzaCollectorAndSend(request);
+            }
+            sentNanos = System.nanoTime();
+        }
+
+        private DiscoverInfo awaitInfo()
+                        throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException {
+            if (shortcutInfo != null) {
+                return shortcutInfo;
+            }
+
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - sentNanos);
+            // The timeout may have elapsed while we waited for the responses to previous queries. But the response to
+            // this query may have arrived in the meantime, and the collector only returns it if the timeout is positive.
+            long remainingTimeout = Math.max(replyTimeout - elapsedMillis, 1);
+            try {
+                return collector.nextResultOrThrow(remainingTimeout);
+            } catch (NoResponseException e) {
+                // Report the timeout since the query was sent, and not just the remaining one.
+                throw NoResponseException.newWith(replyTimeout, collector, false);
+            }
+        }
+
+        private void cancel() {
+            if (collector != null) {
+                collector.cancel();
+            }
+        }
     }
 
     /**
@@ -840,6 +992,10 @@ public final class ServiceDiscoveryManager extends Manager {
 
     /**
      * Find all services under a given service that provide given features.
+     * <p>
+     * The items of the given service are queried concurrently. The returned services, and the one that is found first if
+     * <code>stopOnFirst</code> is true, are nevertheless determined by the order of the items.
+     * </p>
      *
      * @param serviceName the service to query
      * @param features the features to search for
@@ -897,27 +1053,21 @@ public final class ServiceDiscoveryManager extends Manager {
             }
             return serviceDiscoInfo;
         }
+        // TODO is it OK here in all cases to query without the node attribute?
+        // MultipleRecipientManager queried initially also with the node attribute, but this
+        // could be simply a fault instead of intentional.
+        List<Jid> addresses = new ArrayList<>(items.getItems().size());
         for (DiscoverItems.Item item : items.getItems()) {
-            Jid address = item.getEntityID();
-            try {
-                // TODO is it OK here in all cases to query without the node attribute?
-                // MultipleRecipientManager queried initially also with the node attribute, but this
-                // could be simply a fault instead of intentional.
-                info = discoverInfo(address);
-            }
-            catch (XMPPErrorException | NoResponseException e) {
-                if (encounteredExceptions != null) {
-                    encounteredExceptions.put(address, e);
-                }
-                continue;
-            }
-            if (info.containsFeatures(features)) {
-                serviceDiscoInfo.add(info);
-                if (stopOnFirst) {
-                    break;
-                }
-            }
+            addresses.add(item.getEntityID());
         }
+        List<DiscoverInfo> foundServices = serviceDiscoInfo;
+        discoverInfos(addresses, (address, itemInfo) -> {
+            if (!itemInfo.containsFeatures(features)) {
+                return true;
+            }
+            foundServices.add(itemInfo);
+            return !stopOnFirst;
+        }, encounteredExceptions);
         if (serviceAndFeatures != null) {
             // Cache the discovered information
             services.put(serviceAndFeatures, serviceDiscoInfo);

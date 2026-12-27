@@ -21,6 +21,7 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -567,31 +568,31 @@ public final class Socks5BytestreamManager extends Manager implements Bytestream
         // get all items from XMPP server
         DiscoverItems discoverItems = serviceDiscoveryManager.discoverItems(connection.getXMPPServiceDomain());
 
-        // query all items if they are SOCKS5 proxies
+        List<Jid> candidates = new ArrayList<>();
         for (Item item : discoverItems.getItems()) {
             // skip blacklisted servers
-            if (this.proxyBlacklist.contains(item.getEntityID())) {
-                continue;
+            if (!this.proxyBlacklist.contains(item.getEntityID())) {
+                candidates.add(item.getEntityID());
             }
+        }
 
-            DiscoverInfo proxyInfo;
-            try {
-                proxyInfo = serviceDiscoveryManager.discoverInfo(item.getEntityID());
-            }
-            catch (NoResponseException | XMPPErrorException e) {
-                // blacklist erroneous server
-                proxyBlacklist.add(item.getEntityID());
-                continue;
-            }
+        // query all items if they are SOCKS5 proxies
+        Map<Jid, Exception> encounteredExceptions = new HashMap<>();
+        Map<Jid, DiscoverInfo> candidateInfos = serviceDiscoveryManager.discoverInfos(candidates, encounteredExceptions);
 
-            if (proxyInfo.hasIdentity("proxy", "bytestreams")) {
-                proxies.add(item.getEntityID());
+        // blacklist erroneous servers
+        this.proxyBlacklist.addAll(encounteredExceptions.keySet());
+
+        for (Map.Entry<Jid, DiscoverInfo> candidateInfo : candidateInfos.entrySet()) {
+            Jid candidate = candidateInfo.getKey();
+            if (candidateInfo.getValue().hasIdentity("proxy", "bytestreams")) {
+                proxies.add(candidate);
             } else {
                 /*
                  * server is not a SOCKS5 proxy, blacklist server to skip next time a Socks5
                  * bytestream should be established
                  */
-                this.proxyBlacklist.add(item.getEntityID());
+                this.proxyBlacklist.add(candidate);
             }
         }
 
