@@ -1,0 +1,1 @@
+Do not wait forever when disconnecting a connection that uses `smack-websocket-java11` if the server does not read from the WebSocket any more. This also blocked `instantShutdown()`. Interrupting the disconnecting thread no longer causes an `AssertionError`.
