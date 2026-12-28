@@ -18,6 +18,7 @@ package org.jivesoftware.smack.sasl.sasl2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -35,6 +36,7 @@ import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfigurati
 import org.jivesoftware.smack.sasl.SASLError;
 import org.jivesoftware.smack.sasl.SASLErrorException;
 import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
+import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication.Sasl2AuthenticationResult;
 import org.jivesoftware.smack.util.StringUtils;
 
@@ -103,8 +105,8 @@ public class Sasl2IntegrationTest extends AbstractSmackSpecificLowLevelIntegrati
             SASLErrorException errorException = assertThrows(SASLErrorException.class,
                 () -> connection.login(username, invalidPassword));
 
-            assertNotNull(errorException.getSasl2Failure(), "SASL2 Failure element should be present");
-            assertEquals(SASLError.not_authorized, errorException.getSasl2Failure().getSASLError());
+            assertInstanceOf(Sasl2Nonza.Failure.class, errorException.getSASLFailure(), "SASL2 should have been used");
+            assertEquals(SASLError.not_authorized, errorException.getSASLError());
             assertFalse(connection.isAuthenticated(), "Connection should not be authenticated after failed login");
         } finally {
             connection.disconnect();

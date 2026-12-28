@@ -17,7 +17,12 @@
 package org.jivesoftware.smack.sasl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
+import java.util.Collections;
+import java.util.Map;
+
+import org.jivesoftware.smack.sasl.packet.AbstractSaslFailure;
 import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
 import org.jivesoftware.smack.sasl.packet.SaslNonza;
 
@@ -47,6 +52,29 @@ public class SASLErrorExceptionTest {
 
     @Test
     public void missingErrorConditionIsNotAuthorized() {
+        assertEquals(SASLError.not_authorized, sasl(null));
         assertEquals(SASLError.not_authorized, sasl2(null));
+    }
+
+    @Test
+    public void failureAndTextsAreAvailableForSaslAndSasl2() {
+        Map<String, String> texts = Collections.singletonMap("en", "Call for assistance");
+        assertFailureAndTexts(new SaslNonza.SASLFailure("account-disabled", texts),
+                        "SASLError using PLAIN: account-disabled - Call for assistance");
+        assertFailureAndTexts(new Sasl2Nonza.Failure("account-disabled", texts, null),
+                        "SASL2 error using PLAIN: account-disabled - Call for assistance");
+    }
+
+    private static void assertFailureAndTexts(AbstractSaslFailure failure, String expectedMessage) {
+        SASLErrorException exception = new SASLErrorException("PLAIN", failure);
+        assertSame(failure, exception.getSASLFailure());
+        assertEquals(Collections.singletonMap("en", "Call for assistance"), exception.getTexts());
+        assertEquals(expectedMessage, exception.getMessage());
+    }
+
+    @Test
+    public void saslFailureWithoutConditionCanBeSerialized() {
+        assertEquals("<failure xmlns='urn:ietf:params:xml:ns:xmpp-sasl'></failure>",
+                        new SaslNonza.SASLFailure(null).toXML().toString());
     }
 }

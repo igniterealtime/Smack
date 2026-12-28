@@ -20,10 +20,8 @@ import java.util.Map;
 
 import javax.xml.namespace.QName;
 
-import org.jivesoftware.smack.packet.AbstractError;
 import org.jivesoftware.smack.packet.Nonza;
 import org.jivesoftware.smack.packet.XmlEnvironment;
-import org.jivesoftware.smack.sasl.SASLError;
 import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.util.XmlStringBuilder;
@@ -184,53 +182,25 @@ public interface SaslNonza extends Nonza {
      * A SASL failure stream element, also called "SASL Error".
      * @see <a href="http://xmpp.org/rfcs/rfc6120.html#sasl-errors">RFC 6120 6.5 SASL Errors</a>
      */
-    class SASLFailure extends AbstractError implements SaslNonza {
+    class SASLFailure extends AbstractSaslFailure implements SaslNonza {
         public static final String ELEMENT = "failure";
         public static final QName QNAME = new QName(NAMESPACE, ELEMENT);
-
-        private final SASLError saslError;
-        private final String saslErrorString;
 
         public SASLFailure(String saslError) {
             this(saslError, null);
         }
 
         public SASLFailure(String saslError, Map<String, String> descriptiveTexts) {
-            super(descriptiveTexts);
-            SASLError error = SASLError.fromString(saslError);
-            if (error == null) {
-                // RFC6120 6.5 states that unknown condition must be treat as generic authentication
-                // failure.
-                this.saslError = SASLError.not_authorized;
-            }
-            else {
-                this.saslError = error;
-            }
-            this.saslErrorString = saslError;
-        }
-
-        /**
-         * Get the SASL related error condition.
-         *
-         * @return the SASL related error condition.
-         */
-        public SASLError getSASLError() {
-            return saslError;
-        }
-
-        /**
-         * Get the SASL error as String.
-         * @return the SASL error as String
-         */
-        public String getSASLErrorString() {
-            return saslErrorString;
+            super(saslError, descriptiveTexts, null);
         }
 
         @Override
         public XmlStringBuilder toXML(org.jivesoftware.smack.packet.XmlEnvironment enclosingNamespace) {
             XmlStringBuilder xml = new XmlStringBuilder();
             xml.halfOpenElement(ELEMENT).xmlnsAttribute(NAMESPACE).rightAngleBracket();
-            xml.emptyElement(saslErrorString);
+            if (getSASLErrorString() != null) {
+                xml.emptyElement(getSASLErrorString());
+            }
             addDescriptiveTextsAndExtensions(xml);
             xml.closeElement(ELEMENT);
             return xml;

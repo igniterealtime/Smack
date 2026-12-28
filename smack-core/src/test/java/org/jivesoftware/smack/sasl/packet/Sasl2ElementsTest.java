@@ -273,7 +273,7 @@ public class Sasl2ElementsTest {
         }
 
         assertEquals(0, logRecordCount);
-        assertNull(parsed.getSASLError());
+        assertEquals(SASLError.not_authorized, parsed.getSASLError());
         assertNull(parsed.getSASLErrorString());
         assertEquals(1, parsed.getExtensionElements().size());
         assertEquals("not-authorized", parsed.getExtensionElements().get(0).getElementName());
@@ -304,7 +304,7 @@ public class Sasl2ElementsTest {
         }
 
         assertEquals(1, logRecordCount);
-        assertNull(parsed.getSASLError());
+        assertEquals(SASLError.not_authorized, parsed.getSASLError());
         assertEquals("foo-bar", parsed.getSASLErrorString());
     }
 

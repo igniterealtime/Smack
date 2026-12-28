@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -642,9 +643,9 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
         );
 
         assertEquals(SASLAnonymous.NAME, thrown.getMechanism());
-        assertNotNull(thrown.getSasl2Failure());
-        assertEquals(SASLError.not_authorized, thrown.getSasl2Failure().getSASLError());
-        assertEquals("Invalid credentials", thrown.getSasl2Failure().getDescriptiveText());
+        assertSame(failureNonza, thrown.getSASLFailure());
+        assertEquals(SASLError.not_authorized, thrown.getSASLError());
+        assertEquals("Invalid credentials", thrown.getSASLFailure().getDescriptiveText());
     }
 
     @Test

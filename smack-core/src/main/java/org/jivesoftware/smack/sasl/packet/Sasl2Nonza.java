@@ -24,7 +24,6 @@ import java.util.UUID;
 
 import javax.xml.namespace.QName;
 
-import org.jivesoftware.smack.packet.AbstractError;
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Nonza;
 import org.jivesoftware.smack.packet.XmlElement;
@@ -370,40 +369,25 @@ public interface Sasl2Nonza extends Nonza {
         }
     }
 
-    class Failure extends AbstractError implements Sasl2Nonza {
+    class Failure extends AbstractSaslFailure implements Sasl2Nonza {
         public static final String ELEMENT = "failure";
         public static final QName QNAME = new QName(NAMESPACE, ELEMENT);
-
-        private final SASLError saslError;
-        private final String saslErrorString;
 
         public Failure(String saslErrorString) {
             this(saslErrorString, null, null);
         }
 
         public Failure(SASLError saslError, Map<String, String> descriptiveTexts, List<? extends XmlElement> extensionElements) {
-            super(descriptiveTexts, null, extensionElements == null ? Collections.emptyList() : new ArrayList<>(extensionElements));
-            this.saslError = Objects.requireNonNull(saslError, "SASLError must not be null");
-            this.saslErrorString = saslError.toString();
+            super(saslError, descriptiveTexts, extensionElements == null ? Collections.emptyList() : new ArrayList<>(extensionElements));
         }
 
         public Failure(String saslErrorString, Map<String, String> descriptiveTexts, List<? extends XmlElement> extensionElements) {
-            super(descriptiveTexts, null, extensionElements == null ? Collections.emptyList() : new ArrayList<>(extensionElements));
-            this.saslErrorString = saslErrorString;
-            this.saslError = saslErrorString != null ? SASLError.fromString(saslErrorString) : null;
+            super(saslErrorString, descriptiveTexts, extensionElements == null ? Collections.emptyList() : new ArrayList<>(extensionElements));
         }
 
         @Override
         public String getElementName() {
             return ELEMENT;
-        }
-
-        public SASLError getSASLError() {
-            return saslError;
-        }
-
-        public String getSASLErrorString() {
-            return saslErrorString;
         }
 
         public List<XmlElement> getExtensionElements() {
@@ -413,6 +397,7 @@ public interface Sasl2Nonza extends Nonza {
         @Override
         public XmlStringBuilder toXML(XmlEnvironment xmlEnvironment) {
             XmlStringBuilder xml = new XmlStringBuilder(this, xmlEnvironment);
+            String saslErrorString = getSASLErrorString();
             if (saslErrorString == null && descriptiveTexts.isEmpty() && extensions.isEmpty()) {
                 xml.closeEmptyElement();
                 return xml;
