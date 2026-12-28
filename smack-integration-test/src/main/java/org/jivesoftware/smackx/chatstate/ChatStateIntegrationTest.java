@@ -21,6 +21,7 @@ import org.jivesoftware.smack.chat2.ChatManager;
 import org.jivesoftware.smack.packet.Message;
 
 import org.jivesoftware.smackx.chatstates.ChatState;
+import org.jivesoftware.smackx.chatstates.ChatStateListener;
 import org.jivesoftware.smackx.chatstates.ChatStateManager;
 
 import org.igniterealtime.smack.inttest.AbstractSmackIntegrationTest;
@@ -49,6 +50,10 @@ public class ChatStateIntegrationTest extends AbstractSmackIntegrationTest {
         }
     }
 
+    // Those have to be fields, because every evaluation of a method reference may yield a new object, in which case the
+    // listeners could not be removed again.
+    private final ChatStateListener composingListener = this::composingListener;
+    private final ChatStateListener activeListener = this::activeListener;
 
     public ChatStateIntegrationTest(SmackIntegrationTestEnvironment environment) {
         super(environment);
@@ -60,8 +65,8 @@ public class ChatStateIntegrationTest extends AbstractSmackIntegrationTest {
         ChatStateManager manTwo = ChatStateManager.getInstance(conTwo);
 
         // Add chatState listeners.
-        manTwo.addChatStateListener(this::composingListener);
-        manTwo.addChatStateListener(this::activeListener);
+        manTwo.addChatStateListener(composingListener);
+        manTwo.addChatStateListener(activeListener);
 
         Chat chatOne = ChatManager.getInstanceFor(conOne)
                 .chatWith(conTwo.getUser().asEntityBareJid());
@@ -81,7 +86,7 @@ public class ChatStateIntegrationTest extends AbstractSmackIntegrationTest {
     @AfterClass
     public void cleanup() {
         ChatStateManager manTwo = ChatStateManager.getInstance(conTwo);
-        manTwo.removeChatStateListener(this::composingListener);
-        manTwo.removeChatStateListener(this::activeListener);
+        manTwo.removeChatStateListener(composingListener);
+        manTwo.removeChatStateListener(activeListener);
     }
 }
