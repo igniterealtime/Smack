@@ -34,6 +34,7 @@ import java.util.WeakHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smack.AsyncButOrdered;
 import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.Manager;
 import org.jivesoftware.smack.SmackException;
@@ -102,6 +103,13 @@ public final class OmemoManager extends Manager {
     private final HashSet<OmemoMucMessageListener> omemoMucMessageListeners = new HashSet<>();
 
     private final PepManager pepManager;
+
+    /**
+     * Used to process the received messages in the order they were received. As only one of them can be processed at a
+     * time, it does not differentiate between the senders. Note that carbon copies are only in order in respect to their
+     * sender, and not in respect to other messages, because they are first handled by {@link CarbonManager}.
+     */
+    private final AsyncButOrdered<OmemoManager> asyncButOrdered = new AsyncButOrdered<>();
 
     private OmemoTrustCallback trustCallback;
 
@@ -935,12 +943,13 @@ public final class OmemoManager extends Manager {
         CarbonManager carbonManager = CarbonManager.getInstanceFor(connection());
 
         // Remove listeners to avoid them getting added twice
-        connection().removeAsyncStanzaListener(this::internalOmemoMessageStanzaListener);
+        connection().removeSyncStanzaListener(this::internalOmemoMessageStanzaListener);
         carbonManager.removeCarbonCopyReceivedListener(this::internalOmemoCarbonCopyListener);
 
         // Add listeners
         pepManager.addPepEventListener(OmemoConstants.PEP_NODE_DEVICE_LIST, OmemoDeviceListElement.class, pepOmemoDeviceListEventListener);
-        connection().addAsyncStanzaListener(this::internalOmemoMessageStanzaListener, OmemoManager::isOmemoMessage);
+        // Use a synchronous listener, as asynchronous ones are not invoked in the order the stanzas were received.
+        connection().addSyncStanzaListener(this::internalOmemoMessageStanzaListener, OmemoManager::isOmemoMessage);
         carbonManager.addCarbonCopyReceivedListener(this::internalOmemoCarbonCopyListener);
     }
 
@@ -949,7 +958,7 @@ public final class OmemoManager extends Manager {
      */
     public void stopStanzaAndPEPListeners() {
         pepManager.removePepEventListener(pepOmemoDeviceListEventListener);
-        connection().removeAsyncStanzaListener(this::internalOmemoMessageStanzaListener);
+        connection().removeSyncStanzaListener(this::internalOmemoMessageStanzaListener);
         CarbonManager.getInstanceFor(connection()).removeCarbonCopyReceivedListener(this::internalOmemoCarbonCopyListener);
     }
 
@@ -999,7 +1008,7 @@ public final class OmemoManager extends Manager {
      * StanzaListener that listens for incoming Stanzas which contain OMEMO elements.
      */
     private void internalOmemoMessageStanzaListener(final Stanza packet) {
-        Async.go(new Runnable() {
+        asyncButOrdered.performAsyncButOrdered(this, new Runnable() {
             @Override
             public void run() {
                 try {
@@ -1018,7 +1027,7 @@ public final class OmemoManager extends Manager {
     private void internalOmemoCarbonCopyListener(final CarbonExtension.Direction direction,
                     final Message carbonCopy,
                     final Message wrappingMessage) {
-        Async.go(new Runnable() {
+        asyncButOrdered.performAsyncButOrdered(this, new Runnable() {
             @Override
             public void run() {
                 if (isOmemoMessage(carbonCopy)) {
