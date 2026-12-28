@@ -18,6 +18,7 @@ package org.jivesoftware.smack;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -38,6 +39,7 @@ import org.jivesoftware.smack.test.util.SmackTestUtil;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -209,7 +211,170 @@ public class StanzaParsingRecoveryTest {
 
             assertEquals(1, unparseableStanzas.size());
             assertEquals(Collections.emptyList(), receivedStanzaIds);
+
+            String startTag;
+            if (parserKind == SmackTestUtil.XmlPullParserKind.XPP3) {
+                startTag = "<presence from='room@muc.example.org/nick'>";
+            } else {
+                startTag = "<presence xmlns='jabber:client' from='room@muc.example.org/nick'>";
+            }
+            assertEquals(startTag + "[Could not parse: " + skipException.getMessage() + "]",
+                            unparseableStanzas.get(0).getContent().toString());
         }
+    }
+
+    /**
+     * The parser has already moved past the start tag of the presence when parsing fails. The content has to include it
+     * nevertheless, as otherwise the sender of the stanza is unknown.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws XmlPullParserException if the parser fails.
+     * @throws IOException if an I/O error occurs.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void contentOfUnparsableStanzaIncludesStartTag(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, InterruptedException {
+        String attributes = " from='room@muc.example.org/nick' id='&lt;1&amp;&apos;2' type='unavailable'";
+        String stanza = "<presence" + attributes + "><show>away</show><status><a/></status></presence>";
+
+        // The parser is positioned on the start tag of the 'a' element when parsing fails.
+        String expected;
+        if (parserKind == SmackTestUtil.XmlPullParserKind.XPP3) {
+            expected = "<presence" + attributes + "><a/></status></presence>";
+        } else {
+            expected = "<presence xmlns='jabber:client'" + attributes
+                            + "><a xmlns='jabber:client'/></status></presence>";
+        }
+        assertEquals(expected, getContentOfUnparsableStanza(stanza, parserKind));
+    }
+
+    /**
+     * The 'from' attribute is not a valid JID, hence parsing fails while the parser is still on the start tag of the
+     * stanza. The start tag must not appear twice in the content.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws XmlPullParserException if the parser fails.
+     * @throws IOException if an I/O error occurs.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void startTagIsNotDuplicatedIfParserIsStillOnIt(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, InterruptedException {
+        String remainder = " from='@example.org' id='1'><body>text</body></message>";
+        String stanza = "<message" + remainder;
+
+        String expected;
+        if (parserKind == SmackTestUtil.XmlPullParserKind.XPP3) {
+            expected = stanza;
+        } else {
+            expected = "<message xmlns='jabber:client'" + remainder;
+        }
+        assertEquals(expected, getContentOfUnparsableStanza(stanza, parserKind));
+    }
+
+    /**
+     * An IQ request without a child element fails to parse once the parser is on the end tag of the IQ. For an
+     * empty-element tag, XPP3 returns the very same tag as text of the start tag and of the end tag.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws XmlPullParserException if the parser fails.
+     * @throws IOException if an I/O error occurs.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void startTagIsNotDuplicatedIfStanzaIsEmptyElementTag(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, InterruptedException {
+        String attributes = " from='user@example.org/resource' id='1' type='get'";
+        String stanza = "<iq" + attributes + "/>";
+
+        String expected;
+        if (parserKind == SmackTestUtil.XmlPullParserKind.XPP3) {
+            expected = stanza;
+        } else {
+            expected = "<iq xmlns='jabber:client'" + attributes + "></iq>";
+        }
+        assertEquals(expected, getContentOfUnparsableStanza(stanza, parserKind));
+    }
+
+    /**
+     * The XML is malformed right after the start tag of the stanza, before its first child element. XPP3 still claims to
+     * be positioned on the start tag in this case, but the remaining content does not include it. StAX is not able to
+     * continue after such an error.
+     *
+     * @throws XmlPullParserException if the parser fails.
+     * @throws IOException if an I/O error occurs.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    @Test
+    public void contentIncludesStartTagIfXmlIsMalformedRightAfterIt()
+                    throws XmlPullParserException, IOException, InterruptedException {
+        String startTag = "<message from='user@example.org/resource' id='1'>";
+        String stanza = startTag + "text &unknown; more<body>text</body></message>";
+
+        assertEquals(startTag + "unknown more<body>text</body></message>",
+                        getContentOfUnparsableStanza(stanza, SmackTestUtil.XmlPullParserKind.XPP3));
+    }
+
+    private static String getContentOfUnparsableStanza(String stanza, SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, InterruptedException {
+        String stream = "<stream:stream xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'"
+                        + " from='example.org' id='stream-id' version='1.0'>"
+                        + stanza
+                        + "</stream:stream>";
+
+        DummyConnection connection = new DummyConnection();
+        List<UnparseableStanza> unparseableStanzas = Collections.synchronizedList(new ArrayList<>());
+        connection.setParsingExceptionCallback(unparseableStanzas::add);
+
+        parseStream(connection, SmackTestUtil.getParserFor(stream, parserKind));
+
+        assertEquals(1, unparseableStanzas.size());
+        return unparseableStanzas.get(0).getContent().toString();
+    }
+
+    /**
+     * The start tag is only required if the stanza fails to parse. Hence, not being able to get it must not affect
+     * stanzas which can be parsed.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws XmlPullParserException if the parser fails.
+     * @throws IOException if an I/O error occurs.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void stanzaIsProcessedIfStartTagIsUnavailable(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, InterruptedException {
+        String stream = "<stream:stream xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'"
+                        + " from='example.org' id='stream-id' version='1.0'>"
+                        + "<message from='user@example.org' id='1'><body>text</body></message>"
+                        + "</stream:stream>";
+
+        DummyConnection connection = new DummyConnection();
+        StanzaCollector collector = connection.createStanzaCollector(stanza -> true);
+
+        XmlPullParser delegate = SmackTestUtil.getParserFor(stream, parserKind);
+        XmlPullParser parser = (XmlPullParser) Proxy.newProxyInstance(XmlPullParser.class.getClassLoader(),
+                        new Class<?>[] { XmlPullParser.class }, (proxy, method, args) -> {
+                            if (method.getName().equals("supportsRoundtrip")) {
+                                throw new IllegalStateException("Deliberately thrown by test");
+                            }
+                            try {
+                                return method.invoke(delegate, args);
+                            } catch (InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                        });
+        parseStream(connection, parser);
+
+        Stanza stanza = collector.pollResult();
+        collector.cancel();
+        assertNotNull(stanza);
+        assertEquals("1", stanza.getStanzaId());
     }
 
     /**

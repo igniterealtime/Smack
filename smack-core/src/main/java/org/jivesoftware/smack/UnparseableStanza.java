@@ -41,9 +41,12 @@ public class UnparseableStanza {
     }
 
     /**
-     * Retrieve the raw stanza data.
+     * Retrieve the available content of the stanza. This is the start tag of the stanza, which contains, for example,
+     * the 'from', 'id' and 'type' attributes, followed by the part of the stanza that was not yet consumed when parsing
+     * failed. The part in between is missing, hence the content is not necessarily well-formed XML. If the remaining
+     * part could not be read, then the start tag is followed by a description of the reason.
      *
-     * @return the raw stanza data
+     * @return the start tag of the stanza followed by its remaining content.
      */
     public CharSequence getContent() {
         return content;
