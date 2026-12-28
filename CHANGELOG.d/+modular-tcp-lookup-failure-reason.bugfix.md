@@ -1,0 +1,1 @@
+Report the reason if `XmppTcpTransportModule` can not look up the addresses of a server. Previously, the message of the `NoEndpointsDiscoveredException` thrown by `connect()` only contained the name of an internal class.
