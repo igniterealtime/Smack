@@ -297,6 +297,11 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         }
 
         @Override
+        public boolean mayRestartStreamAfterResourceBinding() {
+            return false;
+        }
+
+        @Override
         public void setCompressionEnabled(boolean compressionEnabled) {
         }
 

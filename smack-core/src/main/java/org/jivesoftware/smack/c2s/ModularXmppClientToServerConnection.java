@@ -510,6 +510,16 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             }
 
             @Override
+            public boolean mayRestartStreamAfterResourceBinding() {
+                for (ModularXmppClientToServerConnectionModule<?> connectionModule : connectionModules.values()) {
+                    if (connectionModule.mayRestartStreamAfterResourceBinding()) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            @Override
             public void setBoundUser(EntityFullJid boundUser) {
                 ModularXmppClientToServerConnection.this.user = Objects.requireNonNull(boundUser, "User JID must not be null");
                 ModularXmppClientToServerConnection.this.xmppServiceDomain = boundUser.asDomainBareJid();

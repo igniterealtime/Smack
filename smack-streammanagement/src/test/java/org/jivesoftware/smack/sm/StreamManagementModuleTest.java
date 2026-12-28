@@ -2222,6 +2222,11 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         }
 
         @Override
+        public boolean mayRestartStreamAfterResourceBinding() {
+            return false;
+        }
+
+        @Override
         public void setCompressionEnabled(boolean compressionEnabled) {
         }
 

@@ -83,6 +83,46 @@ public class ModularConnectionCompressionTest extends SmackTestSuite {
         }
     }
 
+    /**
+     * What another thread sends while compression is negotiated must neither be sent uncompressed after the request, nor
+     * ahead of the new stream.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws XMPPException if an XMPP protocol error was received.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws ExecutionException if the scripted server failed.
+     * @throws TimeoutException if the scripted server did not finish in time.
+     */
+    @Test
+    public void otherElementsAreHeldBackWhileCompressionIsNegotiated() throws IOException, SmackException,
+                    XMPPException, InterruptedException, ExecutionException, TimeoutException {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> {
+                s.authenticate(COMPRESSION + BIND);
+                s.expect("</compress>");
+                connection.sendStanza(MessageBuilder.buildMessage("held-back").to("bob@example.org").build());
+                assertEquals("", s.readAvailable());
+
+                s.send(COMPRESSED);
+                s.startCompression();
+                assertFalse(s.expect("<stream:stream").contains("<message"));
+                s.expect(">");
+                s.sendStreamOpen(BIND);
+                s.expect("id='held-back'");
+                s.bind();
+            });
+            try {
+                connection.connect().login();
+                assertTrue(connection.isUsingCompression());
+                assertMessagesAreExchanged(connection, server);
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = { "<setup-failed/>", "<unsupported-method/>", "<unknown/>", "" })
     public void loginSucceedsIfCompressionIsRefused(String condition) throws IOException, SmackException,

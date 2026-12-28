@@ -326,4 +326,18 @@ public abstract class ModularXmppClientToServerConnectionInternal {
      */
     public abstract boolean isResourceBound();
 
+    /**
+     * Check if a module may restart the stream after the resource was bound, but before the login is finished. It depends
+     * on the server if what was negotiated together with the resource binding, besides the resource itself, is still in
+     * effect after that. Hence such things should only be negotiated once the login reached the state which comes after the
+     * potential restart.
+     * <p>
+     * This can be used before the features which the server offers after the authentication are known. Therefore a result of
+     * <code>true</code> does not mean that the stream is going to be restarted.
+     * </p>
+     *
+     * @return <code>true</code> if a module may restart the stream after the resource was bound.
+     */
+    public abstract boolean mayRestartStreamAfterResourceBinding();
+
 }

@@ -16,6 +16,7 @@
  */
 package org.jivesoftware.smack.tcp;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
@@ -217,11 +218,44 @@ final class ScriptedServerConnection implements Closeable {
         outputStream = new DeflaterOutputStream(outputStream, new Deflater(), true);
     }
 
+    /**
+     * Send the given data, start the compression, and send the given compressed data together with the uncompressed one, so
+     * that the client is able to read both at once.
+     *
+     * @param data the data that is not compressed.
+     * @param compressedData the data that is compressed.
+     * @throws IOException if an I/O error occurs.
+     */
+    void sendAndStartCompression(String data, String compressedData) throws IOException {
+        outputStream = new BufferedOutputStream(outputStream, 64 * 1024);
+        outputStream.write(data.getBytes(StandardCharsets.UTF_8));
+        startCompression();
+        send(compressedData);
+    }
+
     void expectAuth() throws IOException {
         expect("<auth");
         if (!expect(">").endsWith("/>")) {
             expect("</auth>");
         }
+    }
+
+    /**
+     * Let the client authenticate with SASL2, and respond with the given content of the success element.
+     *
+     * @param inlineFeatures the features which can be negotiated inline.
+     * @param successContent the content of the success element.
+     * @param afterSuccess what is sent together with, but after, the success element.
+     * @return the authenticate element of the client.
+     * @throws IOException if an I/O error occurs.
+     */
+    String authenticateWithSasl2(String inlineFeatures, String successContent, String afterSuccess) throws IOException {
+        openStream("<authentication xmlns='urn:xmpp:sasl:2'><mechanism>ANONYMOUS</mechanism><inline>" + inlineFeatures
+                        + "</inline></authentication>");
+        String authenticate = expect("</authenticate>");
+        send("<success xmlns='urn:xmpp:sasl:2'><authorization-identifier>alice@example.org/bind2</authorization-identifier>"
+                        + successContent + "</success>" + afterSuccess);
+        return authenticate;
     }
 
     void authenticate() throws IOException {
@@ -265,7 +299,7 @@ final class ScriptedServerConnection implements Closeable {
         enableSm(smId);
     }
 
-    private void enableSm(String smId) throws IOException {
+    void enableSm(String smId) throws IOException {
         expect("<enable");
         expect(">");
         send("<enabled xmlns='urn:xmpp:sm:3' id='" + smId + "' resume='true'/>");

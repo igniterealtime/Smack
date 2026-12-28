@@ -210,4 +210,20 @@ public class ModularXmppClientToServerConnectionStateGraphTest {
         assertEquals(Arrays.asList("Fast (XEP-0484)", "Sasl2Auth (XEP-0388)"),
                         getOrderedSuccessors(stateGraphDot, "Bind2 (XEP-0386)"), stateGraphDot);
     }
+
+    @Test
+    public void testCompressionIsTriedBeforeStreamManagementAfterBind2() throws XmppStringprepException {
+        var configuration = ModularXmppClientToServerConnectionConfiguration.builder()
+            .setUsernameAndPassword("user", "password")
+            .setXmppDomain("example.org")
+            .build();
+
+        String stateGraphDot = getStateGraphDot(configuration);
+        // Stream management must only be enabled after compression, as compression requires a new stream.
+        List<String> successors = getOrderedSuccessors(stateGraphDot, "Sasl2Auth (XEP-0388)");
+        assertEquals(Arrays.asList("CompressionAfterBind2 (XEP-0138)", "EnableStreamManagement (XEP-0198)"),
+                        successors.subList(0, 2), stateGraphDot);
+        assertEquals(Arrays.asList("EnableStreamManagement (XEP-0198)", "AuthenticatedAndResourceBound"),
+                        getOrderedSuccessors(stateGraphDot, "CompressionAfterBind2 (XEP-0138)"), stateGraphDot);
+    }
 }

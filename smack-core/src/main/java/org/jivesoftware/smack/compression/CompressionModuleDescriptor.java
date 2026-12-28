@@ -16,7 +16,7 @@
  */
 package org.jivesoftware.smack.compression;
 
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
 
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
@@ -30,7 +30,10 @@ public class CompressionModuleDescriptor extends ModularXmppClientToServerConnec
 
     @Override
     protected Set<Class<? extends StateDescriptor>> getStateDescriptors() {
-        return Collections.singleton(CompressionModule.CompressionStateDescriptor.class);
+        Set<Class<? extends StateDescriptor>> res = new HashSet<>();
+        res.add(CompressionModule.CompressionStateDescriptor.class);
+        res.add(CompressionModule.CompressionAfterBind2StateDescriptor.class);
+        return res;
     }
 
     @Override

@@ -1,0 +1,1 @@
+Support stream compression (XEP-0138) together with Bind 2 (XEP-0386) in `ModularXmppClientToServerConnection`. Previously, the stream was never compressed if the resource was bound via Bind 2. A stream that was resumed inline with SASL2 (XEP-0388) stays uncompressed.

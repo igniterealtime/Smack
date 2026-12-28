@@ -37,4 +37,16 @@ public abstract class ModularXmppClientToServerConnectionModule<MD extends Modul
     protected XmppClientToServerTransport getTransport() {
         return null;
     }
+
+    /**
+     * Check if this module may restart the stream after the resource was bound, given the configuration of the connection
+     * and its active transport. See
+     * {@link ModularXmppClientToServerConnectionInternal#mayRestartStreamAfterResourceBinding()}. The default implementation
+     * returns <code>false</code>.
+     *
+     * @return <code>true</code> if this module may restart the stream after the resource was bound.
+     */
+    protected boolean mayRestartStreamAfterResourceBinding() {
+        return false;
+    }
 }

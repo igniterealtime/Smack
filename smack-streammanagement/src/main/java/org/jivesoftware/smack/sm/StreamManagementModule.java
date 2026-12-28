@@ -52,6 +52,7 @@ import org.jivesoftware.smack.c2s.internal.IncomingStanzaHook;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.c2s.internal.OutgoingElementHook;
 import org.jivesoftware.smack.c2s.internal.WalkStateGraphContext;
+import org.jivesoftware.smack.compression.CompressionModule.CompressionAfterBind2StateDescriptor;
 import org.jivesoftware.smack.compression.CompressionModule.CompressionStateDescriptor;
 import org.jivesoftware.smack.fast.FastModule.FastStateDescriptor;
 import org.jivesoftware.smack.filter.StanzaFilter;
@@ -1215,6 +1216,9 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
             // Stream management is also enabled if the resource was bound via Bind 2 (XEP-0386) as part of SASL2
             // (XEP-0388).
             addPredeccessor(Sasl2AuthStateDescriptor.class);
+            // If the stream is compressed after the resource was bound via Bind 2, then stream management is enabled
+            // afterwards.
+            addPredeccessor(CompressionAfterBind2StateDescriptor.class);
             addSuccessor(AuthenticatedAndResourceBoundStateDescriptor.class);
             declarePrecedenceOver(AuthenticatedAndResourceBoundStateDescriptor.class);
         }
@@ -1812,7 +1816,12 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
                 // Stream management is enabled as part of the resource binding. Hence look for the bind request of
                 // Bind 2, which may also be absent, and add our request to it. Note that the server ignores the bind
                 // request if it is able to resume the stream.
-                if (isInlineEnableAnnounced(sasl2Feature)) {
+                // Do not enable stream management inline if the stream may be restarted afterwards, which is the case if
+                // it may get compressed. It depends on the server if stream management is still enabled then, and there is
+                // no way to tell: ejabberd disables it, while Prosody does not. In this case, stream management is enabled
+                // by EnableStreamManagementState, no matter if the stream is restarted in the end, which is only known
+                // after the authentication.
+                if (isInlineEnableAnnounced(sasl2Feature) && !connectionInternal.mayRestartStreamAfterResourceBinding()) {
                     for (ListIterator<XmlElement> it = extensions.listIterator(); it.hasNext();) {
                         XmlElement extension = it.next();
                         if (!(extension instanceof Bind2Elements.Bind)) {
