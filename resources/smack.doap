@@ -459,6 +459,14 @@
                 <xmpp:note>smack-extensions</xmpp:note>
             </xmpp:SupportedXep>
         </implements>
+        <implements>
+            <xmpp:SupportedXep>
+                <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0421.html"/>
+                <xmpp:status>complete</xmpp:status>
+                <xmpp:note>smack-extensions</xmpp:note>
+                <xmpp:version>1.0.1</xmpp:version>
+            </xmpp:SupportedXep>
+        </implements>
 
         <!-- Experimental Smack Extensions and currently supported XEPs of smack-experimental -->
         <implements>

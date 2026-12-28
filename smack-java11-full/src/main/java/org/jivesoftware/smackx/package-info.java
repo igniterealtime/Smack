@@ -571,6 +571,12 @@
  * encryption mechanisms.</td>
  * </tr>
  * <tr>
+ * <td>Occupant identifiers for semi-anonymous MUCs</td>
+ * <td><a href="https://xmpp.org/extensions/xep-0421.html">XEP-0421</a></td>
+ * <td>org.jivesoftware.smackx.occupant_id.element</td>
+ * <td>Recognize the occupants of a Multi-User Chat across nickname changes and rejoins.</td>
+ * </tr>
+ * <tr>
  * <td>Message Fastening</td>
  * <td><a href="https://xmpp.org/extensions/xep-0422.html">XEP-0422</a></td>
  * <td></td>
