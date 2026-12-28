@@ -1,0 +1,47 @@
+// Runs the tests of a project again, but with virtual threads. This uses
+// a separate task, and not parameterized tests, because Smack decides
+// only once per JVM which kind of threads it uses.
+plugins {
+	id 'org.igniterealtime.smack.java-common-conventions'
+}
+
+configurations {
+	// Only smack-virtual-threads itself, as everything else is already part
+	// of the class path of the tests.
+	virtualThreadsTestRuntime {
+		canBeConsumed = false
+		canBeResolved = true
+		transitive = false
+		attributes {
+			attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+			attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 24)
+		}
+	}
+}
+
+dependencies {
+	virtualThreadsTestRuntime(testFixtures(project(':smack-virtual-threads')))
+	virtualThreadsTestRuntime project(':smack-virtual-threads')
+}
+
+def testVirtualThreads = tasks.register('testVirtualThreads', Test) {
+	description = 'Runs the tests with virtual threads. Requires Java 24 or higher.'
+	group = LifecycleBasePlugin.VERIFICATION_GROUP
+
+	testClassesDirs = sourceSets.test.output.classesDirs
+	// The resources register the classes of the test fixtures as services.
+	// They are not part of the fixtures, as those are also used by the tests
+	// of smack-virtual-threads. They are first, so that their factory is used.
+	classpath = files(rootProject.file('smack-virtual-threads/src/testVirtualThreads/resources')) +
+		configurations.virtualThreadsTestRuntime +
+		sourceSets.test.runtimeClasspath
+	systemProperty 'smack.test.virtualThreads', 'true'
+
+	shouldRunAfter test
+
+	// See VirtualThreadFactory.MINIMUM_JAVA_VERSION.
+	def supported = JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_24)
+	onlyIf('Java 24 or higher is used') { supported }
+}
+
+check.dependsOn testVirtualThreads

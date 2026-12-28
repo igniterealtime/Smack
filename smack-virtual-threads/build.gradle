@@ -27,6 +27,11 @@ tasks.withType(Javadoc).configureEach {
 dependencies {
 	api project(':smack-core')
 
+	// Used by the 'testVirtualThreads' tasks of the other projects, see
+	// org.igniterealtime.smack.virtual-threads-test-conventions.
+	testFixturesImplementation(testFixtures(project(':smack-core')))
+	testFixturesImplementation "org.junit.platform:junit-platform-launcher:$junitPlatformVersion"
+
 	testImplementation(testFixtures(project(':smack-core')))
 	testImplementation(testFixtures(project(':smack-tcp')))
 }

@@ -37,13 +37,16 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
@@ -67,6 +70,7 @@ import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.ServerSslContext;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.test.util.ThreadTestUtil;
 import org.jivesoftware.smack.util.TLSUtils;
 
 import org.junit.jupiter.api.Test;
@@ -846,8 +850,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
             Socket socket = server.get();
             Socket secondSocket = null;
             try {
-                final long testThreadId = Thread.currentThread().getId();
-                long disconnectingThreadId = -1;
+                final Thread disconnectingThread;
                 // Holding the monitor of the connection keeps the thread which is going to perform the asynchronous
                 // disconnect from proceeding, until the connection got disconnected and connected again.
                 synchronized (connection) {
@@ -856,22 +859,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                     outputStream.flush();
 
                     // Wait until the thread which performs the asynchronous disconnect waits for the monitor.
-                    final long deadline = System.currentTimeMillis() + 30_000;
-                    while (disconnectingThreadId < 0) {
-                        for (ThreadInfo threadInfo : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
-                            if (threadInfo != null && threadInfo.getThreadState() == Thread.State.BLOCKED
-                                            && threadInfo.getLockOwnerId() == testThreadId) {
-                                disconnectingThreadId = threadInfo.getThreadId();
-                                break;
-                            }
-                        }
-                        if (disconnectingThreadId < 0) {
-                            if (System.currentTimeMillis() > deadline) {
-                                throw new AssertionError("No thread is waiting to disconnect the connection");
-                            }
-                            Thread.sleep(10);
-                        }
-                    }
+                    disconnectingThread = awaitThreadBlockedBy(Thread.currentThread());
 
                     connection.disconnect();
                     assertFalse(connection.isConnected());
@@ -898,26 +886,12 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                     secondSocket = secondServer.get(30, TimeUnit.SECONDS);
 
                     // The thread did not get the monitor while the connection was disconnected.
-                    ThreadInfo blockedThreadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(disconnectingThreadId);
-                    assertNotNull(blockedThreadInfo);
-                    assertEquals(Thread.State.BLOCKED, blockedThreadInfo.getThreadState());
-                    assertEquals(testThreadId, blockedThreadInfo.getLockOwnerId());
+                    assertTrue(isBlockedBy(disconnectingThread, Thread.currentThread()));
                 }
 
-                // Wait until the thread got the monitor.
-                final long deadline = System.currentTimeMillis() + 30_000;
-                while (true) {
-                    ThreadInfo threadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(disconnectingThreadId);
-                    if (threadInfo == null || threadInfo.getThreadState() != Thread.State.BLOCKED) {
-                        break;
-                    }
-                    if (System.currentTimeMillis() > deadline) {
-                        throw new AssertionError("The thread which wanted to disconnect the connection is still blocked");
-                    }
-                    Thread.sleep(10);
-                }
+                // Wait until the thread got the monitor, and is done.
+                awaitDisconnectPerformed(disconnectingThread);
 
-                // Acquiring the monitor ensures that the thread is done with whatever it did while holding it.
                 synchronized (connection) {
                     assertTrue(connection.isConnected());
                 }
@@ -953,8 +927,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
             connection.connect();
             Socket socket = server.get();
             try {
-                final long testThreadId = Thread.currentThread().getId();
-                long disconnectingThreadId = -1;
+                final Thread disconnectingThread;
                 // Holding the monitor of the connection keeps the thread which is going to perform the asynchronous
                 // disconnect from proceeding, until the connection got disconnected.
                 synchronized (connection) {
@@ -963,42 +936,16 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                     outputStream.flush();
 
                     // Wait until the thread which performs the asynchronous disconnect waits for the monitor.
-                    final long deadline = System.currentTimeMillis() + 30_000;
-                    while (disconnectingThreadId < 0) {
-                        for (ThreadInfo threadInfo : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
-                            if (threadInfo != null && threadInfo.getThreadState() == Thread.State.BLOCKED
-                                            && threadInfo.getLockOwnerId() == testThreadId) {
-                                disconnectingThreadId = threadInfo.getThreadId();
-                                break;
-                            }
-                        }
-                        if (disconnectingThreadId < 0) {
-                            if (System.currentTimeMillis() > deadline) {
-                                throw new AssertionError("No thread is waiting to disconnect the connection");
-                            }
-                            Thread.sleep(10);
-                        }
-                    }
+                    disconnectingThread = awaitThreadBlockedBy(Thread.currentThread());
 
                     connection.disconnect();
                     assertFalse(connection.isConnected());
                     assertEquals(1, connectionClosedCount.get());
                 }
 
-                // Wait until the thread got the monitor.
-                final long deadline = System.currentTimeMillis() + 30_000;
-                while (true) {
-                    ThreadInfo threadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(disconnectingThreadId);
-                    if (threadInfo == null || threadInfo.getThreadState() != Thread.State.BLOCKED) {
-                        break;
-                    }
-                    if (System.currentTimeMillis() > deadline) {
-                        throw new AssertionError("The thread which wanted to disconnect the connection is still blocked");
-                    }
-                    Thread.sleep(10);
-                }
+                // Wait until the thread got the monitor, and is done.
+                awaitDisconnectPerformed(disconnectingThread);
 
-                // Acquiring the monitor ensures that the thread is done with whatever it did while holding it.
                 synchronized (connection) {
                     assertFalse(connection.isConnected());
                 }
@@ -1283,23 +1230,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 // Wait until the thread which disconnects the connection in response to the closing stream element
                 // waits for the monitor of the connection, which is held by the thread which connects the connection.
                 // This shows that the closing stream element was processed.
-                final long deadline = System.currentTimeMillis() + 30_000;
-                boolean disconnectingThreadWaits = false;
-                while (!disconnectingThreadWaits) {
-                    for (ThreadInfo threadInfo : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
-                        if (threadInfo != null && threadInfo.getThreadState() == Thread.State.BLOCKED
-                                        && threadInfo.getLockOwnerId() == connectThread.getId()) {
-                            disconnectingThreadWaits = true;
-                            break;
-                        }
-                    }
-                    if (!disconnectingThreadWaits) {
-                        if (System.currentTimeMillis() > deadline) {
-                            throw new AssertionError("No thread is waiting to disconnect the connection");
-                        }
-                        Thread.sleep(10);
-                    }
-                }
+                awaitThreadBlockedBy(connectThread);
 
                 // Closing a socket with a linger timeout of zero resets the TCP connection.
                 socket.setSoLinger(true, 0);
@@ -1358,8 +1289,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
             // disconnect() only returns because it ran into a timeout.
             connection.setReplyTimeout(120_000);
             try {
-                final long testThreadId = Thread.currentThread().getId();
-                long disconnectingThreadId = -1;
+                final Thread disconnectingThread;
                 // Holding the monitor of the connection keeps the thread which is going to disconnect the connection
                 // in response to the server closing its stream from proceeding.
                 synchronized (connection) {
@@ -1367,22 +1297,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                     outputStream.write("</stream:stream>".getBytes(StandardCharsets.UTF_8));
                     outputStream.flush();
 
-                    final long deadline = System.currentTimeMillis() + 30_000;
-                    while (disconnectingThreadId < 0) {
-                        for (ThreadInfo threadInfo : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
-                            if (threadInfo != null && threadInfo.getThreadState() == Thread.State.BLOCKED
-                                            && threadInfo.getLockOwnerId() == testThreadId) {
-                                disconnectingThreadId = threadInfo.getThreadId();
-                                break;
-                            }
-                        }
-                        if (disconnectingThreadId < 0) {
-                            if (System.currentTimeMillis() > deadline) {
-                                throw new AssertionError("No thread is waiting to disconnect the connection");
-                            }
-                            Thread.sleep(10);
-                        }
-                    }
+                    disconnectingThread = awaitThreadBlockedBy(Thread.currentThread());
 
                     // Closing a socket with a linger timeout of zero resets the TCP connection.
                     socket.setSoLinger(true, 0);
@@ -1390,6 +1305,7 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
 
                     // Wait until the transport reported the loss of the connection, which shuts the outgoing queue
                     // down, so that nothing can be sent any more.
+                    final long deadline = System.currentTimeMillis() + 30_000;
                     boolean outgoingQueueShutDown = false;
                     while (!outgoingQueueShutDown) {
                         try {
@@ -1414,19 +1330,9 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                                     "disconnect() took too long");
                 }
 
-                // Wait until the thread got the monitor. It finds the connection disconnected.
-                final long deadline = System.currentTimeMillis() + 30_000;
-                while (true) {
-                    ThreadInfo threadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(disconnectingThreadId);
-                    if (threadInfo == null || threadInfo.getThreadState() != Thread.State.BLOCKED) {
-                        break;
-                    }
-                    if (System.currentTimeMillis() > deadline) {
-                        throw new AssertionError("The thread did not get the monitor of the connection");
-                    }
-                    Thread.sleep(10);
-                }
-                // Acquiring the monitor ensures that the thread is done with whatever it did while holding it.
+                // Wait until the thread got the monitor, and is done. It finds the connection disconnected.
+                awaitDisconnectPerformed(disconnectingThread);
+
                 synchronized (connection) {
                     assertFalse(connection.isConnected());
                 }
@@ -1532,36 +1438,81 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
      * @throws InterruptedException if the calling thread was interrupted.
      */
     private static void awaitThreadWaitingWithin(String... methodNames) throws InterruptedException {
+        awaitThread(thread -> thread.getState() == Thread.State.WAITING && isWithin(thread, methodNames),
+                        "No thread waits within " + Arrays.toString(methodNames));
+    }
+
+    /**
+     * Wait until a thread, which is going to disconnect the connection, waits for a monitor held by the given thread.
+     *
+     * @param owner the thread that holds the monitor.
+     * @return the thread that waits for the monitor.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private static Thread awaitThreadBlockedBy(Thread owner) throws InterruptedException {
+        return awaitThread(thread -> isBlockedBy(thread, owner), "No thread is waiting to disconnect the connection");
+    }
+
+    private static Thread awaitThread(Predicate<Thread> predicate, String errorMessage) throws InterruptedException {
         final long deadline = System.currentTimeMillis() + 30_000;
         while (true) {
-            for (Thread thread : Thread.getAllStackTraces().keySet()) {
-                if (thread.getState() != Thread.State.WAITING) {
-                    continue;
-                }
-                StackTraceElement[] stackTrace = thread.getStackTrace();
-                boolean allFound = true;
-                for (String methodName : methodNames) {
-                    boolean found = false;
-                    for (StackTraceElement stackTraceElement : stackTrace) {
-                        if (stackTraceElement.getMethodName().equals(methodName)) {
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (!found) {
-                        allFound = false;
-                        break;
-                    }
-                }
-                if (allFound) {
-                    return;
+            for (Thread thread : ThreadTestUtil.getAllThreads()) {
+                if (predicate.test(thread)) {
+                    return thread;
                 }
             }
             if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("No thread waits within " + Arrays.toString(methodNames));
+                throw new AssertionError(errorMessage);
             }
             Thread.sleep(10);
         }
+    }
+
+    /**
+     * Wait until the given thread is done with the disconnect it performs in response to the server closing its stream. Note
+     * that it is not sufficient to wait until the thread is no longer blocked, as this is already the case for a virtual
+     * thread before it got the monitor.
+     *
+     * @param thread the thread.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private static void awaitDisconnectPerformed(Thread thread) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + 30_000;
+        while (Arrays.stream(thread.getStackTrace()).anyMatch(XmppTcpTransportModuleTest::isDisconnectAfterStreamClosed)) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("The thread which wanted to disconnect the connection is not done");
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    private static boolean isDisconnectAfterStreamClosed(StackTraceElement stackTraceElement) {
+        return stackTraceElement.getClassName().equals(ModularXmppClientToServerConnection.class.getName())
+                        && stackTraceElement.getMethodName().startsWith("lambda$onStreamClosed$");
+    }
+
+    private static boolean isBlockedBy(Thread thread, Thread owner) {
+        if (thread.getState() != Thread.State.BLOCKED) {
+            return false;
+        }
+
+        ThreadInfo threadInfo = ManagementFactory.getThreadMXBean().getThreadInfo(thread.getId());
+        if (threadInfo == null) {
+            // This is a virtual thread, for which Java does not provide the owner of the monitor. Therefore, check that it is
+            // the thread which wants to disconnect the connection. Or it is a platform thread that just terminated, in
+            // which case it has no stack.
+            StackTraceElement[] stackTrace = thread.getStackTrace();
+            return stackTrace.length > 0 && isDisconnectAfterStreamClosed(stackTrace[0]);
+        }
+        return threadInfo.getLockOwnerId() == owner.getId();
+    }
+
+    private static boolean isWithin(Thread thread, String... methodNames) {
+        Set<String> stackMethodNames = new HashSet<>();
+        for (StackTraceElement stackTraceElement : thread.getStackTrace()) {
+            stackMethodNames.add(stackTraceElement.getMethodName());
+        }
+        return stackMethodNames.containsAll(Arrays.asList(methodNames));
     }
 
     /**

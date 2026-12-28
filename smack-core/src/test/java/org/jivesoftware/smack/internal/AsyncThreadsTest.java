@@ -36,12 +36,14 @@ import java.util.Enumeration;
 import org.jivesoftware.smack.util.AsyncThreadFactory;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
 
 public class AsyncThreadsTest {
 
     private static final String CLASS_OF_NEWER_JAVA = "org.example.ClassOfNewerJava";
 
     @Test
+    @DisabledIfSystemProperty(named = "smack.test.virtualThreads", matches = "true", disabledReason = "Requires that there is no factory")
     public void unstartedDaemonThreadPerDefault() {
         assertFalse(AsyncThreads.isFactoryAvailable());
 
