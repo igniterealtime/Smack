@@ -16,15 +16,23 @@
  */
 package org.jivesoftware.smack.websocket;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
+import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
+import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
 
 import org.junit.jupiter.api.Test;
 import org.jxmpp.stringprep.XmppStringprepException;
@@ -46,6 +54,35 @@ public class XmppWebSocketTransportModuleTest {
         ModularXmppClientToServerConnectionConfiguration config = builder.build();
         ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(config);
         assertNotNull(connection);
+    }
+
+    @Test
+    public void connectOnlyTriesSecureEndpointsIfSecurityIsRequired() throws URISyntaxException, XmppStringprepException {
+        ModularXmppClientToServerConnectionConfiguration.Builder builder = ModularXmppClientToServerConnectionConfiguration
+                        .builder();
+        List<WebSocketRemoteConnectionEndpoint> triedEndpoints = new CopyOnWriteArrayList<>();
+        // The endpoint discovery is disabled, as it would access the network. But the implicit endpoints, some of which
+        // are insecure, are still used.
+        builder.removeAllModules();
+        builder.addModule(XmppWebSocketTransportModuleDescriptor.getBuilder(builder)
+                        .explicitlySetWebSocketEndpointAndDiscovery("wss://example.org/ws", false)
+                        .setWebSocketFactory((endpoint, internal) -> {
+                            triedEndpoints.add(endpoint);
+                            TestWebSocket webSocket = new TestWebSocket(endpoint, internal);
+                            webSocket.failed();
+                            return webSocket;
+                        })
+                        .build());
+        builder.setXmppAddressAndPassword("user@example.org", "password");
+        builder.setSecurityMode(SecurityMode.required);
+        ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(builder.build());
+
+        assertThrows(SmackException.class, connection::connect);
+
+        assertFalse(triedEndpoints.isEmpty());
+        for (WebSocketRemoteConnectionEndpoint endpoint : triedEndpoints) {
+            assertTrue(endpoint.isSecureEndpoint(), "Tried to connect to " + endpoint);
+        }
     }
 
     @Test

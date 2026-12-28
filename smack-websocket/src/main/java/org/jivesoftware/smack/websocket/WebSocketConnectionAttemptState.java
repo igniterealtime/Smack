@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackFuture;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.fsm.StateTransitionResult;
@@ -71,9 +72,15 @@ public final class WebSocketConnectionAttemptState {
             }
         }
 
-        establishWebSocketConnection(endpointLookupResult.discoveredInsecureEndpoints, failures);
-        if (webSocket != null) {
-            return null;
+        if (securityMode != SecurityMode.required) {
+            establishWebSocketConnection(endpointLookupResult.discoveredInsecureEndpoints, failures);
+            if (webSocket != null) {
+                return null;
+            }
+        } else if (endpointLookupResult.discoveredSecureEndpoints.isEmpty()) {
+            failures.add(new SmackException.SmackMessageException("Only insecure WebSocket endpoints were found ("
+                            + StringUtils.toStringBuilder(endpointLookupResult.discoveredInsecureEndpoints, ", ")
+                            + "), but the connection configuration requires secure endpoints"));
         }
 
         StateTransitionResult.Failure failure = FailedToConnectToAnyWebSocketEndpoint.create(failures);
