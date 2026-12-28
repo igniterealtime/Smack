@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 import org.jivesoftware.smack.ConnectionCreationListener;
@@ -38,6 +39,7 @@ import org.jivesoftware.smack.filter.StanzaExtensionFilter;
 import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.MessageBuilder;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.roster.Roster;
@@ -271,6 +273,10 @@ public final class DeliveryReceiptManager extends Manager {
                     );
                    // @formatter:on
 
+    // This has to be a field, because every evaluation of a method reference may yield a new object, in which case the
+    // interceptor could not be removed again.
+    private static final Consumer<MessageBuilder> REQUEST_RECEIPT_INTERCEPTOR = DeliveryReceiptRequest::addTo;
+
     /**
      * Enables automatic requests of delivery receipts for outgoing messages of
      * {@link org.jivesoftware.smack.packet.Message.Type#normal}, {@link org.jivesoftware.smack.packet.Message.Type#chat} or {@link org.jivesoftware.smack.packet.Message.Type#headline}, and
@@ -280,7 +286,7 @@ public final class DeliveryReceiptManager extends Manager {
      * @see #dontAutoAddDeliveryReceiptRequests()
      */
     public void autoAddDeliveryReceiptRequests() {
-        connection().addMessageInterceptor(DeliveryReceiptRequest::addTo, m -> {
+        connection().addMessageInterceptor(REQUEST_RECEIPT_INTERCEPTOR, m -> {
             return MESSAGES_TO_REQUEST_RECEIPTS_FOR.accept(m);
         });
     }
@@ -292,7 +298,7 @@ public final class DeliveryReceiptManager extends Manager {
      * @see #autoAddDeliveryReceiptRequests()
      */
     public void dontAutoAddDeliveryReceiptRequests() {
-        connection().removeMessageInterceptor(DeliveryReceiptRequest::addTo);
+        connection().removeMessageInterceptor(REQUEST_RECEIPT_INTERCEPTOR);
     }
 
     /**

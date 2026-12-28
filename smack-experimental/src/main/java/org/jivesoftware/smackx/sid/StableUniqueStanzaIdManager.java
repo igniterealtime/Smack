@@ -18,6 +18,7 @@ package org.jivesoftware.smackx.sid;
 
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.function.Consumer;
 
 import org.jivesoftware.smack.ConnectionCreationListener;
 import org.jivesoftware.smack.Manager;
@@ -29,6 +30,7 @@ import org.jivesoftware.smack.filter.NotFilter;
 import org.jivesoftware.smack.filter.StanzaExtensionFilter;
 import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.filter.ToTypeFilter;
+import org.jivesoftware.smack.packet.MessageBuilder;
 
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.muc.MultiUserChatManager;
@@ -61,6 +63,10 @@ public final class StableUniqueStanzaIdManager extends Manager {
 
     // We need a filter for outgoing messages that do not carry an origin-id already.
     private static final StanzaFilter ADD_ORIGIN_ID_FILTER = new AndFilter(OUTGOING_FILTER, new NotFilter(ORIGIN_ID_FILTER));
+
+    // This has to be a field, because every evaluation of a method reference may yield a new object, in which case the
+    // interceptor could not be removed again.
+    private static final Consumer<MessageBuilder> ADD_ORIGIN_ID_INTERCEPTOR = OriginIdElement::addTo;
 
     static {
         XMPPConnectionRegistry.addConnectionCreationListener(new ConnectionCreationListener() {
@@ -112,7 +118,7 @@ public final class StableUniqueStanzaIdManager extends Manager {
      * Start appending origin-id elements to outgoing stanzas and add the feature to disco.
      */
     public synchronized void enable() {
-        connection().addMessageInterceptor(OriginIdElement::addTo, ADD_ORIGIN_ID_FILTER::accept);
+        connection().addMessageInterceptor(ADD_ORIGIN_ID_INTERCEPTOR, ADD_ORIGIN_ID_FILTER::accept);
         ServiceDiscoveryManager.getInstanceFor(connection()).addFeature(NAMESPACE);
     }
 
@@ -121,7 +127,7 @@ public final class StableUniqueStanzaIdManager extends Manager {
      */
     public synchronized void disable() {
         ServiceDiscoveryManager.getInstanceFor(connection()).removeFeature(NAMESPACE);
-        connection().removeMessageInterceptor(OriginIdElement::addTo);
+        connection().removeMessageInterceptor(ADD_ORIGIN_ID_INTERCEPTOR);
     }
 
     /**

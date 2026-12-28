@@ -58,6 +58,7 @@ import org.jivesoftware.smack.util.HashCode;
 import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.StringUtils;
 
+import org.jivesoftware.smackx.caps.packet.CapsExtension;
 import org.jivesoftware.smackx.disco.packet.DiscoverInfo;
 import org.jivesoftware.smackx.disco.packet.DiscoverInfo.Identity;
 import org.jivesoftware.smackx.disco.packet.DiscoverInfoBuilder;
@@ -1049,7 +1050,11 @@ public final class ServiceDiscoveryManager extends Manager {
             // to respect ConnectionConfiguration.isSendPresence()
             final Presence presenceSend = this.presenceSend;
             if (connection.isAuthenticated() && presenceSend != null) {
-                Presence presence = presenceSend.asBuilder(connection).build();
+                // Remove the <c/> node of the last sent presence. Otherwise an outdated one would be sent if entity caps got
+                // disabled in the meantime.
+                Presence presence = presenceSend.asBuilder(connection)
+                                .removeExtension(CapsExtension.ELEMENT, CapsExtension.NAMESPACE)
+                                .build();
                 try {
                     connection.sendStanza(presence);
                 }

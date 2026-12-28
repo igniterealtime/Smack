@@ -26,10 +26,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.Properties;
 
 import org.jivesoftware.smack.DummyConnection;
+import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.MessageBuilder;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
+import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.test.util.ElementParserUtils;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.test.util.WaitForPacketListener;
@@ -41,6 +43,7 @@ import org.jivesoftware.smackx.receipts.DeliveryReceiptManager.AutoReceiptMode;
 import com.jamesmurty.utils.XMLBuilder;
 import org.junit.jupiter.api.Test;
 import org.jxmpp.jid.Jid;
+import org.jxmpp.jid.JidTestUtil;
 
 public class DeliveryReceiptTest extends SmackTestSuite {
 
@@ -131,5 +134,35 @@ public class DeliveryReceiptTest extends SmackTestSuite {
         DeliveryReceipt r = DeliveryReceipt.from((Message) reply);
         assertThat("romeo@montague.com", equalsCharSequence(reply.getTo()));
         assertEquals("test-receipt-request", r.getId());
+    }
+
+    @Test
+    public void autoAddDeliveryReceiptRequestsCanBeDisabled() throws NotConnectedException, InterruptedException {
+        DummyConnection connection = DummyConnection.newConnectedDummyConnection();
+        DeliveryReceiptManager deliveryReceiptManager = DeliveryReceiptManager.getInstanceFor(connection);
+
+        assertFalse(sentMessageHasReceiptRequest(connection));
+
+        // It must be possible to disable them even if they were enabled more than once.
+        deliveryReceiptManager.autoAddDeliveryReceiptRequests();
+        deliveryReceiptManager.autoAddDeliveryReceiptRequests();
+        assertTrue(sentMessageHasReceiptRequest(connection));
+
+        deliveryReceiptManager.dontAutoAddDeliveryReceiptRequests();
+        assertFalse(sentMessageHasReceiptRequest(connection));
+    }
+
+    private static boolean sentMessageHasReceiptRequest(DummyConnection connection)
+                    throws NotConnectedException, InterruptedException {
+        connection.sendStanza(StanzaBuilder.buildMessage("message-id").to(JidTestUtil.BARE_JID_1).setBody("Hi").build());
+        return DeliveryReceiptManager.hasDeliveryReceiptRequest(nextSentMessage(connection));
+    }
+
+    private static Message nextSentMessage(DummyConnection connection) {
+        TopLevelStreamElement element;
+        do {
+            element = connection.getSentPacket();
+        } while (!(element instanceof Message));
+        return (Message) element;
     }
 }
