@@ -88,6 +88,12 @@ public class SmackReactor {
 
     private final List<Reactor> reactorThreads = Collections.synchronizedList(new ArrayList<>());
 
+    /**
+     * The number of reactor threads that still have to terminate. Only modified while holding the monitor of
+     * {@link #reactorThreads}.
+     */
+    private volatile int surplusReactorThreads;
+
     private final DelayQueue<ScheduledAction> scheduledActions = new DelayQueue<>();
 
     private final Lock registrationLock = new ReentrantLock();
@@ -169,30 +175,54 @@ public class SmackReactor {
 
     private final class Reactor extends Thread {
 
-        private volatile long shutdownRequestTimestamp = -1;
-
         @Override
         public void run() {
+            boolean isSurplus = false;
             try {
-                reactorLoop();
+                // Loop until there are more reactor threads than requested.
+                while (!isSurplus) {
+                    handleScheduledActionsOrPerformSelect();
+
+                    handlePendingSelectionKeys();
+
+                    isSurplus = removeIfSurplus();
+                }
             } finally {
-                if (shutdownRequestTimestamp > 0) {
-                    long shutDownDelay = System.currentTimeMillis() - shutdownRequestTimestamp;
-                    LOGGER.info(this + " shut down after " + shutDownDelay + "ms");
-                } else {
-                    boolean contained = reactorThreads.remove(this);
-                    assert contained;
+                if (!isSurplus) {
+                    synchronized (reactorThreads) {
+                        boolean contained = reactorThreads.remove(this);
+                        assert contained;
+                        // This thread terminates because of an exception, hence one less has to terminate.
+                        if (surplusReactorThreads > 0) {
+                            surplusReactorThreads--;
+                        }
+                    }
                 }
             }
         }
 
-        private void reactorLoop() {
-            // Loop until reactor shutdown was requested.
-            while (shutdownRequestTimestamp < 0) {
-                handleScheduledActionsOrPerformSelect();
-
-                handlePendingSelectionKeys();
+        /**
+         * Removes this thread from the reactor threads if there are more of them than requested.
+         *
+         * @return <code>true</code> if this thread was removed and has to terminate.
+         */
+        private boolean removeIfSurplus() {
+            if (surplusReactorThreads == 0) {
+                return false;
             }
+
+            synchronized (reactorThreads) {
+                if (surplusReactorThreads == 0) {
+                    return false;
+                }
+                surplusReactorThreads--;
+                reactorThreads.remove(this);
+            }
+
+            // Only one thread is in select() at a time, while the others wait for their turn. Therefore, make the next one
+            // return from select() too, so that it can check if it is also surplus.
+            selector.wakeup();
+            return true;
         }
 
         @SuppressWarnings("LockNotBeforeTry")
@@ -365,10 +395,6 @@ public class SmackReactor {
                 }
             }
         }
-
-        void requestShutdown() {
-            shutdownRequestTimestamp = System.currentTimeMillis();
-        }
     }
 
     private static void handleSelectedKeys(Collection<SelectionKey> selectedKeys) {
@@ -398,11 +424,16 @@ public class SmackReactor {
         }
 
         synchronized (reactorThreads) {
-            int deltaThreads = reactorThreadCount - reactorThreads.size();
+            // The surplus threads are about to terminate, hence do not count them.
+            int deltaThreads = reactorThreadCount - (reactorThreads.size() - surplusReactorThreads);
             if (deltaThreads > 0) {
+                // Keep the threads that did not terminate yet.
+                int keptThreads = Math.min(deltaThreads, surplusReactorThreads);
+                surplusReactorThreads -= keptThreads;
+
                 // Start new reactor thread. Note that we start the threads before we increase the permits of the
                 // actionsSemaphore.
-                for (int i = 0; i < deltaThreads; i++) {
+                for (int i = 0; i < deltaThreads - keptThreads; i++) {
                     Reactor reactor = new Reactor();
                     reactor.setDaemon(true);
                     reactor.setName("Smack " + reactorName + " Thread #" + i);
@@ -411,20 +442,18 @@ public class SmackReactor {
                 }
 
                 actionsSemaphore.release(deltaThreads);
-            } else {
-                // Stop existing reactor threads. First we change the sign of deltaThreads, then we decrease the permits
-                // of the actionsSemaphore *before* we signal the selected reactor threads that they should shut down.
-                deltaThreads -= deltaThreads;
-
-                for (int i = deltaThreads - 1; i > 0; i--) {
-                    // Note that this could potentially block forever, starving on the unfair semaphore.
+            } else if (deltaThreads < 0) {
+                // Stop existing reactor threads. Note that we decrease the permits of the actionsSemaphore *before* we
+                // signal the reactor threads that some of them should terminate. The reactor threads only hold a permit for
+                // a short time, and never while they wait for the monitor of reactorThreads.
+                int threadsToStop = -deltaThreads;
+                // Acquire the permits one after the other, as all of them are rarely available at the same time if there
+                // are a lot of scheduled actions.
+                for (int i = 0; i < threadsToStop; i++) {
                     actionsSemaphore.acquireUninterruptibly();
                 }
 
-                for (int i = deltaThreads - 1; i > 0; i--) {
-                    Reactor reactor = reactorThreads.remove(i);
-                    reactor.requestShutdown();
-                }
+                surplusReactorThreads += threadsToStop;
 
                 selector.wakeup();
             }
