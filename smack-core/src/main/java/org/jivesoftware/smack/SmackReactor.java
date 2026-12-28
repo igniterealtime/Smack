@@ -239,7 +239,14 @@ public class SmackReactor {
             }
 
             if (dueScheduledAction != null) {
-                dueScheduledAction.run();
+                try {
+                    dueScheduledAction.run();
+                } catch (Throwable e) {
+                    // Like in handleSelectedKeys(): the reactor threads are shared, hence whatever is thrown by one action
+                    // must not terminate the thread. This includes checked exceptions, as not every language that is used
+                    // on the JVM, for example Kotlin, requires to declare them.
+                    LOGGER.log(Level.SEVERE, "A scheduled action threw", e);
+                }
                 return;
             }
 
@@ -404,7 +411,7 @@ public class SmackReactor {
             ChannelSelectedCallback channelSelectedCallback = selectionKeyAttachment.channelSelectedCallback;
             try {
                 channelSelectedCallback.onChannelSelected(channel, selectionKey);
-            } catch (RuntimeException | Error e) {
+            } catch (Throwable e) {
                 // A callback is supposed to handle its exceptions and errors. This is the last line of defense, as
                 // the reactor threads are shared: an exception or error of one callback must not terminate the
                 // thread, which also serves the other channels. And the interest ops of the remaining selected keys

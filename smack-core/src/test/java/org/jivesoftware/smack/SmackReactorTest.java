@@ -110,69 +110,48 @@ public class SmackReactorTest {
     }
 
     /**
-     * A reactor thread that terminates because of an exception must be taken into account when the number of threads is
-     * reduced at the same time. Otherwise too many threads would terminate.
+     * Whatever is thrown by a scheduled action must not terminate the reactor thread which performed the action, as the
+     * reactor threads are shared.
      *
      * @throws InterruptedException if the thread was interrupted.
      * @throws IOException if an I/O error occurred.
      */
     @Test
-    public void threadTerminatedByExceptionIsNotCountedTwice() throws InterruptedException, IOException {
-        final String reactorName = "threadTerminatedByExceptionIsNotCountedTwice-" + System.nanoTime();
+    public void throwingScheduledActionsDoNotTerminateReactorThreads() throws InterruptedException, IOException {
+        final String reactorName = "throwingScheduledActionsDoNotTerminateReactorThreads-" + System.nanoTime();
         SmackReactor reactor = new SmackReactor(reactorName);
-        reactor.setReactorThreadCount(4);
 
-        // Occupy all threads, so that none of them can terminate before the exceptions are thrown.
-        final int throwingActions = 2;
-        CountDownLatch actionsRunning = new CountDownLatch(throwingActions);
-        CountDownLatch continueActions = new CountDownLatch(1);
+        // More actions than the reactor has threads.
+        final int throwingActions = 9;
+        CountDownLatch actionsPerformed = new CountDownLatch(throwingActions);
         for (int i = 0; i < throwingActions; i++) {
+            final Throwable throwable;
+            switch (i % 3) {
+            case 0:
+                throwable = new AssertionError("Deliberately thrown by test, please ignore");
+                break;
+            case 1:
+                throwable = new IllegalStateException("Deliberately thrown by test, please ignore");
+                break;
+            default:
+                // Not possible with plain Java, but for example with Kotlin.
+                throwable = new IOException("Deliberately thrown by test, please ignore");
+                break;
+            }
             reactor.schedule(() -> {
-                actionsRunning.countDown();
-                try {
-                    continueActions.await();
-                } catch (InterruptedException e) {
-                    throw new IllegalStateException(e);
-                }
-                throw new IllegalStateException("Deliberately thrown by test, please ignore");
+                actionsPerformed.countDown();
+                SmackReactorTest.<RuntimeException>sneakyThrow(throwable);
             }, 0, TimeUnit.MILLISECONDS, ScheduledAction.Kind.NonBlocking);
         }
-        Pipe[] pipes = new Pipe[2];
-        try {
-            assertTrue(actionsRunning.await(30, TimeUnit.SECONDS));
-            for (int i = 0; i < pipes.length; i++) {
-                CountDownLatch callbackRunning = new CountDownLatch(1);
-                pipes[i] = Pipe.open();
-                pipes[i].source().configureBlocking(false);
-                reactor.registerWithSelector(pipes[i].source(), SelectionKey.OP_READ, (channel, key) -> {
-                    callbackRunning.countDown();
-                    try {
-                        // Let the threads of the throwing actions terminate first.
-                        awaitReactorThreadCount(reactorName, 2);
-                    } catch (InterruptedException e) {
-                        throw new IllegalStateException(e);
-                    }
-                });
-                pipes[i].sink().write(ByteBuffer.wrap(new byte[] { 1 }));
-                // Do not continue before the callback is running, as a single thread may otherwise perform both callbacks.
-                assertTrue(callbackRunning.await(30, TimeUnit.SECONDS));
-            }
 
-            reactor.setReactorThreadCount(2);
-            continueActions.countDown();
+        assertTrue(actionsPerformed.await(30, TimeUnit.SECONDS), actionsPerformed.getCount() + " actions were not performed");
+        assertReactorIsOperational(reactor);
+        awaitReactorThreadCount(reactorName, 2);
+    }
 
-            awaitReactorThreadCount(reactorName, 2);
-            assertReactorIsOperational(reactor);
-            assertEquals(2, countReactorThreads(reactorName));
-        } finally {
-            continueActions.countDown();
-            for (Pipe pipe : pipes) {
-                if (pipe != null) {
-                    pipe.sink().close();
-                    pipe.source().close();
-                }
-            }
-        }
+    @SuppressWarnings({ "unchecked", "TypeParameterUnusedInFormals" })
+    private static <T extends Throwable> void sneakyThrow(Throwable throwable) throws T {
+        throw (T) throwable;
     }
 
     private static void assertReactorIsOperational(SmackReactor reactor) throws InterruptedException, IOException {
