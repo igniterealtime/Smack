@@ -16,11 +16,10 @@
  */
 package org.jivesoftware.smack;
 
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Queue;
-import java.util.WeakHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 
 /**
@@ -53,16 +52,20 @@ import java.util.concurrent.Executor;
 public class AsyncButOrdered<K> {
 
     /**
-     * A map with the currently pending runnables for a given key. Note that this is a weak hash map, so we do not have
-     * to take care of removing the keys ourselves from the map.
+     * The pending runnables for a given key. The mapping of a key is removed by its handler once there are no more pending
+     * runnables. The map, and the values in it, must only be accessed while holding the monitor of the map.
      */
-    private final Map<K, Queue<Runnable>> pendingRunnables = new WeakHashMap<>();
+    private final Map<K, PendingRunnables> pendingRunnables = new HashMap<>();
 
-    /**
-     * A marker map if there is an active thread for the given key. Holds the responsible handler thread if one is
-     * active, otherwise the key is non-existent in the map.
-     */
-    private final Map<K, Handler> threadActiveMap = new HashMap<>();
+    private static final class PendingRunnables {
+        private final Queue<Runnable> queue = new ArrayDeque<>();
+
+        /**
+         * The handler which is responsible for the queue. Only <code>null</code> if the handler could not be scheduled. In
+         * this case, the next invocation of {@link AsyncButOrdered#performAsyncButOrdered(Object, Runnable)} tries again.
+         */
+        private Runnable handler;
+    }
 
     private final Executor executor;
 
@@ -74,11 +77,26 @@ public class AsyncButOrdered<K> {
         this.executor = executor;
     }
 
+    @SuppressWarnings("ReferenceEquality")
     private void scheduleHandler(Handler handler) {
-        if (executor == null) {
-            AbstractXMPPConnection.asyncGo(handler);
-        } else {
-            executor.execute(handler);
+        boolean scheduled = false;
+        try {
+            if (executor == null) {
+                AbstractXMPPConnection.asyncGo(handler);
+            } else {
+                executor.execute(handler);
+            }
+            scheduled = true;
+        } finally {
+            if (!scheduled) {
+                synchronized (pendingRunnables) {
+                    // If the executor runs the handler in the calling thread, then the exception may also be the one of a
+                    // runnable. In this case, there is already another handler, or none is required any more.
+                    if (handler.pending.handler == handler) {
+                        handler.pending.handler = null;
+                    }
+                }
+            }
         }
     }
 
@@ -90,37 +108,22 @@ public class AsyncButOrdered<K> {
      * @return true if a new thread was created
      */
     public boolean performAsyncButOrdered(K key, Runnable runnable) {
-        // First check if a key queue already exists, create one if not.
-        Queue<Runnable> keyQueue;
+        Handler newHandler;
         synchronized (pendingRunnables) {
-            keyQueue = pendingRunnables.get(key);
-            if (keyQueue == null) {
-                keyQueue = new ConcurrentLinkedQueue<>();
-                pendingRunnables.put(key, keyQueue);
+            PendingRunnables pending = pendingRunnables.computeIfAbsent(key, k -> new PendingRunnables());
+            pending.queue.add(runnable);
+            if (pending.handler != null) {
+                // There is already a handler working on that queue.
+                return false;
             }
+
+            // Note that this has to be done before scheduling the handler.
+            newHandler = new Handler(pending, key);
+            pending.handler = newHandler;
         }
 
-        // Then add the task to the queue.
-        keyQueue.add(runnable);
-
-        // Finally check if there is already a handler working on that queue, create one if not.
-        Handler newlyCreatedHandler = null;
-        synchronized (threadActiveMap) {
-            if (!threadActiveMap.containsKey(key)) {
-                newlyCreatedHandler = new Handler(keyQueue, key);
-
-                // Mark that there is thread active for the given key. Note that this has to be done before scheduling
-                // the handler thread.
-                threadActiveMap.put(key, newlyCreatedHandler);
-            }
-        }
-
-        if (newlyCreatedHandler != null) {
-            scheduleHandler(newlyCreatedHandler);
-            return true;
-        }
-
-        return false;
+        scheduleHandler(newHandler);
+        return true;
     }
 
     public Executor asExecutorFor(final K key) {
@@ -133,41 +136,52 @@ public class AsyncButOrdered<K> {
     }
 
     private class Handler implements Runnable {
-        private final Queue<Runnable> keyQueue;
+        private final PendingRunnables pending;
         private final K key;
 
-        Handler(Queue<Runnable> keyQueue, K key) {
-            this.keyQueue = keyQueue;
+        Handler(PendingRunnables pending, K key) {
+            this.pending = pending;
             this.key = key;
         }
 
+        @SuppressWarnings("ReferenceEquality")
         @Override
         public void run() {
-            mainloop:
             while (true) {
-                Runnable runnable = null;
-                while ((runnable = keyQueue.poll()) != null) {
-                    try {
-                        runnable.run();
-                    } catch (Throwable t) {
-                        // The run() method threw, this handler thread is going to terminate because of that. We create
-                        // a new handler to continue working on the queue while throwing the throwable so that the
-                        // executor can handle it.
-                        Handler newlyCreatedHandler = new Handler(keyQueue, key);
-                        synchronized (threadActiveMap) {
-                            threadActiveMap.put(key, newlyCreatedHandler);
-                        }
-                        scheduleHandler(newlyCreatedHandler);
-                        throw t;
+                Runnable runnable;
+                synchronized (pendingRunnables) {
+                    if (pending.handler == null) {
+                        // The executor threw, but it runs this handler nevertheless.
+                        pending.handler = this;
+                    } else if (pending.handler != this) {
+                        // Like above, but there is already another handler, and there must only be one at a time.
+                        return;
+                    }
+
+                    runnable = pending.queue.poll();
+                    if (runnable == null) {
+                        // The queue is empty, stop this handler.
+                        pendingRunnables.remove(key, pending);
+                        return;
                     }
                 }
 
-                synchronized (threadActiveMap) {
-                    // If the queue is empty, stop this handler, otherwise continue looping.
-                    if (keyQueue.isEmpty()) {
-                        threadActiveMap.remove(key);
-                        break mainloop;
+                try {
+                    runnable.run();
+                } catch (Throwable t) {
+                    // The run() method threw, this handler thread is going to terminate because of that. We create
+                    // a new handler to continue working on the queue while throwing the throwable so that the
+                    // executor can handle it.
+                    Handler newHandler = new Handler(pending, key);
+                    synchronized (pendingRunnables) {
+                        pending.handler = newHandler;
                     }
+                    try {
+                        scheduleHandler(newHandler);
+                    } catch (RuntimeException | Error e) {
+                        t.addSuppressed(e);
+                    }
+                    throw t;
                 }
             }
         }
