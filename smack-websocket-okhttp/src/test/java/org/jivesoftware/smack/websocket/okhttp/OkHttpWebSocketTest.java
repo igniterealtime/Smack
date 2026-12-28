@@ -73,17 +73,21 @@ public class OkHttpWebSocketTest {
             webSocket.listener.onFailure(null, new IOException("Test failure before disconnect"), null);
             verify(connectionInternal, times(1)).onStreamClosed();
             verify(connectionInternal, times(1)).parseAndProcessElement(anyString());
-            verify(connectionInternal, times(1)).notifyConnectionError(any());
+            // This is not a connection error, as the server closed its stream before.
+            verify(connectionInternal, times(1)).onConnectionLostAfterStreamClosed(any());
 
             webSocket.disconnect(1000, "Test");
 
             // What OkHttp reports afterwards does not.
             webSocket.listener.onMessage(null, CLOSE_ELEMENT);
             webSocket.listener.onMessage(null, MESSAGE);
+            webSocket.listener.onClosing(null, 1000, "Test");
+            webSocket.listener.onClosed(null, 1000, "Test");
             webSocket.listener.onFailure(null, new IOException("Test failure after disconnect"), null);
             verify(connectionInternal, times(1)).onStreamClosed();
             verify(connectionInternal, times(1)).parseAndProcessElement(anyString());
-            verify(connectionInternal, times(1)).notifyConnectionError(any());
+            verify(connectionInternal, times(1)).onConnectionLostAfterStreamClosed(any());
+            verify(connectionInternal, never()).notifyConnectionError(any());
         }
     }
 

@@ -1,0 +1,1 @@
+Fix connections that use `smack-websocket-okhttp` staying connected if the server closes the WebSocket. If the server did not close the XMPP stream before, then this is now reported via `ConnectionListener.connectionClosedOnError()`.
