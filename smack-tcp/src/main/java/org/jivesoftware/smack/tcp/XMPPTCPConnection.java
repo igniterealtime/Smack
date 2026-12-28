@@ -648,7 +648,13 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
     @Override
     protected void sendNonBlockingInternal(TopLevelStreamElement element) throws NotConnectedException, OutgoingQueueFullException {
         packetWriter.sendNonBlocking(element);
-        requestSmAckIfNecessary(element, () -> requestSmAcknowledgementNonBlockingInternal());
+        try {
+            requestSmAckIfNecessary(element, () -> requestSmAcknowledgementNonBlockingInternal());
+        } catch (NotConnectedException | OutgoingQueueFullException e) {
+            // The element itself is already in the queue. Therefore, do not report that it could not be sent. The server
+            // acknowledges it once the next acknowledgement is requested.
+            LOGGER.log(Level.FINE, "Could not request an acknowledgement for " + element, e);
+        }
     }
 
     private void connectUsingConfiguration() throws ConnectionException, IOException, InterruptedException {
