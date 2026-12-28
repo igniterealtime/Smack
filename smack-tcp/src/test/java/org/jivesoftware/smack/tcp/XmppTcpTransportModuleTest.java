@@ -35,6 +35,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -45,6 +46,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.logging.Level;
@@ -57,6 +59,7 @@ import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.StanzaCollector;
+import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.XMPPException.XMPPErrorException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
@@ -1995,6 +1998,104 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                 socket.close();
             }
         }
+    }
+
+    /**
+     * Retrieving the statistics must not block while the monitor of the connection is held, which is the case while the
+     * connection is connecting. In this test, the server accepts the TCP connection, but never opens its stream.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws ExecutionException if a concurrently executed task failed.
+     * @throws TimeoutException if a concurrently executed task did not finish in time.
+     */
+    @Test
+    public void getStatsDoesNotBlockWhileConnecting()
+                    throws IOException, InterruptedException, ExecutionException, TimeoutException {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            serverSocket.setSoTimeout(30_000);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            // Ensure that connect() still holds the monitor when the statistics are retrieved.
+            connection.setReplyTimeout(120_000);
+            FutureTask<Void> connect = new FutureTask<>(() -> {
+                connection.connect();
+                return null;
+            });
+            Thread connectThread = new Thread(connect, "XmppTcpTransportModuleTest Connect");
+            connectThread.setDaemon(true);
+            connectThread.start();
+            try (Socket socket = serverSocket.accept()) {
+                socket.setSoTimeout(30_000);
+                // The client now waits for the stream features.
+                consumeTag(socket.getInputStream());
+
+                ModularXmppClientToServerConnection.Stats stats = getStatsFromOtherThread(connection);
+                assertNotNull(stats.transportsStats.get(XmppTcpTransportModuleDescriptor.class));
+                assertFalse(connect.isDone());
+            } finally {
+                connectThread.interrupt();
+                connectThread.join(30_000);
+            }
+            assertFalse(connectThread.isAlive());
+        }
+    }
+
+    /**
+     * The statistics include those of the filters, like TLS, of the current connection, or of the previous one if the
+     * connection is disconnected. Neither requires the monitor of the connection.
+     *
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws IOException if an I/O error occurs.
+     * @throws XMPPException if an XMPP protocol error was received.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws ExecutionException if a concurrently executed task failed.
+     * @throws TimeoutException if a concurrently executed task did not finish in time.
+     * @throws GeneralSecurityException if the certificate of the server can not be used.
+     */
+    @Test
+    public void getStatsIncludesFilterStatsWhileConnectedAndDisconnected()
+                    throws SmackException, IOException, XMPPException, InterruptedException, ExecutionException,
+                    TimeoutException, GeneralSecurityException {
+        final SSLContext serverSslContext = ServerSslContext.create();
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<SSLSocket> server = acceptAndEstablishTls(serverSocket, serverSslContext);
+
+            ModularXmppClientToServerConnectionConfiguration.Builder configurationBuilder = ModularXmppClientToServerConnectionConfiguration.builder()
+                            .setXmppAddressAndPassword("alice@example.org", "secret")
+                            .setHostAddress(serverSocket.getInetAddress())
+                            .setPort(serverSocket.getLocalPort())
+                            .setSecurityMode(SecurityMode.required);
+            TLSUtils.acceptAllCertificates(configurationBuilder);
+            TLSUtils.disableHostnameVerificationForTlsCertificates(configurationBuilder);
+            ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(
+                            configurationBuilder.build());
+            assertTrue(connection.getStats().filtersStats.isEmpty());
+
+            connection.connect();
+            SSLSocket socket = server.get(30, TimeUnit.SECONDS);
+            try {
+                synchronized (connection) {
+                    assertEquals(1, getStatsFromOtherThread(connection).filtersStats.size());
+
+                    connection.instantShutdown();
+                    assertFalse(connection.isConnected());
+                    assertEquals(1, getStatsFromOtherThread(connection).filtersStats.size());
+                }
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    private static ModularXmppClientToServerConnection.Stats getStatsFromOtherThread(
+                    ModularXmppClientToServerConnection connection)
+                    throws InterruptedException, ExecutionException, TimeoutException {
+        FutureTask<ModularXmppClientToServerConnection.Stats> getStats = new FutureTask<>(connection::getStats);
+        Thread getStatsThread = new Thread(getStats, "XmppTcpTransportModuleTest Get Stats");
+        getStatsThread.setDaemon(true);
+        getStatsThread.start();
+        return getStats.get(10, TimeUnit.SECONDS);
     }
 
     /**
