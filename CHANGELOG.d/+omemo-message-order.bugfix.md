@@ -1,0 +1,1 @@
+Process received OMEMO messages and carbon copies in the order they were received. Previously, the listeners of `OmemoManager` could be invoked in a different order if several messages arrived at once.

@@ -22,9 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.jivesoftware.smack.DummyConnection;
+import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.MessageBuilder;
 import org.jivesoftware.smack.packet.StanzaBuilder;
+import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.test.util.ElementParserUtils;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.test.util.TestUtils;
@@ -35,6 +38,7 @@ import org.jivesoftware.smackx.sid.provider.OriginIdProvider;
 import org.jivesoftware.smackx.sid.provider.StanzaIdProvider;
 
 import org.junit.jupiter.api.Test;
+import org.jxmpp.jid.JidTestUtil;
 
 public class StableUniqueStanzaIdTest extends SmackTestSuite {
 
@@ -100,5 +104,30 @@ public class StableUniqueStanzaIdTest extends SmackTestSuite {
         Message messageStanza = ElementParserUtils.parseStanza(message);
 
         assertTrue(StanzaIdElement.hasStanzaId(messageStanza));
+    }
+
+    @Test
+    public void originIdsCanBeDisabled() throws NotConnectedException, InterruptedException {
+        DummyConnection connection = DummyConnection.newConnectedDummyConnection();
+        StableUniqueStanzaIdManager manager = StableUniqueStanzaIdManager.getInstanceFor(connection);
+
+        assertFalse(sentMessageHasOriginId(connection));
+
+        manager.enable();
+        manager.enable();
+        assertTrue(sentMessageHasOriginId(connection));
+
+        manager.disable();
+        assertFalse(sentMessageHasOriginId(connection));
+    }
+
+    private static boolean sentMessageHasOriginId(DummyConnection connection)
+                    throws NotConnectedException, InterruptedException {
+        connection.sendStanza(StanzaBuilder.buildMessage().to(JidTestUtil.BARE_JID_1).setBody("Hi").build());
+        TopLevelStreamElement element;
+        do {
+            element = connection.getSentPacket();
+        } while (!(element instanceof Message));
+        return OriginIdElement.hasOriginId((Message) element);
     }
 }

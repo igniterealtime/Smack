@@ -1925,7 +1925,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
         final Collection<StanzaListener> listenersToNotify = new ArrayList<>();
         extractMatchingListeners(packet, asyncRecvListeners, listenersToNotify);
         for (final StanzaListener listener : listenersToNotify) {
-            asyncGoLimited(new Runnable() {
+            Runnable listenerInvocation = new Runnable() {
                 @Override
                 public void run() {
                     try {
@@ -1934,14 +1934,24 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
                         LOGGER.log(Level.SEVERE, "Exception in async packet listener", e);
                     }
                 }
-            });
+            };
+            if (listener instanceof AsyncReplyListener) {
+                // The limited async runnables may wait for this reply. Hence, if the reply had to wait for one of them to
+                // finish, then it would not be processed until they gave up waiting for it.
+                asyncGo(listenerInvocation);
+            } else {
+                asyncGoLimited(listenerInvocation);
+            }
         }
 
         listenersToNotify.clear();
         extractMatchingListeners(packet, recvListeners, listenersToNotify);
         final Semaphore listenerSemaphore = new Semaphore(1 - listenersToNotify.size());
         for (StanzaListener stanzaListener : listenersToNotify) {
-            asyncGoLimited(() -> {
+            // Do not use asyncGoLimited() here. As this thread waits for the listeners, it would also have to wait for the
+            // limited async runnables to finish, which in turn may wait for a stanza this thread has yet to process. The
+            // number of listeners which are invoked concurrently is limited anyway, because of the wait below.
+            asyncGo(() -> {
                 try {
                     stanzaListener.processStanza(packet);
                 }
@@ -2282,7 +2292,13 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
         return sendAsync(stanza, replyFilter, getReplyTimeout());
     }
 
-    @SuppressWarnings("FutureReturnValueIgnored")
+    /**
+     * The listener for the reply to a stanza sent with {@link #sendAsync(Stanza, StanzaFilter, long)}. It is not subject to
+     * the limit of concurrent async operations.
+     */
+    private interface AsyncReplyListener extends StanzaListener {
+    }
+
     @Override
     public <S extends Stanza> SmackFuture<S, Exception> sendAsync(S stanza, final StanzaFilter replyFilter, long timeout) {
         Objects.requireNonNull(stanza, "stanza must not be null");
@@ -2292,7 +2308,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
 
         final InternalSmackFuture<S, Exception> future = new InternalSmackFuture<>();
 
-        final StanzaListener stanzaListener = new StanzaListener() {
+        final StanzaListener stanzaListener = new AsyncReplyListener() {
             @Override
             public void processStanza(Stanza stanza) throws NotConnectedException, InterruptedException {
                 boolean removed = removeAsyncStanzaListener(this);
@@ -2312,7 +2328,10 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
                 }
             }
         };
-        schedule(new Runnable() {
+        // This has to be done before the timeout is scheduled, as the listener would never be removed if the timeout occurred
+        // before it was added.
+        addAsyncStanzaListener(stanzaListener, replyFilter);
+        ScheduledAction timeoutAction = schedule(new Runnable() {
             @Override
             public void run() {
                 boolean removed = removeAsyncStanzaListener(stanzaListener);
@@ -2336,12 +2355,16 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
             }
         }, timeout, TimeUnit.MILLISECONDS);
 
-        addAsyncStanzaListener(stanzaListener, replyFilter);
         try {
             sendStanzaNonBlocking(stanza);
         }
         catch (NotConnectedException | OutgoingQueueFullException exception) {
-            future.setException(exception);
+            // There will be no reply.
+            timeoutAction.cancel();
+            boolean removed = removeAsyncStanzaListener(stanzaListener);
+            if (removed) {
+                future.setException(exception);
+            }
         }
 
         return future;
@@ -2534,13 +2557,8 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
                 } finally {
                     // The slot has to be released even if the runnable throws, as otherwise it would be lost for good.
                     synchronized (deferredAsyncRunnables) {
-                        Runnable defferredRunnable = deferredAsyncRunnables.poll();
-                        if (defferredRunnable == null) {
-                            currentAsyncRunnables--;
-                        } else {
-                            deferredAsyncRunnablesCount--;
-                            asyncGo(defferredRunnable);
-                        }
+                        currentAsyncRunnables--;
+                        maybeStartDeferredAsyncRunnables();
                     }
                 }
             }
@@ -2572,6 +2590,23 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
         }
     }
 
+    /**
+     * Start as many deferred runnables as the limit allows. Must be called while holding the monitor of
+     * {@link #deferredAsyncRunnables}.
+     */
+    private void maybeStartDeferredAsyncRunnables() {
+        while (currentAsyncRunnables < maxAsyncRunnables) {
+            Runnable deferredRunnable = deferredAsyncRunnables.poll();
+            if (deferredRunnable == null) {
+                return;
+            }
+
+            deferredAsyncRunnablesCount--;
+            currentAsyncRunnables++;
+            asyncGo(deferredRunnable);
+        }
+    }
+
     public void setMaxAsyncOperations(int maxAsyncOperations) {
         if (maxAsyncOperations < 1) {
             throw new IllegalArgumentException("Max async operations must be greater than 0");
@@ -2579,6 +2614,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
 
         synchronized (deferredAsyncRunnables) {
             maxAsyncRunnables = maxAsyncOperations;
+            maybeStartDeferredAsyncRunnables();
         }
     }
 

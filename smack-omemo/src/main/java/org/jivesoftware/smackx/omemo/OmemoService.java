@@ -143,6 +143,13 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
     }
 
     /**
+     * Unset the singleton instance. Only intended for tests.
+     */
+    static void resetInstance() {
+        INSTANCE = null;
+    }
+
+    /**
      * Returns true, if an instance of the service singleton is set. Otherwise return false.
      *
      * @return true, if instance is not null.

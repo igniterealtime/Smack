@@ -17,11 +17,14 @@
 package org.jivesoftware.smack;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.Pipe;
 import java.nio.channels.SelectionKey;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -73,5 +76,123 @@ public class SmackReactorTest {
             pipe.sink().close();
             pipe.source().close();
         }
+    }
+
+    /**
+     * Surplus reactor threads have to terminate even if the reactor is idle, and the remaining ones must still perform the
+     * channel selected callbacks and the scheduled actions.
+     *
+     * @throws InterruptedException if the thread was interrupted.
+     * @throws IOException if an I/O error occurred.
+     */
+    @Test
+    public void reactorThreadCountCanBeChanged() throws InterruptedException, IOException {
+        // The threads of the reactor never terminate, hence use a unique name in case the test is repeated.
+        final String reactorName = "reactorThreadCountCanBeChanged-" + System.nanoTime();
+        SmackReactor reactor = new SmackReactor(reactorName);
+
+        for (int reactorThreadCount : new int[] { 8, 2, 3, 3, 16, 5, 2 }) {
+            reactor.setReactorThreadCount(reactorThreadCount);
+
+            awaitReactorThreadCount(reactorName, reactorThreadCount);
+            assertReactorIsOperational(reactor);
+        }
+
+        // Do not wait for the reactor threads to start or terminate in between.
+        for (int i = 0; i < 100; i++) {
+            reactor.setReactorThreadCount(10);
+            reactor.setReactorThreadCount(4);
+        }
+        awaitReactorThreadCount(reactorName, 4);
+        assertReactorIsOperational(reactor);
+        // Ensure that no further thread terminates.
+        assertEquals(4, countReactorThreads(reactorName));
+    }
+
+    /**
+     * Whatever is thrown by a scheduled action must not terminate the reactor thread which performed the action, as the
+     * reactor threads are shared.
+     *
+     * @throws InterruptedException if the thread was interrupted.
+     * @throws IOException if an I/O error occurred.
+     */
+    @Test
+    public void throwingScheduledActionsDoNotTerminateReactorThreads() throws InterruptedException, IOException {
+        final String reactorName = "throwingScheduledActionsDoNotTerminateReactorThreads-" + System.nanoTime();
+        SmackReactor reactor = new SmackReactor(reactorName);
+
+        // More actions than the reactor has threads.
+        final int throwingActions = 9;
+        CountDownLatch actionsPerformed = new CountDownLatch(throwingActions);
+        for (int i = 0; i < throwingActions; i++) {
+            final Throwable throwable;
+            switch (i % 3) {
+            case 0:
+                throwable = new AssertionError("Deliberately thrown by test, please ignore");
+                break;
+            case 1:
+                throwable = new IllegalStateException("Deliberately thrown by test, please ignore");
+                break;
+            default:
+                // Not possible with plain Java, but for example with Kotlin.
+                throwable = new IOException("Deliberately thrown by test, please ignore");
+                break;
+            }
+            reactor.schedule(() -> {
+                actionsPerformed.countDown();
+                SmackReactorTest.<RuntimeException>sneakyThrow(throwable);
+            }, 0, TimeUnit.MILLISECONDS, ScheduledAction.Kind.NonBlocking);
+        }
+
+        assertTrue(actionsPerformed.await(30, TimeUnit.SECONDS), actionsPerformed.getCount() + " actions were not performed");
+        assertReactorIsOperational(reactor);
+        awaitReactorThreadCount(reactorName, 2);
+    }
+
+    @SuppressWarnings({ "unchecked", "TypeParameterUnusedInFormals" })
+    private static <T extends Throwable> void sneakyThrow(Throwable throwable) throws T {
+        throw (T) throwable;
+    }
+
+    private static void assertReactorIsOperational(SmackReactor reactor) throws InterruptedException, IOException {
+        // More than there are reactor threads.
+        final int count = 32;
+        CountDownLatch latch = new CountDownLatch(2 * count);
+        for (int i = 0; i < count; i++) {
+            reactor.schedule(latch::countDown, i, TimeUnit.MILLISECONDS, ScheduledAction.Kind.NonBlocking);
+        }
+
+        Pipe[] pipes = new Pipe[count];
+        try {
+            for (int i = 0; i < count; i++) {
+                pipes[i] = Pipe.open();
+                pipes[i].source().configureBlocking(false);
+                reactor.registerWithSelector(pipes[i].source(), SelectionKey.OP_READ, (channel, key) -> latch.countDown());
+                pipes[i].sink().write(ByteBuffer.wrap(new byte[] { 1 }));
+            }
+            assertTrue(latch.await(30, TimeUnit.SECONDS), latch.getCount() + " callbacks and actions were not performed");
+        } finally {
+            for (Pipe pipe : pipes) {
+                if (pipe != null) {
+                    pipe.sink().close();
+                    pipe.source().close();
+                }
+            }
+        }
+    }
+
+    private static void awaitReactorThreadCount(String reactorName, int expected) throws InterruptedException {
+        final long start = System.nanoTime();
+        while (countReactorThreads(reactorName) != expected
+                        && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(10)) {
+            Thread.sleep(5);
+        }
+        assertEquals(expected, countReactorThreads(reactorName));
+    }
+
+    private static long countReactorThreads(String reactorName) {
+        return Thread.getAllStackTraces().keySet().stream()
+                        .filter(thread -> thread.getName().startsWith("Smack " + reactorName + " "))
+                        .count();
     }
 }

@@ -47,6 +47,7 @@ import org.jivesoftware.smack.AbstractXMPPConnection;
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
+import org.jivesoftware.smack.SmackException.OutgoingQueueFullException;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.StartTls;
@@ -77,6 +78,35 @@ public class PacketWriterTest {
                         .setSecurityMode(securityMode)
                         .build();
         return new XMPPTCPConnection(configuration);
+    }
+
+    /**
+     * If there is only space for the stanza itself, but not for the additional acknowledgement request, then the stanza was
+     * nevertheless put into the queue. Hence, there must be no exception, as the stanza would otherwise be sent again.
+     *
+     * @throws XmppStringprepException if the provided string is invalid.
+     * @throws NoSuchFieldException if there is no such field.
+     * @throws IllegalAccessException if there was an illegal access.
+     * @throws NotConnectedException if the XMPP connection is not connected.
+     * @throws OutgoingQueueFullException if the queue is full.
+     */
+    @Test
+    public void nonBlockingSendSucceedsIfThereIsNoSpaceForAckRequest() throws XmppStringprepException, NoSuchFieldException,
+                    IllegalAccessException, NotConnectedException, OutgoingQueueFullException {
+        XMPPTCPConnection connection = createConnection();
+        Field smEnabledField = XMPPTCPConnection.class.getDeclaredField("smEnabledSyncPoint");
+        smEnabledField.setAccessible(true);
+        smEnabledField.set(connection, true);
+        connection.addRequestAckPredicate(stanza -> true);
+
+        // There is no writer thread, hence nothing is taken from the queue.
+        for (int i = 0; i < PacketWriter.QUEUE_SIZE - 1; i++) {
+            connection.packetWriter.sendNonBlocking(StanzaBuilder.buildMessage().build());
+        }
+
+        connection.sendNonBlockingInternal(StanzaBuilder.buildMessage().build());
+        assertThrows(OutgoingQueueFullException.class,
+                        () -> connection.sendNonBlockingInternal(StanzaBuilder.buildMessage().build()));
     }
 
     private volatile boolean shutdown;

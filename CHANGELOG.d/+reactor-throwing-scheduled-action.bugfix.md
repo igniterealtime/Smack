@@ -1,0 +1,1 @@
+An exception thrown by a scheduled action, for example by the completion callback of a `SmackFuture`, no longer terminates a reactor thread. Two of them were enough to stall all instances of `ModularXmppClientToServerConnection`, and all timeouts.

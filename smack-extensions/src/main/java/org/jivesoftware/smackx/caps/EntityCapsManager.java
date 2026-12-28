@@ -34,6 +34,7 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Consumer;
 
 import org.jivesoftware.smack.ConnectionCreationListener;
 import org.jivesoftware.smack.ConnectionListener;
@@ -346,6 +347,10 @@ public final class EntityCapsManager extends Manager {
     // Intercept presence packages and add caps data when intended.
     // XEP-0115 specifies that a client SHOULD include entity capabilities
     // with every presence notification it sends.
+    // This has to be a field, because every evaluation of a method reference may yield a new object, in which case the
+    // interceptor could not be removed again.
+    private final Consumer<PresenceBuilder> presenceInterceptor = this::addCapsExtension;
+
     private void addCapsExtension(PresenceBuilder presenceBuilder) {
         final CapsVersionAndHash capsVersionAndHash = getCapsVersionAndHash();
         if (capsVersionAndHash == null) {
@@ -442,7 +447,7 @@ public final class EntityCapsManager extends Manager {
     }
 
     public synchronized void enableEntityCaps() {
-        connection().addPresenceInterceptor(this::addCapsExtension, p -> {
+        connection().addPresenceInterceptor(presenceInterceptor, p -> {
             return PresenceTypeFilter.AVAILABLE.accept(p);
         });
 
@@ -453,9 +458,10 @@ public final class EntityCapsManager extends Manager {
 
     public synchronized void disableEntityCaps() {
         entityCapsEnabled = false;
-        sdm.removeFeature(NAMESPACE);
+        connection().removePresenceInterceptor(presenceInterceptor);
 
-        connection().removePresenceInterceptor(this::addCapsExtension);
+        // This must be done last, as it causes the last presence to be sent again.
+        sdm.removeFeature(NAMESPACE);
     }
 
     public boolean entityCapsEnabled() {

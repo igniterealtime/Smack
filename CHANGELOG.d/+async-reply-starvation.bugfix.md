@@ -1,0 +1,1 @@
+Fix replies to `sendAsync()` and `sendIqRequestAsync()` not being processed in time if asynchronous stanza listeners or IQ request handlers that wait for such replies used up the limit of concurrent asynchronous operations.

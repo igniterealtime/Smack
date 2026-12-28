@@ -19,9 +19,11 @@ package org.jivesoftware.smack.tcp;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.SocketChannel;
+import java.nio.channels.UnsupportedAddressTypeException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -116,6 +118,12 @@ public final class ConnectionAttemptState {
             connected = socketChannel.connect(inetSocketAddress);
         } catch (IOException e) {
             onIOExceptionWhenEstablishingTcpConnection(e, address);
+            return;
+        } catch (UnsupportedAddressTypeException e) {
+            // Thrown by newer Java versions if the host has no support for IPv6, but the address is an IPv6 one.
+            SocketException socketException = new SocketException("Address type not supported: " + inetSocketAddress);
+            socketException.initCause(e);
+            onIOExceptionWhenEstablishingTcpConnection(socketException, address);
             return;
         }
 
