@@ -17,21 +17,30 @@
 package org.jivesoftware.smack;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
 import org.jivesoftware.smack.SmackFuture.InternalProcessStanzaSmackFuture;
 import org.jivesoftware.smack.SmackFuture.InternalSmackFuture;
 import org.jivesoftware.smack.SmackFuture.SimpleInternalProcessStanzaSmackFuture;
 import org.jivesoftware.smack.packet.Stanza;
+import org.jivesoftware.smack.util.Async;
 
 import org.junit.Test;
 
@@ -117,6 +126,100 @@ public class SmackFutureTest {
         future.setResult("late result");
         assertThrows(CancellationException.class, () -> future.get(5, TimeUnit.SECONDS));
         assertThrows(CancellationException.class, future::get);
+
+        // For example because the timeout occurs after the future was cancelled.
+        future.setException(new IOException());
+        assertThrows(CancellationException.class, future::get);
+        assertThrows(CancellationException.class, future::getOrThrow);
+    }
+
+    /**
+     * The parameter of cancel() is only about the thread which computes the result.
+     *
+     * @throws InterruptedException if the thread was interrupted.
+     * @throws ExecutionException if a waiting thread got a result.
+     * @throws TimeoutException if a waiting thread did not finish.
+     */
+    @Test(timeout = 60 * 1000)
+    public void cancelWakesUpWaitingThreads() throws InterruptedException, ExecutionException, TimeoutException {
+        for (boolean mayInterruptIfRunning : new boolean[] { false, true }) {
+            InternalSmackFuture<String, IOException> future = new InternalSmackFuture<>();
+            List<CompletableFuture<Exception>> waitingThreads = new ArrayList<>();
+            List<Callable<String>> waitMethods = Arrays.asList(future::get, future::getOrThrow,
+                            () -> future.get(1, TimeUnit.HOURS), () -> {
+                                assertTrue(SmackFuture.await(Collections.singleton(future), 1, TimeUnit.HOURS));
+                                // Every future is done, hence this does not wait.
+                                return future.get();
+                            });
+            for (Callable<String> waitMethod : waitMethods) {
+                CompletableFuture<Exception> waitingThread = new CompletableFuture<>();
+                waitingThreads.add(waitingThread);
+                Thread thread = Async.go(() -> {
+                    try {
+                        waitingThread.completeExceptionally(new AssertionError("Unexpected result " + waitMethod.call()));
+                    } catch (Exception e) {
+                        waitingThread.complete(e);
+                    }
+                });
+                while (thread.getState() != Thread.State.WAITING && thread.getState() != Thread.State.TIMED_WAITING) {
+                    Thread.sleep(5);
+                }
+            }
+
+            assertTrue(future.cancel(mayInterruptIfRunning));
+            for (CompletableFuture<Exception> waitingThread : waitingThreads) {
+                assertEquals(CancellationException.class, waitingThread.get(10, TimeUnit.SECONDS).getClass());
+            }
+        }
+    }
+
+    @Test(timeout = 60 * 1000)
+    public void awaitReturnsOnceAllFuturesAreDone() throws InterruptedException {
+        List<InternalSmackFuture<String, IOException>> futures = Arrays.asList(new InternalSmackFuture<>(),
+                        new InternalSmackFuture<>(), new InternalSmackFuture<>());
+        AtomicInteger completionCallbacks = new AtomicInteger();
+        futures.get(1).onCompletion(f -> completionCallbacks.incrementAndGet());
+
+        futures.get(0).cancel(false);
+        assertFalse(SmackFuture.await(futures, 1));
+        futures.get(1).setResult("result");
+        assertFalse(SmackFuture.await(futures, 1));
+        futures.get(2).setException(new IOException());
+        assertTrue(SmackFuture.await(futures, 1));
+
+        // await() must not replace the callback of the user.
+        assertEquals(1, completionCallbacks.get());
+    }
+
+    /**
+     * The callbacks of the user may remove the futures which are done from the collection, while await() returns.
+     *
+     * @throws InterruptedException if the thread was interrupted.
+     */
+    @Test(timeout = 60 * 1000)
+    public void collectionCanBeModifiedOnceFuturesAreDone() throws InterruptedException {
+        List<InternalSmackFuture<String, IOException>> futures = new ArrayList<>(Arrays.asList(
+                        new InternalSmackFuture<>(), new InternalSmackFuture<>(), new InternalSmackFuture<>()));
+        List<InternalSmackFuture<String, IOException>> allFutures = new ArrayList<>(futures);
+
+        Async.go(() -> {
+            try {
+                // Let the test thread wait first.
+                Thread.sleep(200);
+                // The monitor suspends the clean-up of await() at the second future.
+                synchronized (allFutures.get(1)) {
+                    for (InternalSmackFuture<String, IOException> future : allFutures) {
+                        future.setResult("result");
+                    }
+                    Thread.sleep(500);
+                    futures.clear();
+                }
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertTrue(SmackFuture.await(futures, 30, TimeUnit.SECONDS));
     }
 
     @Test(timeout = 60 * 1000)

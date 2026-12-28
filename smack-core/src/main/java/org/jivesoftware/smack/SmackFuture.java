@@ -19,7 +19,9 @@ package org.jivesoftware.smack;
 import java.io.IOException;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -61,9 +63,10 @@ public abstract class SmackFuture<V, E extends Exception> implements Future<V>, 
 
         cancelled = true;
 
-        if (mayInterruptIfRunning) {
-            notifyAll();
-        }
+        // The threads that wait for the result have to be notified in any case, as mayInterruptIfRunning is only about the
+        // thread which computes the result.
+        notifyAll();
+        countDownDoneLatches();
 
         return true;
     }
@@ -128,12 +131,13 @@ public abstract class SmackFuture<V, E extends Exception> implements Future<V>, 
             futureWait();
         }
 
-        if (exception != null) {
-            throw exception;
-        }
-
+        // Like in getOrThrowExecutionException(), this has to be checked first.
         if (cancelled) {
             throw new CancellationException();
+        }
+
+        if (exception != null) {
+            throw exception;
         }
 
         assert result != null;
@@ -166,7 +170,35 @@ public abstract class SmackFuture<V, E extends Exception> implements Future<V>, 
 
     private boolean callbacksInvoked;
 
+    /**
+     * The latches of the threads which wait in {@link #await(Collection, long, TimeUnit)} until this future is done.
+     */
+    private final List<CountDownLatch> doneLatches = new ArrayList<>(0);
+
+    private synchronized void countDownOnceDone(CountDownLatch latch) {
+        if (isDone()) {
+            latch.countDown();
+        } else {
+            doneLatches.add(latch);
+        }
+    }
+
+    private synchronized void removeDoneLatch(CountDownLatch latch) {
+        doneLatches.remove(latch);
+    }
+
+    private void countDownDoneLatches() {
+        for (CountDownLatch latch : doneLatches) {
+            latch.countDown();
+        }
+        doneLatches.clear();
+    }
+
     protected final synchronized void maybeInvokeCallbacks() {
+        if (isDone()) {
+            countDownDoneLatches();
+        }
+
         if (cancelled || callbacksInvoked) {
             return;
         }
@@ -333,17 +365,33 @@ public abstract class SmackFuture<V, E extends Exception> implements Future<V>, 
         return future;
     }
 
+    /**
+     * Wait until all futures are done, i.e., until every one of them has a result, an exception, or was cancelled.
+     *
+     * @param futures the futures to wait for.
+     * @param timeout the timeout in milliseconds.
+     * @return <code>true</code> if all futures are done, <code>false</code> if the timeout occurred.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
     public static boolean await(Collection<? extends SmackFuture<?, ?>> futures, long timeout)
                     throws InterruptedException {
         return await(futures, timeout, TimeUnit.MILLISECONDS);
     }
 
     public static boolean await(Collection<? extends SmackFuture<?, ?>> futures, long timeout, TimeUnit unit) throws InterruptedException {
-        CountDownLatch latch = new CountDownLatch(futures.size());
-        for (SmackFuture<?, ?> future : futures) {
-            future.onCompletion(f -> latch.countDown());
+        // The callbacks of the futures may modify the collection, for example to remove the futures which are done.
+        List<SmackFuture<?, ?>> futuresCopy = new ArrayList<>(futures);
+        CountDownLatch latch = new CountDownLatch(futuresCopy.size());
+        for (SmackFuture<?, ?> future : futuresCopy) {
+            future.countDownOnceDone(latch);
         }
 
-        return latch.await(timeout, unit);
+        try {
+            return latch.await(timeout, unit);
+        } finally {
+            for (SmackFuture<?, ?> future : futuresCopy) {
+                future.removeDoneLatch(latch);
+            }
+        }
     }
 }
