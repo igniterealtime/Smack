@@ -1,0 +1,1 @@
+Make the enum `MucConfigFormManager.WhoisAllowedBy` public. Previously, `MucConfigFormManager.setWhoisAllowedBy()`, which configures whether a MUC room is non-anonymous or semi-anonymous, could not be used by applications.

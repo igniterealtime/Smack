@@ -463,15 +463,48 @@ public class MucConfigFormManager {
         return setChangeSubjectByOccupant(false);
     }
 
-    enum WhoisAllowedBy {
+    /**
+     * Defines who is allowed to discover the real JIDs of the occupants of a room.
+     *
+     * @see #setWhoisAllowedBy(WhoisAllowedBy)
+     * @see <a href="https://xmpp.org/extensions/xep-0045.html#createroom-reserved">XEP-0045 § 10.1.3 Creating a Reserved
+     *      Room</a>
+     */
+    public enum WhoisAllowedBy {
+        /**
+         * Only moderators are allowed to discover the real JIDs of the occupants, that is, the room is semi-anonymous.
+         */
         moderators,
+
+        /**
+         * Every occupant is allowed to discover the real JIDs of the other occupants, that is, the room is
+         * non-anonymous.
+         */
         anyone,
     }
 
+    /**
+     * Check if the room supports configuring who is allowed to discover the real JIDs of its occupants.
+     *
+     * @return <code>true</code> if supported, <code>false</code> if not.
+     * @see #setWhoisAllowedBy(WhoisAllowedBy)
+     */
     public boolean supportsWhoisAllowedBy() {
         return answerForm.hasField(MUC_ROOMCONFIG_WHOIS);
     }
 
+    /**
+     * Set who is allowed to discover the real JIDs of the occupants of the room. This is the
+     * 'muc#roomconfig_whois' option, which specifies whether the room is non-anonymous or semi-anonymous.
+     *
+     * @param whoisAllowedBy who is allowed to discover the real JIDs of the occupants.
+     * @return a reference to this object.
+     * @throws MucConfigurationNotSupportedException if the requested MUC configuration is not supported by the MUC service.
+     * @see #supportsWhoisAllowedBy()
+     * @see #MUC_ROOMCONFIG_WHOIS
+     * @see <a href="https://xmpp.org/extensions/xep-0045.html#createroom-reserved">XEP-0045 § 10.1.3 Creating a Reserved
+     *      Room</a>
+     */
     public MucConfigFormManager setWhoisAllowedBy(WhoisAllowedBy whoisAllowedBy)
                     throws MucConfigurationNotSupportedException {
         if (!supportsWhoisAllowedBy()) {
