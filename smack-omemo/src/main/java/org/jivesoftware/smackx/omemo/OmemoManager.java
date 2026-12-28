@@ -39,8 +39,15 @@ import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.Manager;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
+import org.jivesoftware.smack.StanzaListener;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.filter.AndFilter;
+import org.jivesoftware.smack.filter.FromMatchesFilter;
+import org.jivesoftware.smack.filter.OrFilter;
+import org.jivesoftware.smack.filter.StanzaExtensionFilter;
+import org.jivesoftware.smack.filter.StanzaFilter;
+import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.MessageBuilder;
 import org.jivesoftware.smack.packet.Stanza;
@@ -99,6 +106,13 @@ public final class OmemoManager extends Manager {
     private static final WeakHashMap<XMPPConnection, TreeMap<Integer, OmemoManager>> INSTANCES = new WeakHashMap<>();
     private final OmemoService<?, ?, ?, ?, ?, ?, ?, ?, ?> service;
 
+    private static final StanzaFilter CARBON_FILTER = new AndFilter(
+                    StanzaTypeFilter.MESSAGE,
+                    new OrFilter(
+                        new StanzaExtensionFilter(CarbonExtension.Direction.sent.name(), CarbonExtension.NAMESPACE),
+                        new StanzaExtensionFilter(CarbonExtension.Direction.received.name(), CarbonExtension.NAMESPACE)
+                    ));
+
     private final HashSet<OmemoMessageListener> omemoMessageListeners = new HashSet<>();
     private final HashSet<OmemoMucMessageListener> omemoMucMessageListeners = new HashSet<>();
 
@@ -106,10 +120,14 @@ public final class OmemoManager extends Manager {
 
     /**
      * Used to process the received messages in the order they were received. As only one of them can be processed at a
-     * time, it does not differentiate between the senders. Note that carbon copies are only in order in respect to their
-     * sender, and not in respect to other messages, because they are first handled by {@link CarbonManager}.
+     * time, it does not differentiate between the senders.
      */
     private final AsyncButOrdered<OmemoManager> asyncButOrdered = new AsyncButOrdered<>();
+
+    // Those have to be fields, because every evaluation of a method reference may yield a new object, in which case the
+    // listeners could not be removed again.
+    private final StanzaListener omemoMessageStanzaListener = this::internalOmemoMessageStanzaListener;
+    private final StanzaListener omemoCarbonCopyStanzaListener = this::internalOmemoCarbonCopyStanzaListener;
 
     private OmemoTrustCallback trustCallback;
 
@@ -142,6 +160,9 @@ public final class OmemoManager extends Manager {
         }
 
         service.registerRatchetForManager(this);
+
+        // Announces the support for carbon copies.
+        CarbonManager.getInstanceFor(connection);
 
         // StanzaListeners
         resumeStanzaAndPEPListeners();
@@ -940,17 +961,13 @@ public final class OmemoManager extends Manager {
      * after {@link #stopStanzaAndPEPListeners()} was called.
      */
     public void resumeStanzaAndPEPListeners() {
-        CarbonManager carbonManager = CarbonManager.getInstanceFor(connection());
-
-        // Remove listeners to avoid them getting added twice
-        connection().removeSyncStanzaListener(this::internalOmemoMessageStanzaListener);
-        carbonManager.removeCarbonCopyReceivedListener(this::internalOmemoCarbonCopyListener);
-
-        // Add listeners
+        // Note that adding a listener which was already added has no effect.
         pepManager.addPepEventListener(OmemoConstants.PEP_NODE_DEVICE_LIST, OmemoDeviceListElement.class, pepOmemoDeviceListEventListener);
-        // Use a synchronous listener, as asynchronous ones are not invoked in the order the stanzas were received.
-        connection().addSyncStanzaListener(this::internalOmemoMessageStanzaListener, OmemoManager::isOmemoMessage);
-        carbonManager.addCarbonCopyReceivedListener(this::internalOmemoCarbonCopyListener);
+        // Use synchronous listeners, as asynchronous ones are not invoked in the order the stanzas were received. This is also
+        // the reason why no CarbonCopyReceivedListener is used, as those are only invoked in order in respect to the sender
+        // of the carbon copy.
+        connection().addSyncStanzaListener(omemoMessageStanzaListener, OmemoManager::isOmemoMessage);
+        connection().addSyncStanzaListener(omemoCarbonCopyStanzaListener, this::isCarbonCopyFromOwnAccount);
     }
 
     /**
@@ -958,8 +975,8 @@ public final class OmemoManager extends Manager {
      */
     public void stopStanzaAndPEPListeners() {
         pepManager.removePepEventListener(pepOmemoDeviceListEventListener);
-        connection().removeSyncStanzaListener(this::internalOmemoMessageStanzaListener);
-        CarbonManager.getInstanceFor(connection()).removeCarbonCopyReceivedListener(this::internalOmemoCarbonCopyListener);
+        connection().removeSyncStanzaListener(omemoMessageStanzaListener);
+        connection().removeSyncStanzaListener(omemoCarbonCopyStanzaListener);
     }
 
     /**
@@ -1022,21 +1039,24 @@ public final class OmemoManager extends Manager {
     }
 
     /**
-     * CarbonCopyListener that listens for incoming carbon copies which contain OMEMO elements.
+     * StanzaListener that listens for incoming carbon copies which contain OMEMO elements.
      */
-    private void internalOmemoCarbonCopyListener(final CarbonExtension.Direction direction,
-                    final Message carbonCopy,
-                    final Message wrappingMessage) {
+    private void internalOmemoCarbonCopyStanzaListener(final Stanza stanza) {
+        final Message wrappingMessage = (Message) stanza;
+        final CarbonExtension carbonExtension = CarbonExtension.from(wrappingMessage);
+        final Message carbonCopy = carbonExtension.getForwarded().getForwardedStanza();
+        if (!isOmemoMessage(carbonCopy)) {
+            return;
+        }
+
         asyncButOrdered.performAsyncButOrdered(this, new Runnable() {
             @Override
             public void run() {
-                if (isOmemoMessage(carbonCopy)) {
-                    try {
-                        getOmemoService().onOmemoCarbonCopyReceived(direction, carbonCopy, wrappingMessage,
-                                new LoggedInOmemoManager(OmemoManager.this));
-                    } catch (SmackException.NotLoggedInException | IOException e) {
-                        LOGGER.log(Level.SEVERE, "Exception while processing OMEMO stanza", e);
-                    }
+                try {
+                    getOmemoService().onOmemoCarbonCopyReceived(carbonExtension.getDirection(), carbonCopy,
+                            wrappingMessage, new LoggedInOmemoManager(OmemoManager.this));
+                } catch (SmackException.NotLoggedInException | IOException e) {
+                    LOGGER.log(Level.SEVERE, "Exception while processing OMEMO stanza", e);
                 }
             }
         });
@@ -1081,6 +1101,19 @@ public final class OmemoManager extends Manager {
             });
         }
     };
+
+    /**
+     * StanzaFilter that filters carbon copies. As demanded by XEP-0280 § 11, it ignores the ones which are not from our own
+     * account, since anyone could forge messages otherwise.
+     */
+    private boolean isCarbonCopyFromOwnAccount(Stanza stanza) {
+        if (!CARBON_FILTER.accept(stanza)) {
+            return false;
+        }
+
+        EntityFullJid localAddress = connection().getUser();
+        return localAddress != null && FromMatchesFilter.createBare(localAddress).accept(stanza);
+    }
 
     /**
      * StanzaFilter that filters messages containing a OMEMO element.
