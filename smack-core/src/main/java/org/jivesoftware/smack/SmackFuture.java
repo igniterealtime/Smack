@@ -103,15 +103,15 @@ public abstract class SmackFuture<V, E extends Exception> implements Future<V>, 
 
     private V getOrThrowExecutionException() throws ExecutionException {
         assert result != null || exception != null || cancelled;
+        // This has to be checked first, since a future may still receive its result or exception after it was cancelled.
+        if (cancelled) {
+            throw new CancellationException();
+        }
         if (result != null) {
             return result;
         }
-        if (exception != null) {
-            throw new ExecutionException(exception);
-        }
 
-        assert cancelled;
-        throw new CancellationException();
+        throw new ExecutionException(exception);
     }
 
     @Override
@@ -143,20 +143,14 @@ public abstract class SmackFuture<V, E extends Exception> implements Future<V>, 
     @Override
     public final synchronized V get(long timeout, TimeUnit unit)
                     throws InterruptedException, ExecutionException, TimeoutException {
-        final long deadline = System.currentTimeMillis() + unit.toMillis(timeout);
-        while (result != null && exception != null) {
-            final long waitTimeRemaining = deadline - System.currentTimeMillis();
-            if (waitTimeRemaining > 0) {
-                futureWait(waitTimeRemaining);
+        final long deadline = System.nanoTime() + Math.max(0, unit.toNanos(timeout));
+        while (result == null && exception == null && !cancelled) {
+            final long waitTimeRemaining = deadline - System.nanoTime();
+            if (waitTimeRemaining <= 0) {
+                throw new TimeoutException();
             }
-        }
-
-        if (cancelled) {
-            throw new CancellationException();
-        }
-
-        if (result == null || exception == null) {
-            throw new TimeoutException();
+            // Round up, since a timeout of zero milliseconds means to wait forever.
+            futureWait(TimeUnit.NANOSECONDS.toMillis(waitTimeRemaining) + 1);
         }
 
         return getOrThrowExecutionException();

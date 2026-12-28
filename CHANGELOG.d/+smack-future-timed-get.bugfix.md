@@ -1,0 +1,1 @@
+Fix `SmackFuture.get(long, TimeUnit)` throwing a `TimeoutException` without waiting, even if the result was already available. `SmackFuture.get()` now also throws a `CancellationException` if the result arrives after the future was cancelled.
