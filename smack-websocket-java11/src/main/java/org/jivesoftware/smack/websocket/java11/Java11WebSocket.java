@@ -20,6 +20,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -42,7 +43,15 @@ public final class Java11WebSocket extends AbstractWebSocket {
      */
     private static final int CLOSE_TIMEOUT_SECONDS = 2;
 
-    private WebSocket webSocket;
+    /**
+     * How long the opening handshake may continue after the reply timeout of the connection expired.
+     */
+    private static final Duration HANDSHAKE_GRACE_PERIOD = Duration.ofSeconds(1);
+
+    /**
+     * The established WebSocket, or <code>null</code> if it was not connected yet.
+     */
+    private volatile WebSocket webSocket;
 
     /**
      * Set once this WebSocket got disconnected. Afterwards, everything reported for this WebSocket is ignored, for
@@ -134,17 +143,35 @@ public final class Java11WebSocket extends AbstractWebSocket {
 
         final URI uri = endpoint.getUri();
         var httpClient = httpClientBuilder.build();
-        CompletionStage<WebSocket> webSocketFuture = httpClient.newWebSocketBuilder()
-                        .subprotocols(SEC_WEBSOCKET_PROTOCOL_HEADER_FILED_VALUE_XMPP)
-                        .buildAsync(uri, listener);
+        var webSocketBuilder = httpClient.newWebSocketBuilder()
+                        .subprotocols(SEC_WEBSOCKET_PROTOCOL_HEADER_FILED_VALUE_XMPP);
+        // Checking if connection is not null is only necessary since we use mocked objects where it may be null in test
+        // cases. Otherwise, the 'connection' field will always be non-null.
+        if (connectionInternal.connection != null) {
+            // The opening handshake can not be aborted. Hence limit how long it takes, as otherwise the TCP connection
+            // to a server which never answers would stay open after we gave up on this WebSocket. This happens once the
+            // reply timeout expired. Wait a bit longer here, so that it is always reported the same way.
+            long replyTimeout = connectionInternal.connection.getReplyTimeout();
+            webSocketBuilder.connectTimeout(Duration.ofMillis(replyTimeout).plus(HANDSHAKE_GRACE_PERIOD));
+        }
+        CompletionStage<WebSocket> webSocketFuture = webSocketBuilder.buildAsync(uri, listener);
 
         webSocketFuture.whenComplete((webSocket, throwable) -> {
-            if (throwable == null) {
-                this.webSocket = webSocket;
-                future.setResult(this);
-            } else {
+            if (throwable != null) {
                 onWebSocketFailure(throwable);
+                return;
             }
+
+            // Must be set before 'disconnected' is checked, as disconnect() does it the other way around. Hence at
+            // least one of them closes the WebSocket if it gets connected and disconnected at the same time.
+            this.webSocket = webSocket;
+            if (disconnected) {
+                LOGGER.log(Level.FINER, "Closing {0} as it was disconnected before it got connected", webSocket);
+                webSocket.abort();
+                return;
+            }
+
+            future.setResult(this);
         });
     }
 
@@ -164,6 +191,13 @@ public final class Java11WebSocket extends AbstractWebSocket {
     @Override
     public void disconnect(int code, String message) {
         disconnected = true;
+
+        final WebSocket webSocket = this.webSocket;
+        if (webSocket == null) {
+            // Not connected yet. The WebSocket is closed right away if it gets connected later. If the server never
+            // answers, then the opening handshake times out.
+            return;
+        }
 
         try {
             if (!webSocket.isOutputClosed()) {

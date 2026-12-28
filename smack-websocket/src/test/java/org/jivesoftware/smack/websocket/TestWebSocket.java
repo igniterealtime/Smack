@@ -29,6 +29,8 @@ import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
  */
 final class TestWebSocket extends AbstractWebSocket {
 
+    private boolean disconnected;
+
     TestWebSocket(WebSocketRemoteConnectionEndpoint endpoint,
                     ModularXmppClientToServerConnectionInternal connectionInternal) {
         super(endpoint, connectionInternal);
@@ -42,12 +44,17 @@ final class TestWebSocket extends AbstractWebSocket {
         future.setException(new IOException("Can not connect to " + endpoint));
     }
 
+    boolean isDisconnected() {
+        return disconnected;
+    }
+
     @Override
     protected void send(String element) {
     }
 
     @Override
     public void disconnect(int code, String message) {
+        disconnected = true;
     }
 
     @Override

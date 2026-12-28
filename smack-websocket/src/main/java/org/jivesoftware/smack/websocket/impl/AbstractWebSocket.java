@@ -163,6 +163,16 @@ public abstract class AbstractWebSocket {
 
     protected abstract void send(String element);
 
+    /**
+     * Disconnect this WebSocket. Afterwards, it must not report anything to the connection any more.
+     * <p>
+     * This is also invoked if this WebSocket is not connected yet, for example because the server did not answer in
+     * time. In this case, the WebSocket must be closed if it gets connected later.
+     * </p>
+     *
+     * @param code the WebSocket status code to send to the server.
+     * @param message the reason to send to the server.
+     */
     public abstract void disconnect(int code, String message);
 
     public boolean isConnectionSecure() {

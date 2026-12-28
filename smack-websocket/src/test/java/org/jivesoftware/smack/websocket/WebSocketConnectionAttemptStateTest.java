@@ -17,9 +17,12 @@
 package org.jivesoftware.smack.websocket;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.withSettings;
 
@@ -29,6 +32,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
@@ -48,6 +52,8 @@ public class WebSocketConnectionAttemptStateTest {
                     "wss://example.org:5443/ws");
     private static final InsecureWebSocketRemoteConnectionEndpoint INSECURE_ENDPOINT = InsecureWebSocketRemoteConnectionEndpoint.from(
                     "ws://example.org:5280/ws");
+
+    private static final long REPLY_TIMEOUT = 200;
 
     /**
      * The WebSockets that were created, in this order.
@@ -113,6 +119,52 @@ public class WebSocketConnectionAttemptStateTest {
         assertSame(webSockets.get(0), attemptState.getConnectedWebSocket());
     }
 
+    @Test
+    public void failureIsReportedIfServerDoesNotAnswerInTime() throws InterruptedException, XmppStringprepException {
+        // The WebSocket gets neither connected, nor does it fail.
+        WebSocketConnectionAttemptState attemptState = createAttemptState(SecurityMode.required, true, false,
+                        webSocket -> { });
+
+        WebSocketConnectionAttemptState.FailedToConnectToAnyWebSocketEndpoint failure = assertInstanceOf(
+                        WebSocketConnectionAttemptState.FailedToConnectToAnyWebSocketEndpoint.class,
+                        attemptState.establishWebSocketConnection());
+
+        assertEquals(1, failure.getFailures().size());
+        assertInstanceOf(NoResponseException.class, failure.getFailures().get(0));
+        assertTrue(failure.toString().contains("Timeout was " + REPLY_TIMEOUT + "ms"), failure.toString());
+        assertTrue(failure.toString().contains(SECURE_ENDPOINT.toString()), failure.toString());
+        assertTrue(webSockets.get(0).isDisconnected());
+    }
+
+    @Test
+    public void nextEndpointIsTriedIfServerDoesNotAnswerInTime() throws InterruptedException, XmppStringprepException {
+        WebSocketConnectionAttemptState attemptState = createAttemptState(SecurityMode.ifpossible, true, true,
+                        webSocket -> {
+                            if (!webSocket.isConnectionSecure()) {
+                                // The WebSocket which was given up on gets connected too late. It must not be used.
+                                webSockets.get(0).connected();
+                                webSocket.connected();
+                            }
+                        });
+
+        assertNull(attemptState.establishWebSocketConnection());
+
+        assertSame(webSockets.get(1), attemptState.getConnectedWebSocket());
+        assertTrue(webSockets.get(0).isDisconnected());
+        assertFalse(webSockets.get(1).isDisconnected());
+    }
+
+    @Test
+    public void webSocketIsDisconnectedIfThreadIsInterrupted() throws XmppStringprepException {
+        WebSocketConnectionAttemptState attemptState = createAttemptState(SecurityMode.required, true, false,
+                        webSocket -> { });
+
+        Thread.currentThread().interrupt();
+        assertThrows(InterruptedException.class, attemptState::establishWebSocketConnection);
+
+        assertTrue(webSockets.get(0).isDisconnected());
+    }
+
     private List<Object> getTriedEndpoints() {
         List<Object> endpoints = new ArrayList<>();
         for (AbstractWebSocket webSocket : webSockets) {
@@ -142,6 +194,7 @@ public class WebSocketConnectionAttemptStateTest {
         builder.setXmppAddressAndPassword("user@example.org", "password");
         builder.setSecurityMode(securityMode);
         ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(builder.build());
+        connection.setReplyTimeout(REPLY_TIMEOUT);
         ModularXmppClientToServerConnectionInternal connectionInternal = mock(
                         ModularXmppClientToServerConnectionInternal.class,
                         withSettings().useConstructor(connection, null, null, null));
