@@ -34,16 +34,6 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
 
     private final WebSocket okHttpWebSocket;
 
-    /**
-     * Set once this WebSocket got disconnected. OkHttp closes a WebSocket gracefully: it keeps reading, and invokes the
-     * listener, until the server answered the close frame, or until its close timeout expired, in which case it
-     * reports a failure. By then the connection may use a new WebSocket, and what this one reports would be attributed
-     * to the new one. Hence the listener ignores what OkHttp reports once this is set. Note that the connection waits
-     * for the closing stream element of the server, up to the reply timeout, before it disconnects the WebSocket. A
-     * listener invocation which is already in progress when this is set is not waited for.
-     */
-    private volatile boolean disconnected;
-
     OkHttpWebSocket(WebSocketRemoteConnectionEndpoint endpoint, WebSocketConnectionHandle connectionHandle) {
         super(endpoint, connectionHandle);
 
@@ -82,12 +72,12 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
         public void onOpen(WebSocket webSocket, Response response) {
             LOGGER.log(Level.FINER, "OkHttp invoked onOpen() for {0}. Response: {1}",
                             new Object[] { webSocket, response });
-            future.setResult(OkHttpWebSocket.this);
+            onWebSocketEstablished();
         }
 
         @Override
         public void onMessage(WebSocket webSocket, String text) {
-            if (disconnected) {
+            if (isWebSocketDisconnected()) {
                 LOGGER.log(Level.FINER, "Ignoring a message which OkHttp reported for {0} after it got disconnected",
                                 webSocket);
                 return;
@@ -98,15 +88,21 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
         @Override
         public void onFailure(WebSocket webSocket, Throwable throwable, Response response) {
             LOGGER.log(Level.FINER, "OkHttp invoked onFailure() for " + webSocket + ". Response: " + response, throwable);
-            if (disconnected) {
+            if (isWebSocketDisconnected()) {
                 return;
             }
-            onWebSocketFailure(throwable);
+            onWebSocketEnded(throwable);
         }
 
         @Override
         public void onClosing(WebSocket webSocket, int code, String reason) {
             LOGGER.log(Level.FINER, "OkHttp invoked onClosing() for " + webSocket + ". Code: " + code + ". Reason: " + reason);
+            if (isWebSocketDisconnected()) {
+                return;
+            }
+            // OkHttp does not answer the close frame of the server on its own, but only once disconnect() is invoked.
+            // The connection does so in response to what is reported here.
+            onWebSocketClosed(code, reason);
         }
 
         @Override
@@ -123,8 +119,13 @@ public final class OkHttpWebSocket extends AbstractWebSocket {
 
     @Override
     public void disconnect(int code, String message) {
-        // Set this before the WebSocket is closed, so that nothing which OkHttp reports after the close is processed.
-        disconnected = true;
+        // OkHttp closes a WebSocket gracefully: it keeps reading, and invokes the listener, until the server answered the
+        // close frame, or until its close timeout expired, in which case it reports a failure. By then the connection may
+        // use a new WebSocket, and what this one reports would be attributed to the new one. Hence the listener ignores
+        // what OkHttp reports from now on. Note that the connection waits for the closing stream element of the server, up
+        // to the reply timeout, before it disconnects the WebSocket. A message which is already being processed at this
+        // point is not waited for.
+        onWebSocketDisconnected();
         okHttpWebSocket.close(code, message);
     }
 

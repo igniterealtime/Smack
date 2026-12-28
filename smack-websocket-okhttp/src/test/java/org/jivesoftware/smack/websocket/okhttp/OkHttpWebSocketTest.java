@@ -16,24 +16,31 @@
  */
 package org.jivesoftware.smack.websocket.okhttp;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
+import java.net.URISyntaxException;
 
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.websocket.impl.WebSocketConnectionHandle;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
+import org.jivesoftware.smack.websocket.test.WebSocketServerTestUtil;
 
 import org.junit.jupiter.api.Test;
 
 public class OkHttpWebSocketTest {
+
+    private static final int CLOSE_FRAME_FIRST_BYTE = 0x88;
 
     private static final String CLOSE_ELEMENT = "<close xmlns='urn:ietf:params:xml:ns:xmpp-framing'/>";
 
@@ -67,17 +74,50 @@ public class OkHttpWebSocketTest {
             webSocket.listener.onFailure(null, new IOException("Test failure before disconnect"), null);
             verify(connectionInternal, times(1)).onStreamClosed();
             verify(connectionInternal, times(1)).parseAndProcessElement(anyString());
-            verify(connectionInternal, times(1)).notifyConnectionError(any());
+            // This is not a connection error, as the server closed its stream before.
+            verify(connectionInternal, times(1)).onConnectionLostAfterStreamClosed(any());
 
             webSocket.disconnect(1000, "Test");
 
             // What OkHttp reports afterwards does not.
             webSocket.listener.onMessage(null, CLOSE_ELEMENT);
             webSocket.listener.onMessage(null, MESSAGE);
+            webSocket.listener.onClosing(null, 1000, "Test");
+            webSocket.listener.onClosed(null, 1000, "Test");
             webSocket.listener.onFailure(null, new IOException("Test failure after disconnect"), null);
             verify(connectionInternal, times(1)).onStreamClosed();
             verify(connectionInternal, times(1)).parseAndProcessElement(anyString());
-            verify(connectionInternal, times(1)).notifyConnectionError(any());
+            verify(connectionInternal, times(1)).onConnectionLostAfterStreamClosed(any());
+            verify(connectionInternal, never()).notifyConnectionError(any());
+        }
+    }
+
+    /**
+     * A WebSocket gets disconnected before it is connected if the server did not answer in time. If it answers later,
+     * then the WebSocket has to be closed, and nothing must be reported, as the connection may use another WebSocket.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws URISyntaxException if the URI of the endpoint is invalid.
+     */
+    @Test
+    public void webSocketIsClosedIfConnectedAfterDisconnect() throws IOException, URISyntaxException {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            URI uri = new URI("ws", null, serverSocket.getInetAddress().getHostAddress(), serverSocket.getLocalPort(),
+                            "/ws", null, null);
+            ModularXmppClientToServerConnectionInternal connectionInternal = mock(
+                            ModularXmppClientToServerConnectionInternal.class);
+            OkHttpWebSocket webSocket = new OkHttpWebSocket(WebSocketRemoteConnectionEndpoint.from(uri),
+                            new WebSocketConnectionHandle(connectionInternal));
+
+            try (Socket serverSideSocket = serverSocket.accept()) {
+                serverSideSocket.setSoTimeout(20 * 1000);
+
+                webSocket.disconnect(1000, "Test");
+                WebSocketServerTestUtil.performOpeningHandshake(serverSideSocket);
+
+                assertEquals(CLOSE_FRAME_FIRST_BYTE, serverSideSocket.getInputStream().read());
+            }
+            verify(connectionInternal, never()).notifyConnectionError(any());
         }
     }
 

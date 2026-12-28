@@ -20,6 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
+import org.jivesoftware.smack.SmackException;
+import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.SmackFuture;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.fsm.StateTransitionResult;
@@ -72,9 +74,15 @@ public final class WebSocketConnectionAttemptState {
             }
         }
 
-        establishWebSocketConnection(endpointLookupResult.discoveredInsecureEndpoints, failures);
-        if (webSocket != null) {
-            return null;
+        if (securityMode != SecurityMode.required) {
+            establishWebSocketConnection(endpointLookupResult.discoveredInsecureEndpoints, failures);
+            if (webSocket != null) {
+                return null;
+            }
+        } else if (endpointLookupResult.discoveredSecureEndpoints.isEmpty()) {
+            failures.add(new SmackException.SmackMessageException("Only insecure WebSocket endpoints were found ("
+                            + StringUtils.toStringBuilder(endpointLookupResult.discoveredInsecureEndpoints, ", ")
+                            + "), but the connection configuration requires secure endpoints"));
         }
 
         StateTransitionResult.Failure failure = FailedToConnectToAnyWebSocketEndpoint.create(failures);
@@ -85,9 +93,9 @@ public final class WebSocketConnectionAttemptState {
                     List<Exception> failures) throws InterruptedException {
         final int endpointCount = webSocketEndpoints.size();
 
+        List<AbstractWebSocket> webSockets = new ArrayList<>(endpointCount);
         List<SmackFuture<AbstractWebSocket, Exception>> futures = new ArrayList<>(endpointCount);
         {
-            List<AbstractWebSocket> webSockets = new ArrayList<>(endpointCount);
             // First only create the AbstractWebSocket instances, in case a constructor throws.
             // The WebSocket factory may be provided by the user, hence we only hand out an opaque handle and not the
             // internal connection interface.
@@ -103,9 +111,26 @@ public final class WebSocketConnectionAttemptState {
             }
         }
 
-        SmackFuture.await(futures, connectionInternal.connection.getReplyTimeout());
+        try {
+            SmackFuture.await(futures, connectionInternal.connection.getReplyTimeout());
+        } catch (InterruptedException e) {
+            for (AbstractWebSocket webSocket : webSockets) {
+                webSocket.disconnect(1000, "Connection attempt was interrupted");
+            }
+            throw e;
+        }
 
-        for (SmackFuture<AbstractWebSocket, Exception> future : futures) {
+        for (AbstractWebSocket attemptedWebSocket : webSockets) {
+            SmackFuture<AbstractWebSocket, Exception> future = attemptedWebSocket.getFuture();
+            if (!future.isDone()) {
+                // The server did not answer in time. The WebSocket may still get connected at any time, but nobody is
+                // going to use it. Disconnecting it ensures that it is closed then.
+                attemptedWebSocket.disconnect(1000, "Connection attempt timed out");
+                failures.add(NoResponseException.newWith(connectionInternal.connection,
+                                "the WebSocket to " + attemptedWebSocket.getEndpoint() + " to be connected"));
+                continue;
+            }
+
             AbstractWebSocket connectedWebSocket = future.getIfAvailable();
             if (connectedWebSocket == null) {
                 Exception exception = future.getExceptionIfAvailable();

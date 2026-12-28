@@ -928,7 +928,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
                 LookupConnectionEndpointsResult endpointsResult;
                 if (result.discoveredRemoteConnectionEndpoints.isEmpty()) {
-                    endpointsResult = new TcpEndpointDiscoveryFailed(result);
+                    endpointsResult = new TcpEndpointDiscoveryFailed(result.lookupFailures);
                 } else {
                     endpointsResult = new DiscoveredTcpEndpoints(result);
                 }
@@ -1020,8 +1020,22 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
 
         final class TcpEndpointDiscoveryFailed implements LookupConnectionEndpointsFailed {
             final List<RemoteConnectionEndpointLookupFailure> lookupFailures;
-            TcpEndpointDiscoveryFailed(RemoteXmppTcpConnectionEndpoints.Result<Rfc6120TcpRemoteConnectionEndpoint> result) {
-                lookupFailures = result.lookupFailures;
+
+            TcpEndpointDiscoveryFailed(List<RemoteConnectionEndpointLookupFailure> lookupFailures) {
+                assert lookupFailures != null;
+                this.lookupFailures = Collections.unmodifiableList(lookupFailures);
+            }
+
+            @Override
+            public String toString() {
+                if (lookupFailures.isEmpty()) {
+                    // For example if the DNS name exists, but has neither A nor AAAA resource records.
+                    return "The DNS lookup returned no IP address, but did not report a failure either";
+                }
+
+                StringBuilder str = new StringBuilder();
+                StringUtils.appendTo(lookupFailures, str);
+                return str.toString();
             }
         }
     }

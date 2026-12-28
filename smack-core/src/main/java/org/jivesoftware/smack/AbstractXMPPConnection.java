@@ -121,6 +121,7 @@ import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.util.ParserUtils;
 import org.jivesoftware.smack.util.StringUtils;
+import org.jivesoftware.smack.util.XmlStringBuilder;
 import org.jivesoftware.smack.util.tls.TlsKeyingMaterialExporter;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
@@ -1678,14 +1679,57 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
         }
     }
 
-    private void handleParsingException(Exception exception, XmlPullParser parser, int parserDepth) {
+    /**
+     * Get the start tag the parser is currently positioned on. This is invoked for every stanza, before it is parsed,
+     * and hence must neither move the parser nor throw.
+     *
+     * @param parser the parser, positioned on a start tag.
+     * @return the start tag.
+     */
+    private static String getStartTag(XmlPullParser parser) {
+        try {
+            if (parser.supportsRoundtrip()) {
+                return parser.getText();
+            }
+
+            // Keep the format in sync with PacketParserUtils.parseContentDepth(), which provides the remaining content.
+            XmlStringBuilder xml = new XmlStringBuilder();
+            xml.halfOpenElement(parser.getName());
+            String namespace = parser.getNamespace();
+            if (StringUtils.isNotEmpty(namespace)) {
+                xml.attribute("xmlns", namespace);
+            }
+            for (int i = 0; i < parser.getAttributeCount(); i++) {
+                xml.attribute(parser.getAttributeName(i), parser.getAttributeValue(i));
+            }
+            xml.rightAngleBracket();
+            return xml.toString();
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "Could not get the start tag of a stanza", e);
+            return "[Could not get start tag: " + e.getMessage() + "]";
+        }
+    }
+
+    private void handleParsingException(Exception exception, XmlPullParser parser, int parserDepth, String startTag) {
         CharSequence content;
         Exception skipException = null;
         try {
+            // The remaining content already includes the start tag if the parser is still positioned on it. If the XML is
+            // malformed right after the start tag, then parsers which support roundtrip still claim to be positioned on
+            // the start tag, but no longer return it. If the stanza is an empty-element tag, then such parsers also
+            // return this tag as text of the end tag. The start tag of parsers without support for roundtrip never ends
+            // with "/>", see getStartTag().
+            boolean contentIncludesStartTag = startTag.endsWith("/>")
+                            || (parser.getEventType() == XmlPullParser.Event.START_ELEMENT
+                                            && parser.getDepth() == parserDepth
+                                            && (!parser.supportsRoundtrip() || startTag.equals(parser.getText())));
             content = PacketParserUtils.parseContentDepth(parser, parserDepth);
+            if (!contentIncludesStartTag) {
+                content = startTag + content;
+            }
         } catch (XmlPullParserException | IOException | RuntimeException e) {
             LOGGER.log(Level.WARNING, "Exception while parsing remaining content of unparsable stanza", e);
-            content = "[Could not parse: " + e.getMessage() + "]";
+            content = startTag + "[Could not parse: " + e.getMessage() + "]";
             skipException = e;
         }
         UnparseableStanza message = new UnparseableStanza(content, exception);
@@ -1722,6 +1766,8 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
                     throws InterruptedException {
         ParserUtils.assertAtStartTag(parser);
         int parserDepth = parser.getDepth();
+        // Once parsing the stanza has failed, the parser has usually moved past the start tag, and there is no way back.
+        String startTag = getStartTag(parser);
         Stanza stanza = null;
         try {
             try {
@@ -1734,11 +1780,11 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
             }
         }
         catch (XmlPullParserException | SmackParsingException | IOException | IllegalArgumentException e) {
-            handleParsingException(e, parser, parserDepth);
+            handleParsingException(e, parser, parserDepth, startTag);
         }
         catch (Exception e) {
             LOGGER.log(Level.SEVERE, "Unexpected parsing exception. Please report this at " + Smack.BUG_REPORT_URL, e);
-            handleParsingException(e, parser, parserDepth);
+            handleParsingException(e, parser, parserDepth, startTag);
         }
         ParserUtils.assertAtEndTag(parser);
         if (stanza != null) {

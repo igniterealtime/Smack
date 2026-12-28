@@ -1,0 +1,1 @@
+Report which endpoint did not answer in time if the connection attempt of `XmppWebSocketTransportModule` times out. Previously, `connect()` threw a `NullPointerException`. A WebSocket that is established after the timeout is now closed.

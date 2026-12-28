@@ -17,6 +17,8 @@
 package org.jivesoftware.smack.websocket.impl;
 
 import java.io.IOException;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -28,6 +30,7 @@ import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
 import org.jivesoftware.smack.debugger.SmackDebugger;
 import org.jivesoftware.smack.internal.SmackTlsContext;
+import org.jivesoftware.smack.packet.AbstractStreamClose;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.util.PacketParserUtils;
@@ -95,6 +98,31 @@ public abstract class AbstractWebSocket {
     private String streamOpen;
     private String streamClose;
 
+    /**
+     * Whether we received the closing stream element of the server.
+     */
+    private volatile boolean incomingStreamClosed;
+
+    /**
+     * Whether we sent, or are about to send, our closing stream element.
+     */
+    private volatile boolean outgoingStreamClosed;
+
+    /**
+     * Why this WebSocket ended, or <code>null</code> if this was not reported yet.
+     */
+    private volatile Throwable endCause;
+
+    /**
+     * Set once this WebSocket got disconnected, see {@link #onWebSocketDisconnected()}.
+     */
+    private volatile boolean disconnected;
+
+    /**
+     * The threads which are currently reporting to the connection that this WebSocket ended.
+     */
+    private final Set<Thread> reportingThreads = ConcurrentHashMap.newKeySet();
+
     protected final void onIncomingWebSocketElement(String element) {
         if (debugger != null) {
             debugger.incoming(element);
@@ -110,6 +138,7 @@ public abstract class AbstractWebSocket {
         }
 
         if (isCloseElement(element)) {
+            incomingStreamClosed = true;
             connectionInternal.onStreamClosed();
             return;
         }
@@ -169,11 +198,144 @@ public abstract class AbstractWebSocket {
         }
     }
 
+    /**
+     * Invoked by the implementation once the WebSocket is established. This has no effect if the WebSocket already
+     * ended, as the server may close it right after the opening handshake.
+     */
+    protected final void onWebSocketEstablished() {
+        synchronized (future) {
+            if (!future.isDone()) {
+                future.setResult(this);
+            }
+        }
+    }
+
+    /**
+     * Invoked by the implementation if the server closed the WebSocket. See {@link #onWebSocketEnded(Throwable)}.
+     *
+     * @param statusCode the status code sent by the server.
+     * @param reason the reason sent by the server, which may be empty.
+     */
+    protected final void onWebSocketClosed(int statusCode, String reason) {
+        String message = "The server closed the WebSocket with status code " + statusCode;
+        if (!reason.isEmpty()) {
+            message += ": " + reason;
+        }
+        onWebSocketEnded(new IOException(message));
+    }
+
+    /**
+     * Invoked by the implementation if the WebSocket can no longer be used, either because the server closed it, or
+     * because of a failure. If the WebSocket was not established yet, then the attempt to connect fails. Otherwise this
+     * is a connection error, unless one side already closed its XMPP stream. Only the first invocation has an effect.
+     * <p>
+     * Implementations which use this method have to invoke {@link #onWebSocketDisconnected()} when they get disconnected.
+     * </p>
+     *
+     * @param cause why the WebSocket ended.
+     */
+    protected final void onWebSocketEnded(Throwable cause) {
+        synchronized (future) {
+            if (endCause != null) {
+                return;
+            }
+            endCause = cause;
+
+            if (!future.wasSuccessful()) {
+                future.setException(new WebSocketException(cause));
+                return;
+            }
+        }
+
+        reportEnd(cause);
+    }
+
+    private void reportEnd(Throwable cause) {
+        final Thread currentThread = Thread.currentThread();
+        // Must be added before 'disconnected' is checked. Hence either nothing is reported, or whoever checks
+        // isReportingWebSocketEnd() after this WebSocket got disconnected knows that this thread may still do so.
+        final boolean added = reportingThreads.add(currentThread);
+        try {
+            if (disconnected) {
+                LOGGER.log(Level.FINER, "Not reporting the end of " + this + " as it got disconnected", cause);
+                return;
+            }
+
+            final boolean incomingStreamClosed = this.incomingStreamClosed;
+            if (!incomingStreamClosed && !outgoingStreamClosed) {
+                connectionInternal.notifyConnectionError(new WebSocketException(cause));
+                return;
+            }
+
+            // The server is free to close the WebSocket once it closed its stream, or once we closed ours. This is not
+            // an error, but wakes up those who wait for something to be sent or received.
+            IOException ioException = cause instanceof IOException ? (IOException) cause : new IOException(cause);
+            connectionInternal.onConnectionLostAfterStreamClosed(ioException);
+            if (!incomingStreamClosed) {
+                // RFC 7395 § 3.6: If the WebSocket is closed without the stream having been closed first, then the
+                // stream is considered implicitly closed. Hence do not wait for the closing stream element of the
+                // server.
+                connectionInternal.onStreamClosed();
+            }
+        } finally {
+            if (added) {
+                reportingThreads.remove(currentThread);
+            }
+        }
+    }
+
+    /**
+     * Mark this WebSocket as disconnected. From now on, its end is no longer reported to the connection, which may
+     * already use a new WebSocket. Implementations have to invoke this first when they get disconnected.
+     */
+    protected final void onWebSocketDisconnected() {
+        disconnected = true;
+    }
+
+    /**
+     * Check if this WebSocket got disconnected.
+     *
+     * @return <code>true</code> if {@link #onWebSocketDisconnected()} was invoked.
+     */
+    protected final boolean isWebSocketDisconnected() {
+        return disconnected;
+    }
+
+    /**
+     * Check if another thread is still reporting to the connection that this WebSocket ended. This may be the case even
+     * after this WebSocket got disconnected, but only for a report which started before. The connection must not use a
+     * new WebSocket as long as this returns <code>true</code>, as the report would be attributed to the new one.
+     *
+     * @return <code>true</code> if a thread, other than the current one, is reporting the end of this WebSocket.
+     */
+    public final boolean isReportingWebSocketEnd() {
+        final Thread currentThread = Thread.currentThread();
+        for (Thread reportingThread : reportingThreads) {
+            if (!reportingThread.equals(currentThread)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public final SmackFuture<AbstractWebSocket, Exception> getFuture() {
         return future;
     }
 
     public final void send(TopLevelStreamElement element) {
+        if (element instanceof AbstractStreamClose) {
+            // Must be set before it is checked below if the WebSocket ended, as reportEnd() reads it.
+            outgoingStreamClosed = true;
+        }
+
+        final Throwable endCause = this.endCause;
+        if (endCause != null) {
+            // The WebSocket may have ended right after it was established, before the connection started to use it. In
+            // this case, the connection ignored what we reported. Hence report it again.
+            reportEnd(endCause);
+            return;
+        }
+
         XmlEnvironment outgoingStreamXmlEnvironment = connectionInternal.getOutgoingStreamXmlEnvironment();
         String elementString = element.toXML(outgoingStreamXmlEnvironment).toString();
 
@@ -187,6 +349,16 @@ public abstract class AbstractWebSocket {
 
     protected abstract void send(String element);
 
+    /**
+     * Disconnect this WebSocket. Afterwards, it must not start to report anything to the connection any more.
+     * <p>
+     * This is also invoked if this WebSocket is not connected yet, for example because the server did not answer in
+     * time. In this case, the WebSocket must be closed if it gets connected later.
+     * </p>
+     *
+     * @param code the WebSocket status code to send to the server.
+     * @param message the reason to send to the server.
+     */
     public abstract void disconnect(int code, String message);
 
     public boolean isConnectionSecure() {

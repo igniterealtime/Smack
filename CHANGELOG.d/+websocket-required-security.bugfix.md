@@ -1,0 +1,1 @@
+Only connect to secure (`wss://`) WebSocket endpoints if `SecurityMode.required` is set. Previously, the insecure endpoints that were discovered, or are implicitly assumed, were tried if no secure one could be reached.

@@ -1,0 +1,1 @@
+`UnparseableStanza.getContent()` now includes the start tag of the stanza, and therefore the `from`, `id` and `type` attributes. Previously the sender of a stanza that could not be parsed was usually unknown.

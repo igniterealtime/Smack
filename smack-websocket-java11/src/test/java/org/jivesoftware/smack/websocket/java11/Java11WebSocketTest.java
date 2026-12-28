@@ -23,21 +23,23 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.withSettings;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.Base64;
-import java.util.Locale;
+import java.net.URISyntaxException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
+import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
+import org.jivesoftware.smack.websocket.XmppWebSocketTransportModuleDescriptor;
 import org.jivesoftware.smack.websocket.impl.WebSocketConnectionHandle;
 import org.jivesoftware.smack.websocket.rce.WebSocketRemoteConnectionEndpoint;
+import org.jivesoftware.smack.websocket.test.WebSocketServerTestUtil;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,22 +60,18 @@ public class Java11WebSocketTest {
     private Socket serverSideSocket;
     private Java11WebSocket webSocket;
 
-    /**
-     * Establishes a WebSocket to a server which does not read anything after the opening handshake.
-     */
+    // Establishes a WebSocket to a server which does not read anything after the opening handshake.
     @BeforeEach
-    public void connect() throws Exception {
+    public void connect() throws IOException, URISyntaxException, InterruptedException, ExecutionException {
         serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
         // Must be small, so that the client can not send much without the server reading it.
         serverSocket.setReceiveBufferSize(4096);
 
-        WebSocketRemoteConnectionEndpoint endpoint = WebSocketRemoteConnectionEndpoint.from(
-                        "ws://" + serverSocket.getInetAddress().getHostAddress() + ":" + serverSocket.getLocalPort() + "/ws");
-        webSocket = new Java11WebSocket(endpoint, new WebSocketConnectionHandle(connectionInternal));
+        webSocket = createWebSocket();
 
         serverSideSocket = serverSocket.accept();
-        performOpeningHandshake(serverSideSocket);
-        webSocket.getFuture().getOrThrow();
+        WebSocketServerTestUtil.performOpeningHandshake(serverSideSocket);
+        webSocket.getFuture().get();
     }
 
     @AfterEach
@@ -84,28 +82,16 @@ public class Java11WebSocketTest {
         serverSocket.close();
     }
 
-    private static void performOpeningHandshake(Socket socket) throws Exception {
-        StringBuilder request = new StringBuilder();
-        InputStream inputStream = socket.getInputStream();
-        while (request.indexOf("\r\n\r\n") < 0) {
-            request.append((char) inputStream.read());
-        }
+    // Creates a WebSocket, whose opening handshake the server does not answer yet.
+    private Java11WebSocket createWebSocket() throws URISyntaxException {
+        return createWebSocket(connectionInternal);
+    }
 
-        String key = null;
-        for (String line : request.toString().split("\r\n")) {
-            if (line.toLowerCase(Locale.ROOT).startsWith("sec-websocket-key:")) {
-                key = line.substring(line.indexOf(':') + 1).trim();
-            }
-        }
-
-        byte[] digest = MessageDigest.getInstance("SHA-1")
-                        .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.US_ASCII));
-        String response = "HTTP/1.1 101 Switching Protocols\r\n"
-                        + "Upgrade: websocket\r\n"
-                        + "Connection: Upgrade\r\n"
-                        + "Sec-WebSocket-Accept: " + Base64.getEncoder().encodeToString(digest) + "\r\n"
-                        + "Sec-WebSocket-Protocol: xmpp\r\n\r\n";
-        socket.getOutputStream().write(response.getBytes(StandardCharsets.US_ASCII));
+    private Java11WebSocket createWebSocket(ModularXmppClientToServerConnectionInternal connectionInternal)
+                    throws URISyntaxException {
+        WebSocketRemoteConnectionEndpoint endpoint = WebSocketRemoteConnectionEndpoint.from(
+                        "ws://" + serverSocket.getInetAddress().getHostAddress() + ":" + serverSocket.getLocalPort() + "/ws");
+        return new Java11WebSocket(endpoint, new WebSocketConnectionHandle(connectionInternal));
     }
 
     /**
@@ -157,5 +143,58 @@ public class Java11WebSocketTest {
 
         sendThread.join(JOIN_TIMEOUT);
         assertFalse(sendThread.isAlive(), "send() still waits");
+    }
+
+    /**
+     * A WebSocket gets disconnected before it is connected if the server did not answer in time. If it answers later,
+     * then the WebSocket has to be closed, and nothing must be reported, as the connection may use another WebSocket.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws URISyntaxException if the URI of the endpoint is invalid.
+     */
+    @Test
+    public void webSocketIsClosedIfConnectedAfterDisconnect() throws IOException, URISyntaxException {
+        Java11WebSocket lateWebSocket = createWebSocket();
+        try (Socket lateServerSideSocket = serverSocket.accept()) {
+            lateServerSideSocket.setSoTimeout((int) JOIN_TIMEOUT);
+
+            lateWebSocket.disconnect(NORMAL_CLOSURE, "bye");
+            WebSocketServerTestUtil.performOpeningHandshake(lateServerSideSocket);
+
+            assertEquals(-1, lateServerSideSocket.getInputStream().read());
+        }
+        assertFalse(lateWebSocket.getFuture().isDone());
+        verify(connectionInternal, never()).notifyConnectionError(any());
+    }
+
+    /**
+     * The TCP connection to a server which never answers the opening handshake must not stay open forever.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws URISyntaxException if the URI of the endpoint is invalid.
+     */
+    @Test
+    public void tcpConnectionIsClosedIfServerNeverAnswers() throws IOException, URISyntaxException {
+        ModularXmppClientToServerConnectionConfiguration.Builder builder = ModularXmppClientToServerConnectionConfiguration
+                        .builder();
+        builder.removeAllModules();
+        builder.addModule(XmppWebSocketTransportModuleDescriptor.class);
+        builder.setXmppAddressAndPassword("user@example.org", "password");
+        ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(builder.build());
+        connection.setReplyTimeout(100);
+        ModularXmppClientToServerConnectionInternal connectionInternal = mock(
+                        ModularXmppClientToServerConnectionInternal.class,
+                        withSettings().useConstructor(connection, null, null));
+
+        Java11WebSocket unansweredWebSocket = createWebSocket(connectionInternal);
+        try (Socket silentServerSideSocket = serverSocket.accept()) {
+            silentServerSideSocket.setSoTimeout((int) JOIN_TIMEOUT);
+
+            unansweredWebSocket.disconnect(NORMAL_CLOSURE, "bye");
+
+            // Read the request, until the client closes the connection.
+            silentServerSideSocket.getInputStream().readAllBytes();
+        }
+        verify(connectionInternal, never()).notifyConnectionError(any());
     }
 }
