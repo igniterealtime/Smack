@@ -139,6 +139,49 @@ public abstract class ModularXmppClientToServerConnectionInternal {
 
     public abstract ListIterator<XmppInputOutputFilter> getXmppInputOutputFilterEndIterator();
 
+    /**
+     * Check if the active transport hands the data it sends and receives to the filters which were added via
+     * {@link #addXmppInputOutputFilter(XmppInputOutputFilter)}.
+     *
+     * @return <code>true</code> if there is an active transport and it uses the filters.
+     */
+    public abstract boolean areXmppInputOutputFiltersSupported();
+
+    /**
+     * Begin a stream transition, which is the negotiation of something that changes how the bytes of the stream are
+     * processed, like stream compression. This has to be invoked by the thread which establishes the stream, before it
+     * sends the request, and is followed by {@link #endStreamTransition()} once the stream is usable again. In between
+     * <ul>
+     * <li>only the elements which are sent by the thread that establishes the stream are handed to the transport, as
+     * everything else could end up on the wrong side of the transition. This includes the priority elements of the
+     * {@link OutgoingElementHook}s. Those elements are held back until the transition ended.</li>
+     * <li>a filter that is added by a listener for the response, see {@link #addNonzaListener(Class, NonzaListener)}, is
+     * already used for the data which immediately follows the response, see {@link #isStreamTransitionInProgress()}.</li>
+     * </ul>
+     * This is not limited to a single request with its response: everything the thread sends until the end of the
+     * transition belongs to it, for example a whole SASL2 authentication, or a stream open.
+     * <p>
+     * If establishing the stream fails during the transition, then the transition must not be ended, as the state of the
+     * stream is unknown. It ends when the connection is shut down, and what was held back is treated like everything else
+     * that could not be sent.
+     * </p>
+     */
+    public abstract void beginStreamTransition();
+
+    /**
+     * End a stream transition, see {@link #beginStreamTransition()}.
+     */
+    public abstract void endStreamTransition();
+
+    /**
+     * Check if a stream transition is in progress, see {@link #beginStreamTransition()}. If this is the case, then a
+     * transport which supports filters has to check after every element it received if a filter was added, and has to
+     * hand the remaining data it already read to the added filter first.
+     *
+     * @return <code>true</code> if a stream transition is in progress.
+     */
+    public abstract boolean isStreamTransitionInProgress();
+
     public abstract void prepareToWaitForFeaturesReceived();
 
     public abstract void waitForFeaturesReceived(String waitFor) throws InterruptedException, SmackException, XMPPException;

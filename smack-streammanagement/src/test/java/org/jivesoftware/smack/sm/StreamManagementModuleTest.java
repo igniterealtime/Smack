@@ -2204,6 +2204,24 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         }
 
         @Override
+        public void beginStreamTransition() {
+        }
+
+        @Override
+        public void endStreamTransition() {
+        }
+
+        @Override
+        public boolean isStreamTransitionInProgress() {
+            return false;
+        }
+
+        @Override
+        public boolean areXmppInputOutputFiltersSupported() {
+            return false;
+        }
+
+        @Override
         public void setCompressionEnabled(boolean compressionEnabled) {
         }
 

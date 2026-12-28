@@ -70,6 +70,17 @@ public abstract class XmppClientToServerTransport {
 
     protected abstract void notifyAboutNewOutgoingElements();
 
+    /**
+     * Check if this transport hands the data it sends and receives to the
+     * {@link org.jivesoftware.smack.XmppInputOutputFilter}s of the connection. This is required for stream compression. The
+     * default implementation returns <code>false</code>.
+     *
+     * @return <code>true</code> if this transport uses the filters.
+     */
+    protected boolean supportsInputOutputFilters() {
+        return false;
+    }
+
     public abstract SSLSession getSslSession();
 
     /**

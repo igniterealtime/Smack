@@ -19,9 +19,11 @@ package org.jivesoftware.smack.c2s;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.security.cert.CertificateException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -204,6 +206,20 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
      * outgoing elements handover lock is held.
      */
     private boolean closingStreamElementHandedOver;
+
+    /**
+     * Whether a stream transition is in progress, see
+     * {@link ModularXmppClientToServerConnectionInternal#beginStreamTransition()}. This field is only written while the
+     * outgoing elements handover lock is held.
+     */
+    private volatile boolean streamTransitionInProgress;
+
+    /**
+     * The elements which were sent as part of the current stream transition, and which have not been handed to the
+     * transport yet. They do not use the outgoing queue, as they have to overtake the elements in it. This field is only
+     * accessed while the outgoing elements handover lock is held.
+     */
+    private final Deque<TopLevelStreamElement> streamTransitionElements = new ArrayDeque<>();
 
     /**
      * Whether a resource has been bound on the current stream. Note that we can not use {@link #getUser()} for this,
@@ -398,6 +414,34 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             @Override
             public void setCompressionEnabled(boolean compressionEnabled) {
                 ModularXmppClientToServerConnection.this.compressionEnabled = compressionEnabled;
+            }
+
+            @Override
+            public boolean areXmppInputOutputFiltersSupported() {
+                final XmppClientToServerTransport transport = activeTransport;
+                return transport != null && transport.supportsInputOutputFilters();
+            }
+
+            @Override
+            public void beginStreamTransition() {
+                assert Thread.currentThread().equals(streamEstablishingThread);
+                synchronized (outgoingElementsHandoverLock) {
+                    streamTransitionInProgress = true;
+                }
+            }
+
+            @Override
+            public void endStreamTransition() {
+                synchronized (outgoingElementsHandoverLock) {
+                    streamTransitionInProgress = false;
+                }
+                // Elements may have been held back.
+                notifyAboutNewOutgoingElements();
+            }
+
+            @Override
+            public boolean isStreamTransitionInProgress() {
+                return streamTransitionInProgress;
             }
 
             @Override
@@ -722,6 +766,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                 return;
             }
             throwIfSendingNotAllowed(element);
+            if (addToStreamTransitionElements(element)) {
+                transport.notifyAboutNewOutgoingElements();
+                return;
+            }
 
             // Note that this returns false, and does not throw, if the queue is shut down while we are waiting for
             // free space in it. Hence an InterruptedException always means that this thread was interrupted.
@@ -743,6 +791,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                 return;
             }
             throwIfSendingNotAllowed(element);
+            if (addToStreamTransitionElements(element)) {
+                transport.notifyAboutNewOutgoingElements();
+                return;
+            }
 
             boolean enqueued = outgoingElementsQueue.offer(element);
             if (enqueued) {
@@ -756,6 +808,45 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         }
 
         offerWhileDisconnectedOrThrow(element);
+    }
+
+    /**
+     * Add an element to the elements of the current stream transition, if there is one, and if the element is sent by the
+     * thread which performs it.
+     *
+     * @param element the element which was sent.
+     * @return <code>true</code> if the element was added.
+     */
+    private boolean addToStreamTransitionElements(TopLevelStreamElement element) {
+        if (!streamTransitionInProgress || !Thread.currentThread().equals(streamEstablishingThread)) {
+            return false;
+        }
+
+        synchronized (outgoingElementsHandoverLock) {
+            if (!streamTransitionInProgress || outgoingElementsQueue.isShutdown()) {
+                // The connection is, or is about to be, shut down.
+                return false;
+            }
+            streamTransitionElements.add(element);
+            return true;
+        }
+    }
+
+    /**
+     * Check if a stream transition holds back all elements which are not part of it. This is no longer the case once the
+     * stream is about to be closed, as the closing stream element would be held back too.
+     *
+     * @return <code>true</code> if the elements are held back.
+     */
+    private boolean isOutputHeldBackByStreamTransition() {
+        return streamTransitionInProgress && !outgoingQueueHoldIgnored;
+    }
+
+    private void resetStreamTransition() {
+        assert Thread.holdsLock(outgoingElementsHandoverLock);
+
+        streamTransitionInProgress = false;
+        streamTransitionElements.clear();
     }
 
     /**
@@ -873,6 +964,14 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                     return false;
                 }
 
+                if (!streamTransitionElements.isEmpty()) {
+                    return true;
+                }
+
+                if (isOutputHeldBackByStreamTransition()) {
+                    return false;
+                }
+
                 for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
                     if (outgoingElementHook.hasPriorityElement()) {
                         return true;
@@ -898,11 +997,17 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                     return null;
                 }
 
-                TopLevelStreamElement element = null;
-                for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
-                    element = outgoingElementHook.pollPriorityElement();
-                    if (element != null) {
-                        break;
+                TopLevelStreamElement element = streamTransitionElements.poll();
+                if (element == null) {
+                    if (isOutputHeldBackByStreamTransition()) {
+                        return null;
+                    }
+
+                    for (OutgoingElementHook outgoingElementHook : outgoingElementHooks) {
+                        element = outgoingElementHook.pollPriorityElement();
+                        if (element != null) {
+                            break;
+                        }
                     }
                 }
 
@@ -1065,6 +1170,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             List<TopLevelStreamElement> unsentElements = new ArrayList<>(outgoingElementsQueue.size());
             outgoingElementsQueue.drainTo(unsentElements);
 
+            resetStreamTransition();
             outgoingQueueHoldIgnored = false;
             pendingClosingStreamElement = null;
             closingStreamElementHandedOver = false;
@@ -1889,6 +1995,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         // connection is disconnected.
         synchronized (outgoingElementsHandoverLock) {
             outgoingElementsQueue.shutdown();
+            resetStreamTransition();
 
             List<TopLevelStreamElement> unsentElements = new ArrayList<>(outgoingElementsQueue.size());
             outgoingElementsQueue.drainTo(unsentElements);

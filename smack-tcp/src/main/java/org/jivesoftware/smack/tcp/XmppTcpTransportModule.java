@@ -389,6 +389,84 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         }
     };
 
+    /**
+     * Write received data, which was already processed by the filters, to the splitter. During a stream transition,
+     * processing an element may add a filter, for example the one which decompresses. The data after this element, which
+     * may have been read together with it, has to be processed by the new filter first.
+     *
+     * @param data the received data.
+     * @throws IOException if the data is invalid.
+     */
+    private void writeToSplitter(ByteBuffer data) throws IOException {
+        while (data != null && data.hasRemaining() && connectionInternal.isStreamTransitionInProgress()) {
+            final int endOfTag = indexOfEndOfTag(data);
+            if (endOfTag < 0) {
+                break;
+            }
+
+            // An element is only complete, and hence only processed, once the splitter received the '>' of its last tag.
+            ByteBuffer dataUpToEndOfTag = data.duplicate();
+            ((java.nio.Buffer) dataUpToEndOfTag).limit(endOfTag + 1);
+            ((java.nio.Buffer) data).position(endOfTag + 1);
+
+            final XmppInputOutputFilter previousFirstFilter = getFirstFilter();
+            splitter.write(dataUpToEndOfTag);
+            data = applyFiltersAddedBefore(previousFirstFilter, data);
+        }
+
+        if (data != null && data.hasRemaining()) {
+            splitter.write(data);
+        }
+    }
+
+    private static int indexOfEndOfTag(ByteBuffer data) {
+        // The byte of '>' is never part of the encoding of another character in UTF-8.
+        for (int i = data.position(); i < data.limit(); i++) {
+            if (data.get(i) == '>') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private XmppInputOutputFilter getFirstFilter() {
+        ListIterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator();
+        return it.hasNext() ? it.next() : null;
+    }
+
+    /**
+     * Apply the filters which were added since the given filter was the first one. New filters are always added at the
+     * beginning, that is, received data is handed to them last.
+     *
+     * @param previousFirstFilter the filter which was the first one, or <code>null</code> if there was none.
+     * @param data the data to process.
+     * @return the data after it was processed by the added filters, or <code>null</code> if there is none.
+     * @throws IOException if a filter throws.
+     */
+    @SuppressWarnings("ReferenceEquality")
+    private ByteBuffer applyFiltersAddedBefore(XmppInputOutputFilter previousFirstFilter, ByteBuffer data)
+                    throws IOException {
+        ListIterator<XmppInputOutputFilter> it = connectionInternal.getXmppInputOutputFilterBeginIterator();
+        while (it.hasNext()) {
+            if (it.next() == previousFirstFilter) {
+                it.previous();
+                break;
+            }
+        }
+
+        while (it.hasPrevious()) {
+            if (data == null || !data.hasRemaining()) {
+                return null;
+            }
+            data = it.previous().input(data);
+            if (data != null) {
+                ((java.nio.Buffer) data).flip();
+            }
+        }
+
+        return data;
+    }
+
     @SuppressWarnings("ReferenceEquality")
     private void onChannelSelected(SelectableChannel selectedChannel, SelectionKey selectedSelectionKey) {
         SocketChannel selectedSocketChannel = (SocketChannel) selectedChannel;
@@ -711,7 +789,7 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
                 totalBytesReadAfterFilter += bytesReadAfterFilter;
 
                 try {
-                    splitter.write(filteredIncomingBuffer);
+                    writeToSplitter(filteredIncomingBuffer);
                 } catch (IOException e) {
                     connectionInternal.notifyConnectionError(e);
                     return;
@@ -979,6 +1057,11 @@ public class XmppTcpTransportModule extends ModularXmppClientToServerConnectionM
         @Override
         protected void notifyAboutNewOutgoingElements() {
             afterOutgoingElementsQueueModified();
+        }
+
+        @Override
+        protected boolean supportsInputOutputFilters() {
+            return true;
         }
 
         @Override
