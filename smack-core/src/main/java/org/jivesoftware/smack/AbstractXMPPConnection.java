@@ -2259,7 +2259,6 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
     private interface AsyncReplyListener extends StanzaListener {
     }
 
-    @SuppressWarnings("FutureReturnValueIgnored")
     @Override
     public <S extends Stanza> SmackFuture<S, Exception> sendAsync(S stanza, final StanzaFilter replyFilter, long timeout) {
         Objects.requireNonNull(stanza, "stanza must not be null");
@@ -2289,7 +2288,10 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
                 }
             }
         };
-        schedule(new Runnable() {
+        // This has to be done before the timeout is scheduled, as the listener would never be removed if the timeout occurred
+        // before it was added.
+        addAsyncStanzaListener(stanzaListener, replyFilter);
+        ScheduledAction timeoutAction = schedule(new Runnable() {
             @Override
             public void run() {
                 boolean removed = removeAsyncStanzaListener(stanzaListener);
@@ -2313,12 +2315,16 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
             }
         }, timeout, TimeUnit.MILLISECONDS);
 
-        addAsyncStanzaListener(stanzaListener, replyFilter);
         try {
             sendStanzaNonBlocking(stanza);
         }
         catch (NotConnectedException | OutgoingQueueFullException exception) {
-            future.setException(exception);
+            // There will be no reply.
+            timeoutAction.cancel();
+            boolean removed = removeAsyncStanzaListener(stanzaListener);
+            if (removed) {
+                future.setException(exception);
+            }
         }
 
         return future;
