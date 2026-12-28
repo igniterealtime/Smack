@@ -2072,7 +2072,10 @@ public final class StreamManagementModule extends ModularXmppClientToServerConne
      * @return true if Stream Management is supported by the server.
      */
     public boolean isSmAvailable() {
-        return connectionInternal.connection.hasFeature(StreamManagementFeature.QNAME);
+        // The stream features are not sufficient if stream management was enabled, or the stream resumed, inline with the
+        // authentication: a server, like Prosody, may no longer announce stream management once it is enabled. And there
+        // are no stream features after the stream was resumed inline, see XEP-0198 § 9.2.
+        return smEnabledOnCurrentStream || connectionInternal.connection.hasFeature(StreamManagementFeature.QNAME);
     }
 
     /**

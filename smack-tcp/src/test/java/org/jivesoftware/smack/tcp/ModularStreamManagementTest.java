@@ -548,9 +548,42 @@ public class ModularStreamManagementTest extends SmackTestSuite {
                 login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
                 assertTrue(connection.isAuthenticated());
                 assertTrue(smModule.isSmEnabled());
+                assertTrue(smModule.isSmAvailable());
                 assertTrue(smModule.streamWasResumed());
                 assertEquals(true, resumedListener.resumed);
                 assertEquals(JID, connection.getUser().toString());
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * Stream management is supported by the server if it was enabled inline, even if the server does not announce it in
+     * the stream features which follow the authentication, as it is already enabled. This is what Prosody does.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void streamManagementIsAvailableIfEnabledInlineAndNoLongerAnnounced() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket, builder -> { });
+            StreamManagementModule smModule = connection.getConnectionModuleFor(StreamManagementModuleDescriptor.class);
+
+            FutureTask<Void> login = connectAndLogin(connection);
+            try (ScriptedXmppServerStream server = ScriptedXmppServerStream.accept(serverSocket)) {
+                server.openStream(SASL2_FEATURE_WITH_INLINE_SM);
+                server.expect(SASL2_AUTHENTICATE_REGEX);
+                server.send(SASL2_SUCCESS_START
+                                + "<bound xmlns='urn:xmpp:bind:0'>"
+                                + "<enabled xmlns='" + SM_NAMESPACE + "' id='sm-id-1' resume='true'/>"
+                                + "</bound>"
+                                + "</success>"
+                                + "<stream:features/>");
+                login.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+
+                assertTrue(smModule.isSmEnabled());
+                assertTrue(smModule.isSmAvailable());
             } finally {
                 connection.instantShutdown();
             }
