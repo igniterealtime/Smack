@@ -2511,13 +2511,8 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
                 } finally {
                     // The slot has to be released even if the runnable throws, as otherwise it would be lost for good.
                     synchronized (deferredAsyncRunnables) {
-                        Runnable defferredRunnable = deferredAsyncRunnables.poll();
-                        if (defferredRunnable == null) {
-                            currentAsyncRunnables--;
-                        } else {
-                            deferredAsyncRunnablesCount--;
-                            asyncGo(defferredRunnable);
-                        }
+                        currentAsyncRunnables--;
+                        maybeStartDeferredAsyncRunnables();
                     }
                 }
             }
@@ -2549,6 +2544,23 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
         }
     }
 
+    /**
+     * Start as many deferred runnables as the limit allows. Must be called while holding the monitor of
+     * {@link #deferredAsyncRunnables}.
+     */
+    private void maybeStartDeferredAsyncRunnables() {
+        while (currentAsyncRunnables < maxAsyncRunnables) {
+            Runnable deferredRunnable = deferredAsyncRunnables.poll();
+            if (deferredRunnable == null) {
+                return;
+            }
+
+            deferredAsyncRunnablesCount--;
+            currentAsyncRunnables++;
+            asyncGo(deferredRunnable);
+        }
+    }
+
     public void setMaxAsyncOperations(int maxAsyncOperations) {
         if (maxAsyncOperations < 1) {
             throw new IllegalArgumentException("Max async operations must be greater than 0");
@@ -2556,6 +2568,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
 
         synchronized (deferredAsyncRunnables) {
             maxAsyncRunnables = maxAsyncOperations;
+            maybeStartDeferredAsyncRunnables();
         }
     }
 
