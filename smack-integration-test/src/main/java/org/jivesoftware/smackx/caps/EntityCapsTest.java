@@ -31,17 +31,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.StanzaListener;
-import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.XMPPException.XMPPErrorException;
 import org.jivesoftware.smack.filter.AndFilter;
 import org.jivesoftware.smack.filter.FromMatchesFilter;
 import org.jivesoftware.smack.filter.IQTypeFilter;
 import org.jivesoftware.smack.filter.PresenceTypeFilter;
+import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.Stanza;
-import org.jivesoftware.smack.util.Async.ThrowingRunnable;
 
+import org.jivesoftware.smackx.caps.packet.CapsExtension;
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.disco.packet.DiscoverInfo;
 
@@ -102,25 +102,12 @@ public class EntityCapsTest extends AbstractSmackIntegrationTest {
 
         dropWholeEntityCapsCache();
 
-        performActionAndWaitUntilStanzaReceived(new Runnable() {
-            @Override
-            public void run() {
-                // This should cause a new presence stanza from con1 with and updated
-                // 'ver' String
-                sdmTwo.addFeature(dummyFeature);
-            }
-        }, conOne, new AndFilter(PresenceTypeFilter.AVAILABLE, FromMatchesFilter.create(conTwo.getUser())));
+        // This should cause a new presence stanza from con1 with and updated
+        // 'ver' String
+        addFeatureAndWaitForPresence(dummyFeature);
 
-        // The presence stanza should get received by con0 and the data should
-        // be recorded in the map
-        // Note that while both connections use the same static Entity Caps
-        // cache,
-        // it's assured that *not* con1 added the data to the Entity Caps cache.
-        // Every time the entities features
-        // and identities change only a new caps 'ver' is calculated and send
-        // with the presence stanza
-        // The other connection has to receive this stanza and record the
-        // information in order for this test to succeed.
+        // Note that both connections use the same static Entity Caps cache, hence this does not prove that conOne
+        // recorded the information.
         info = EntityCapsManager.getDiscoveryInfoByNodeVer(ecmTwo.getLocalNodeVer());
         assertNotNull(info,
     "Expected '" + conOne.getUser() + "' to have received an 'available' presence from '" + conTwo.getUser() +
@@ -148,7 +135,7 @@ public class EntityCapsTest extends AbstractSmackIntegrationTest {
 
         }, new AndFilter(new StanzaTypeFilter(DiscoverInfo.class), IQTypeFilter.GET));
 
-        addFeatureAndWaitForPresence(conOne, conTwo, dummyFeature);
+        addFeatureAndWaitForPresence(dummyFeature);
 
         dropCapsCache();
         // discover that
@@ -171,7 +158,7 @@ public class EntityCapsTest extends AbstractSmackIntegrationTest {
     public void testCapsChanged() throws Exception {
         final String dummyFeature = getNewDummyFeature();
         String nodeVerBefore = EntityCapsManager.getNodeVersionByJid(conTwo.getUser());
-        addFeatureAndWaitForPresence(conOne, conTwo, dummyFeature);
+        addFeatureAndWaitForPresence(dummyFeature);
         String nodeVerAfter = EntityCapsManager.getNodeVersionByJid(conTwo.getUser());
 
         assertNotEquals(nodeVerBefore, nodeVerAfter,
@@ -184,12 +171,7 @@ public class EntityCapsTest extends AbstractSmackIntegrationTest {
 
         dropWholeEntityCapsCache();
 
-        performActionAndWaitUntilStanzaReceived(new Runnable() {
-            @Override
-            public void run() {
-                sdmTwo.addFeature(dummyFeature);
-            }
-        }, connection, new AndFilter(PresenceTypeFilter.AVAILABLE, FromMatchesFilter.create(conTwo.getUser())));
+        addFeatureAndWaitForPresence(dummyFeature);
 
         waitUntilTrue(new Condition() {
             @Override
@@ -219,22 +201,28 @@ public class EntityCapsTest extends AbstractSmackIntegrationTest {
     }
 
     /**
-     * Adds 'feature' to conB and waits until conA observes a presence form conB.
+     * Adds a feature to conTwo and waits until conOne receives a presence of conTwo which announces that feature. Other
+     * presences of conTwo are ignored, as conOne may still receive ones that were sent before.
      *
-     * @param conA the connection to observe the presence on.
-     * @param conB the connection to add the feature to.
      * @param feature the feature to add.
-     * @throws Exception in case of an exception.
+     * @throws NoResponseException if there was no response from the remote entity.
+     * @throws XMPPErrorException if there was an XMPP error returned.
+     * @throws NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
      */
-    private void addFeatureAndWaitForPresence(XMPPConnection conA, XMPPConnection conB, String feature)
-                    throws Exception {
-        final ServiceDiscoveryManager sdmB = ServiceDiscoveryManager.getInstanceFor(conB);
-        ThrowingRunnable action = new ThrowingRunnable() {
-            @Override
-            public void runOrThrow() throws Exception {
-                sdmB.addFeature(feature);
+    private void addFeatureAndWaitForPresence(String feature)
+                    throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException {
+        StanzaFilter announcesFeature = stanza -> {
+            CapsExtension caps = CapsExtension.from(stanza);
+            if (caps == null) {
+                return false;
             }
+            // As the cache is shared by both connections, conTwo added this before it sent the presence.
+            DiscoverInfo info = EntityCapsManager.getDiscoveryInfoByNodeVer(caps.getNode() + '#' + caps.getVer());
+            return info != null && info.containsFeature(feature);
         };
-        performActionAndWaitForPresence(conA, conB, action);
+
+        performActionAndWaitUntilStanzaReceived(() -> sdmTwo.addFeature(feature), conOne, new AndFilter(
+                        PresenceTypeFilter.AVAILABLE, FromMatchesFilter.create(conTwo.getUser()), announcesFeature));
     }
 }
