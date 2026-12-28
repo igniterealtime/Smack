@@ -34,6 +34,15 @@ if (JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_25)) {
 
 dependencies {
 	java25Runtime project(':smack-java25')
+	// Run the integration tests with virtual threads if requested, for example
+	// using: ./gradlew sinttest -PvirtualThreads
+	// This requires Java 25, as java25Runtime is not used otherwise.
+	if (project.hasProperty('virtualThreads')) {
+		if (!JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_25)) {
+			throw new GradleException('-PvirtualThreads requires Java 25 or higher')
+		}
+		java25Runtime project(':smack-virtual-threads')
+	}
 
 	api project(':smack-java11-full')
 	api project(':smack-websocket-okhttp')

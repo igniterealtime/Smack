@@ -19,6 +19,12 @@ package org.jivesoftware.smack.util;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smack.internal.AsyncThreads;
+
+/**
+ * Runs tasks in their own thread. Those are platform threads, unless there is an {@link AsyncThreadFactory}, for example the
+ * one of <code>smack-virtual-threads</code>.
+ */
 public class Async {
 
     /**
@@ -49,9 +55,7 @@ public class Async {
     }
 
     public static Thread daemonThreadFrom(Runnable runnable) {
-        Thread thread = new Thread(runnable);
-        thread.setDaemon(true);
-        return thread;
+        return AsyncThreads.newThread(runnable);
     }
 
     /**

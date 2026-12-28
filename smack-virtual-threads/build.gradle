@@ -1,0 +1,32 @@
+plugins {
+	id 'org.igniterealtime.smack.java-common-conventions'
+}
+
+description = """\
+Smack with virtual threads.
+Smack uses virtual threads for its asynchronous operations, and for the
+threads of XMPPTCPConnection, if this is in the class path and if Java 24
+(or higher) is used. This is intended for applications, and not for
+libraries, as it affects all users of Smack within the application."""
+
+// Virtual threads were added with Java 21. But they are only used with
+// Java 24 or higher, see VirtualThreadFactory.
+java {
+	sourceCompatibility = JavaVersion.VERSION_21
+	targetCompatibility = JavaVersion.VERSION_21
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.release = 21
+}
+
+tasks.withType(Javadoc).configureEach {
+	options.addStringOption('-release', '21')
+}
+
+dependencies {
+	api project(':smack-core')
+
+	testImplementation(testFixtures(project(':smack-core')))
+	testImplementation(testFixtures(project(':smack-tcp')))
+}

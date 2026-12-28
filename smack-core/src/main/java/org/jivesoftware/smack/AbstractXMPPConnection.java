@@ -35,7 +35,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
@@ -77,6 +76,7 @@ import org.jivesoftware.smack.debugger.SmackDebuggerFactory;
 import org.jivesoftware.smack.filter.IQReplyFilter;
 import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.filter.StanzaIdFilter;
+import org.jivesoftware.smack.internal.AsyncThreads;
 import org.jivesoftware.smack.internal.SmackTlsContext;
 import org.jivesoftware.smack.iqrequest.IQRequestHandler;
 import org.jivesoftware.smack.packet.AbstractStreamClose;
@@ -115,6 +115,7 @@ import org.jivesoftware.smack.sasl.SASLMechanism;
 import org.jivesoftware.smack.sasl.core.SASLAnonymous;
 import org.jivesoftware.smack.sasl.packet.SaslNonza;
 import org.jivesoftware.smack.util.Async;
+import org.jivesoftware.smack.util.AsyncThreadFactory;
 import org.jivesoftware.smack.util.CollectionUtil;
 import org.jivesoftware.smack.util.MultiMap;
 import org.jivesoftware.smack.util.Objects;
@@ -344,15 +345,13 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
     private ParsingExceptionCallback parsingExceptionCallback = SmackConfiguration.getDefaultParsingExceptionCallback();
 
     /**
-     * A cached thread pool executor service with custom thread factory to set meaningful names on the threads and set
-     * them 'daemon'.
+     * A thread factory to set meaningful names on the threads and set them 'daemon'.
      */
-    private static final ExecutorService CACHED_EXECUTOR_SERVICE = Executors.newCachedThreadPool(new ThreadFactory() {
+    private static final ThreadFactory ASYNC_THREAD_FACTORY = new ThreadFactory() {
         @Override
         public Thread newThread(Runnable runnable) {
-            Thread thread = new Thread(runnable);
+            Thread thread = AsyncThreads.newThread(runnable);
             thread.setName("Smack Cached Executor");
-            thread.setDaemon(true);
             thread.setUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
                 @Override
                 public void uncaughtException(Thread t, Throwable e) {
@@ -361,7 +360,15 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
             });
             return thread;
         }
-    });
+    };
+
+    /**
+     * A cached thread pool. But if the threads are created by an {@link AsyncThreadFactory}, then every task gets its own
+     * thread, since those threads are supposed to be cheap and should not be pooled.
+     */
+    private static final Executor ASYNC_EXECUTOR = AsyncThreads.isFactoryAvailable()
+                    ? runnable -> ASYNC_THREAD_FACTORY.newThread(runnable).start()
+                    : Executors.newCachedThreadPool(ASYNC_THREAD_FACTORY);
 
     protected static final AsyncButOrdered<AbstractXMPPConnection> ASYNC_BUT_ORDERED = new AsyncButOrdered<>();
 
@@ -2619,7 +2626,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
     }
 
     protected static void asyncGo(Runnable runnable) {
-        CACHED_EXECUTOR_SERVICE.execute(runnable);
+        ASYNC_EXECUTOR.execute(runnable);
     }
 
     @SuppressWarnings("static-method")

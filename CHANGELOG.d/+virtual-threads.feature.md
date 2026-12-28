@@ -1,0 +1,1 @@
+Add `smack-virtual-threads`. If it is in the class path, and if Java 24 or higher is used, then Smack uses virtual threads for its asynchronous operations, for example to invoke listeners, and for the threads of `XMPPTCPConnection`. Set the system property `smack.virtualThreads` to `false` to disable this.
