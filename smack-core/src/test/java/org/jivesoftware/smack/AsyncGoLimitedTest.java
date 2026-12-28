@@ -19,11 +19,18 @@ package org.jivesoftware.smack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.iqrequest.AbstractIqRequestHandler;
 import org.jivesoftware.smack.iqrequest.IQRequestHandler;
 import org.jivesoftware.smack.packet.IQ;
+import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.TestIQ;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
@@ -76,6 +83,50 @@ public class AsyncGoLimitedTest extends SmackTestSuite {
         assertEquals(IQ.Type.result, response.getType());
         assertEquals(JidTestUtil.FULL_JID_1_RESOURCE_1, response.getTo());
         assertEquals(2, handlerInvocations.get());
+    }
+
+    /**
+     * An asynchronous stanza listener may wait for the reply to an asynchronous request. This must also work if such
+     * listeners occupy all slots, as otherwise the reply is only processed after they gave up waiting for it.
+     *
+     * @throws InterruptedException if the thread was interrupted.
+     * @throws ExecutionException if the listener did not receive the reply.
+     * @throws TimeoutException if the listener did not finish.
+     */
+    @Test
+    public void replyIsProcessedIfAllSlotsAreOccupied() throws InterruptedException, ExecutionException, TimeoutException {
+        DummyConnection connection = DummyConnection.newConnectedDummyConnection();
+        connection.setReplyTimeout(TimeUnit.SECONDS.toMillis(RESPONSE_TIMEOUT_SECONDS));
+        connection.setMaxAsyncOperations(1);
+
+        final CompletableFuture<IQ> replyReceivedByListener = new CompletableFuture<>();
+        connection.addAsyncStanzaListener(stanza -> {
+            TestIQ request = new TestIQ(ELEMENT, NAMESPACE);
+            request.setTo(JidTestUtil.FULL_JID_1_RESOURCE_1);
+            try {
+                replyReceivedByListener.complete(connection.sendIqRequestAsync(request).getOrThrow());
+            } catch (InterruptedException e) {
+                throw e;
+            } catch (Exception e) {
+                replyReceivedByListener.completeExceptionally(e);
+            }
+        }, StanzaTypeFilter.MESSAGE);
+        // The thread that processes the received stanzas waits for the listeners of this kind.
+        final AtomicInteger receivedPresences = new AtomicInteger();
+        connection.addStanzaListener(stanza -> receivedPresences.incrementAndGet(), StanzaTypeFilter.PRESENCE);
+
+        Message message = StanzaBuilder.buildMessage().from(JidTestUtil.FULL_JID_1_RESOURCE_1).build();
+        connection.processStanza(message);
+        IQ request = nextSentIq(connection);
+
+        // The listener now occupies the only slot. Receive a further stanza before the reply.
+        connection.processStanza(StanzaBuilder.buildPresence().from(JidTestUtil.FULL_JID_1_RESOURCE_1).build());
+        assertEquals(1, receivedPresences.get());
+
+        IQ reply = IQ.createResultIQ(request);
+        connection.processStanza(reply);
+
+        assertEquals(reply, replyReceivedByListener.get(2 * RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
     }
 
     private static IQ createRequest(String stanzaId) {
