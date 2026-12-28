@@ -20,10 +20,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.concurrent.TimeUnit;
 
@@ -43,9 +45,11 @@ public final class ServerSslContext {
      * JDK that runs the test. The test is skipped if there is no keytool.
      *
      * @return the SSL context.
-     * @throws Exception if an exception occurs.
+     * @throws IOException if the certificate could not be created or read.
+     * @throws GeneralSecurityException if the certificate can not be used.
+     * @throws InterruptedException if the thread was interrupted.
      */
-    public static SSLContext create() throws Exception {
+    public static SSLContext create() throws IOException, GeneralSecurityException, InterruptedException {
         return create("EC", "SHA256withECDSA");
     }
 
@@ -56,9 +60,12 @@ public final class ServerSslContext {
      * @param keyAlgorithm the algorithm of the key, for example 'EC'.
      * @param signatureAlgorithm the signature algorithm of the certificate, for example 'SHA256withECDSA'.
      * @return the SSL context.
-     * @throws Exception if an exception occurs.
+     * @throws IOException if the certificate could not be created or read.
+     * @throws GeneralSecurityException if the certificate can not be used.
+     * @throws InterruptedException if the thread was interrupted.
      */
-    public static SSLContext create(String keyAlgorithm, String signatureAlgorithm) throws Exception {
+    public static SSLContext create(String keyAlgorithm, String signatureAlgorithm)
+                    throws IOException, GeneralSecurityException, InterruptedException {
         final Path keytool = Paths.get(System.getProperty("java.home"), "bin", "keytool");
         assumeTrue(Files.isExecutable(keytool), "The keytool of the JDK is required to create a certificate");
 
