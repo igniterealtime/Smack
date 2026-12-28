@@ -19,6 +19,7 @@ package org.jivesoftware.smack.compression;
 import org.jivesoftware.smack.ConnectionConfiguration;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.XMPPException.FailedNonzaException;
 import org.jivesoftware.smack.XmppInputOutputFilter;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection.AuthenticatedButUnboundStateDescriptor;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection.ResourceBindingStateDescriptor;
@@ -90,7 +91,15 @@ public class CompressionModule extends ModularXmppClientToServerConnectionModule
         public StateTransitionResult.AttemptResult transitionInto(WalkStateGraphContext walkStateGraphContext)
                         throws InterruptedException, SmackException, XMPPException {
             final String compressionMethod = selectedCompressionFactory.getCompressionMethod();
-            connectionInternal.sendAndWaitForResponse(new Compress(compressionMethod), Compressed.class, Failure.class);
+            try {
+                connectionInternal.sendAndWaitForResponse(new Compress(compressionMethod), Compressed.class, Failure.class);
+            } catch (FailedNonzaException e) {
+                // A failed negotiation is not an unrecoverable error, see XEP-0138 § 2. The stream is still usable, so
+                // carry on without compression.
+                resetState();
+                return new StateTransitionResult.Failure("Service refused to enable " + compressionMethod
+                                + " compression: " + e.getNonza().toXML());
+            }
 
             connectionInternal.addXmppInputOutputFilter(usedXmppInputOutputCompressionFitler);
 

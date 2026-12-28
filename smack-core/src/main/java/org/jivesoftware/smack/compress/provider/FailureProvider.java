@@ -54,8 +54,9 @@ public final class FailureProvider extends NonzaProvider<Failure> {
                 String namespace = parser.getNamespace();
                 switch (namespace) {
                 case Failure.NAMESPACE:
-                    compressFailureError = Failure.CompressFailureError.valueOf(name.replace("-", "_"));
-                    if (compressFailureError == null) {
+                    try {
+                        compressFailureError = Failure.CompressFailureError.valueOf(name.replace("-", "_"));
+                    } catch (IllegalArgumentException e) {
                         LOGGER.warning("Unknown element in " + Failure.NAMESPACE + ": " + name);
                     }
                     break;

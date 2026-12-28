@@ -17,12 +17,17 @@
 package org.jivesoftware.smack.compress.provider;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+
+import java.io.IOException;
 
 import org.jivesoftware.smack.compress.packet.Failure;
 import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smack.packet.StanzaError.Condition;
+import org.jivesoftware.smack.parsing.SmackParsingException;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
+import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.junit.Test;
 
@@ -52,5 +57,17 @@ public class FailureProviderTest {
 
         final StanzaError error = failure.getStanzaError();
         assertEquals(Condition.bad_request, error.getCondition());
+    }
+
+    @Test
+    public void unknownFailureTest() throws XmlPullParserException, IOException, SmackParsingException {
+        for (String condition : new String[] { "", "<unknown/>", "<unknown><nested/></unknown>" }) {
+            final String xml = "<failure xmlns='http://jabber.org/protocol/compress'>" + condition + "</failure>";
+            final XmlPullParser parser = PacketParserUtils.getParserFor(xml);
+            final Failure failure = FailureProvider.INSTANCE.parse(parser);
+
+            assertNull(failure.getCompressFailureError());
+            assertEquals("<failure xmlns='http://jabber.org/protocol/compress'></failure>", failure.toXML().toString());
+        }
     }
 }
