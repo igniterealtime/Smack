@@ -31,6 +31,7 @@ import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.WeakHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -113,8 +114,8 @@ public final class OmemoManager extends Manager {
                         new StanzaExtensionFilter(CarbonExtension.Direction.received.name(), CarbonExtension.NAMESPACE)
                     ));
 
-    private final HashSet<OmemoMessageListener> omemoMessageListeners = new HashSet<>();
-    private final HashSet<OmemoMucMessageListener> omemoMucMessageListeners = new HashSet<>();
+    private final Set<OmemoMessageListener> omemoMessageListeners = new CopyOnWriteArraySet<>();
+    private final Set<OmemoMucMessageListener> omemoMucMessageListeners = new CopyOnWriteArraySet<>();
 
     private final PepManager pepManager;
 

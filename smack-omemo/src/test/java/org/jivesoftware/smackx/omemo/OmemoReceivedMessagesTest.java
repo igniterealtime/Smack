@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.packet.Message;
@@ -35,9 +36,12 @@ import org.jivesoftware.smack.test.util.SmackTestSuite;
 
 import org.jivesoftware.smackx.carbons.packet.CarbonExtension;
 import org.jivesoftware.smackx.forward.packet.Forwarded;
+import org.jivesoftware.smackx.muc.MultiUserChat;
 import org.jivesoftware.smackx.omemo.element.OmemoElement_VAxolotl;
 import org.jivesoftware.smackx.omemo.element.OmemoHeaderElement_VAxolotl;
 import org.jivesoftware.smackx.omemo.internal.OmemoDevice;
+import org.jivesoftware.smackx.omemo.listener.OmemoMessageListener;
+import org.jivesoftware.smackx.omemo.listener.OmemoMucMessageListener;
 
 import org.junit.After;
 import org.junit.Before;
@@ -136,6 +140,44 @@ public class OmemoReceivedMessagesTest extends SmackTestSuite {
 
         // Every message has to be processed exactly once, except for the ones received while the listeners were stopped.
         assertEquals(Arrays.asList("message-3", "message-4", "message-5"), service.takeProcessed(3));
+    }
+
+    /**
+     * The listeners are added and removed by the threads of the user, while Smack invokes them.
+     */
+    @Test
+    public void listenersCanBeRemovedWhileTheyAreInvoked() {
+        AtomicInteger invocations = new AtomicInteger();
+        for (int i = 0; i < 3; i++) {
+            omemoManager.addOmemoMessageListener(new OmemoMessageListener() {
+                @Override
+                public void onOmemoMessageReceived(Stanza stanza, OmemoMessage.Received decryptedMessage) {
+                    omemoManager.removeOmemoMessageListener(this);
+                    invocations.incrementAndGet();
+                }
+
+                @Override
+                public void onOmemoCarbonCopyReceived(CarbonExtension.Direction direction, Message carbonCopy,
+                                Message wrappingMessage, OmemoMessage.Received decryptedCarbonCopy) {
+                }
+            });
+            omemoManager.addOmemoMucMessageListener(new OmemoMucMessageListener() {
+                @Override
+                public void onOmemoMucMessageReceived(MultiUserChat muc, Stanza stanza,
+                                OmemoMessage.Received decryptedOmemoMessage) {
+                    omemoManager.removeOmemoMucMessageListener(this);
+                    invocations.incrementAndGet();
+                }
+            });
+        }
+
+        omemoManager.notifyOmemoMessageReceived(null, null);
+        omemoManager.notifyOmemoMucMessageReceived(null, null, null);
+        assertEquals(6, invocations.get());
+
+        omemoManager.notifyOmemoMessageReceived(null, null);
+        omemoManager.notifyOmemoMucMessageReceived(null, null, null);
+        assertEquals(6, invocations.get());
     }
 
     private static Message createCarbonCopy(Message message, Jid from) {
