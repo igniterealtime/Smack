@@ -18,19 +18,25 @@ package org.jivesoftware.smack.tcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import org.jivesoftware.smack.ConnectionConfiguration.DnssecMode;
@@ -47,6 +53,7 @@ import org.jivesoftware.smack.util.rce.RemoteConnectionEndpointLookupFailure;
 import org.jivesoftware.smack.util.rce.RemoteConnectionException;
 
 import org.junit.jupiter.api.Test;
+import org.jxmpp.stringprep.XmppStringprepException;
 import org.minidns.dnsname.DnsName;
 import org.minidns.record.SRV;
 
@@ -54,7 +61,7 @@ public class ConnectionAttemptStateTest extends SmackTestSuite {
 
     private static final int REPLY_TIMEOUT = 10 * 1000;
 
-    private final List<TcpHostEvent.ConnectionToHostFailedEvent> failedEvents = new CopyOnWriteArrayList<>();
+    private final BlockingQueue<TcpHostEvent.ConnectionToHostFailedEvent> failedEvents = new LinkedBlockingQueue<>();
 
     private static final class FixedAddressesResolver extends DNSResolver {
         private final List<InetAddress> addresses;
@@ -77,20 +84,20 @@ public class ConnectionAttemptStateTest extends SmackTestSuite {
         }
     }
 
-    private static InetAddress ipv4Loopback() throws Exception {
+    private static InetAddress ipv4Loopback() throws UnknownHostException {
         return InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 });
     }
 
     /**
      * Nothing listens on this address in the tests. If the host does not support IPv6, then connecting to it also fails.
      */
-    private static InetAddress ipv6Loopback() throws Exception {
+    private static InetAddress ipv6Loopback() throws UnknownHostException {
         byte[] address = new byte[16];
         address[15] = 1;
         return InetAddress.getByAddress(address);
     }
 
-    private ModularXmppClientToServerConnection createConnection(int port) throws Exception {
+    private ModularXmppClientToServerConnection createConnection(int port) throws XmppStringprepException {
         ModularXmppClientToServerConnectionConfiguration.Builder builder = ModularXmppClientToServerConnectionConfiguration.builder()
                         .setUsernameAndPassword("user", "password")
                         .setXmppDomain("example.org")
@@ -110,10 +117,11 @@ public class ConnectionAttemptStateTest extends SmackTestSuite {
     }
 
     private interface ThrowingRunnable {
-        void run() throws Exception;
+        void run() throws IOException, InterruptedException;
     }
 
-    private static void withAddresses(List<InetAddress> addresses, ThrowingRunnable runnable) throws Exception {
+    private static void withAddresses(List<InetAddress> addresses, ThrowingRunnable runnable)
+                    throws IOException, InterruptedException {
         DNSResolver previousResolver = DNSUtil.getDNSResolver();
         DNSUtil.setDNSResolver(new FixedAddressesResolver(addresses));
         try {
@@ -126,12 +134,18 @@ public class ConnectionAttemptStateTest extends SmackTestSuite {
         }
     }
 
-    private void refusedAddressesAreReported(InetAddress... addresses) throws Exception {
-        final int unusedPort;
-        try (ServerSocket serverSocket = new ServerSocket(0, 1, ipv4Loopback())) {
-            unusedPort = serverSocket.getLocalPort();
+    private void refusedAddressesAreReported(InetAddress... addresses)
+                    throws IOException, InterruptedException {
+        // Nothing listens on the port of a socket which is only bound. And as long as it is bound, no one else can use this
+        // port of the IPv4 loopback address.
+        try (Socket boundSocket = new Socket()) {
+            boundSocket.bind(new InetSocketAddress(ipv4Loopback(), 0));
+            refusedAddressesAreReported(boundSocket.getLocalPort(), addresses);
         }
+    }
 
+    private void refusedAddressesAreReported(int unusedPort, InetAddress... addresses)
+                    throws IOException, InterruptedException {
         withAddresses(Arrays.asList(addresses), () -> {
             ModularXmppClientToServerConnection connection = createConnection(unusedPort);
             SmackStateGraphDeadEndException exception = assertThrows(SmackStateGraphDeadEndException.class,
@@ -157,23 +171,29 @@ public class ConnectionAttemptStateTest extends SmackTestSuite {
             assertInstanceOf(ConnectException.class, last.getException());
             assertTrue(exception.getMessage().contains(last.getException().toString()), exception.getMessage());
 
-            assertEquals(Arrays.asList(addresses), failedEvents.stream()
-                            .map(e -> e.getAddress().getInetSocketAddress().getAddress()).collect(Collectors.toList()));
+            // The connection state machine listeners are invoked asynchronously.
+            List<InetAddress> failedAddresses = new ArrayList<>();
+            for (int i = 0; i < addresses.length; i++) {
+                TcpHostEvent.ConnectionToHostFailedEvent event = failedEvents.poll(REPLY_TIMEOUT, TimeUnit.MILLISECONDS);
+                assertNotNull(event, "Only the failures of " + failedAddresses + " were reported");
+                failedAddresses.add(event.getAddress().getInetSocketAddress().getAddress());
+            }
+            assertEquals(Arrays.asList(addresses), failedAddresses);
         });
     }
 
     @Test
-    public void reasonIsReportedIfOnlyAddressRefuses() throws Exception {
+    public void reasonIsReportedIfOnlyAddressRefuses() throws IOException, InterruptedException {
         refusedAddressesAreReported(ipv4Loopback());
     }
 
     @Test
-    public void reasonsOfAllRefusingAddressesAreReported() throws Exception {
+    public void reasonsOfAllRefusingAddressesAreReported() throws IOException, InterruptedException {
         refusedAddressesAreReported(ipv6Loopback(), ipv4Loopback());
     }
 
     @Test
-    public void nextAddressIsUsedIfFirstOneRefuses() throws Exception {
+    public void nextAddressIsUsedIfFirstOneRefuses() throws IOException, InterruptedException {
         try (ServerSocket serverSocket = new ServerSocket(0, 1, ipv4Loopback())) {
             serverSocket.setSoTimeout(REPLY_TIMEOUT);
             withAddresses(Arrays.asList(ipv6Loopback(), ipv4Loopback()), () -> {
