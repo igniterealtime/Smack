@@ -16,8 +16,6 @@
  */
 package org.jivesoftware.smack.compress.packet;
 
-import java.util.Objects;
-
 import javax.xml.namespace.QName;
 
 import org.jivesoftware.smack.packet.Nonza;
@@ -55,8 +53,14 @@ public class Failure implements Nonza {
         this(compressFailureError, null);
     }
 
+    /**
+     * Create a new compression failure.
+     *
+     * @param compressFailureError the reason of the failure, or <code>null</code> if there is none, or if it is unknown.
+     * @param stanzaError an optional stanza error.
+     */
     public Failure(CompressFailureError compressFailureError, StanzaError stanzaError) {
-        this.compressFailureError = Objects.requireNonNull(compressFailureError);
+        this.compressFailureError = compressFailureError;
         this.stanzaError = stanzaError;
     }
 
@@ -70,6 +74,11 @@ public class Failure implements Nonza {
         return NAMESPACE;
     }
 
+    /**
+     * Get the reason of the failure.
+     *
+     * @return the reason of the failure, or <code>null</code> if the entity did not provide one, or if it is unknown.
+     */
     public CompressFailureError getCompressFailureError() {
         return compressFailureError;
     }
@@ -83,7 +92,9 @@ public class Failure implements Nonza {
         XmlStringBuilder xml = new XmlStringBuilder(this, enclosingNamespace);
         xml.rightAngleBracket();
 
-        xml.emptyElement(compressFailureError);
+        if (compressFailureError != null) {
+            xml.emptyElement(compressFailureError);
+        }
         xml.optElement(stanzaError);
 
         xml.closeElement(this);

@@ -19,6 +19,8 @@ package org.jivesoftware.smack.tcp;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
@@ -27,6 +29,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.FutureTask;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.zip.Deflater;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.InflaterInputStream;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
@@ -60,10 +65,22 @@ final class ScriptedServerConnection implements Closeable {
      */
     private Socket socket;
 
+    /**
+     * The streams of the socket, or the ones which compress and decompress on top of them once compression is enabled.
+     */
+    private InputStream inputStream;
+    private OutputStream outputStream;
+
     private ScriptedServerConnection(Socket tcpSocket) throws IOException {
         this.tcpSocket = tcpSocket;
-        socket = tcpSocket;
+        setSocket(tcpSocket);
         tcpSocket.setSoTimeout(30_000);
+    }
+
+    private void setSocket(Socket socket) throws IOException {
+        this.socket = socket;
+        inputStream = socket.getInputStream();
+        outputStream = socket.getOutputStream();
     }
 
     /**
@@ -94,7 +111,7 @@ final class ScriptedServerConnection implements Closeable {
     }
 
     String expect(String string) throws IOException {
-        return XmppTcpTransportModuleTest.readUntil(socket.getInputStream(), string);
+        return XmppTcpTransportModuleTest.readUntil(inputStream, string);
     }
 
     /**
@@ -133,7 +150,7 @@ final class ScriptedServerConnection implements Closeable {
         byte[] buffer = new byte[8192];
         int length;
         try {
-            while ((length = socket.getInputStream().read(buffer)) >= 0) {
+            while ((length = inputStream.read(buffer)) >= 0) {
                 destination.write(buffer, 0, length);
             }
         } catch (SocketException e) {
@@ -142,8 +159,8 @@ final class ScriptedServerConnection implements Closeable {
     }
 
     void send(String data) throws IOException {
-        socket.getOutputStream().write(data.getBytes(StandardCharsets.UTF_8));
-        socket.getOutputStream().flush();
+        outputStream.write(data.getBytes(StandardCharsets.UTF_8));
+        outputStream.flush();
     }
 
     void expectStreamOpen() throws IOException {
@@ -189,7 +206,15 @@ final class ScriptedServerConnection implements Closeable {
                         socket.getInetAddress().getHostAddress(), socket.getPort(), true);
         sslSocket.setUseClientMode(false);
         sslSocket.startHandshake();
-        socket = sslSocket;
+        setSocket(sslSocket);
+    }
+
+    /**
+     * Compress everything that is sent from now on, and expect that the client does the same.
+     */
+    void startCompression() {
+        inputStream = new InflaterInputStream(inputStream);
+        outputStream = new DeflaterOutputStream(outputStream, new Deflater(), true);
     }
 
     void expectAuth() throws IOException {
@@ -200,10 +225,20 @@ final class ScriptedServerConnection implements Closeable {
     }
 
     void authenticate() throws IOException {
+        authenticate(BIND_AND_SM);
+    }
+
+    /**
+     * Let the client authenticate.
+     *
+     * @param features the stream features which are announced after the authentication.
+     * @throws IOException if an I/O error occurs.
+     */
+    void authenticate(String features) throws IOException {
         openStream(MECHANISMS);
         expectAuth();
         send("<success xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>");
-        openStream(BIND_AND_SM);
+        openStream(features);
     }
 
     /**
@@ -248,7 +283,7 @@ final class ScriptedServerConnection implements Closeable {
         bind();
     }
 
-    private void bind() throws IOException {
+    void bind() throws IOException {
         String bindRequest = expect("</iq>");
         int idStart = bindRequest.indexOf(" id='") + " id='".length();
         String id = bindRequest.substring(idStart, bindRequest.indexOf('\'', idStart));

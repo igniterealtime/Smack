@@ -45,6 +45,7 @@ public final class ZlibXmppCompressionFactory extends XmppCompressionFactory {
 
         private static final int MINIMUM_OUTPUT_BUFFER_INITIAL_SIZE = 4;
         private static final int MINIMUM_OUTPUT_BUFFER_INCREASE = 480;
+        private static final int FLUSH_OUTPUT_BUFFER_SIZE = 256;
 
         private final Deflater compressor;
         private final Inflater decompressor = new Inflater();
@@ -70,58 +71,70 @@ public final class ZlibXmppCompressionFactory extends XmppCompressionFactory {
 
         private ByteBuffer outputBuffer;
 
+        /**
+         * Whether the compressor was given data which it was not asked to flush yet, because more data was announced.
+         */
+        private boolean unflushedData;
+
         @Override
         public OutputResult output(ByteBuffer outputData, boolean isFinalDataOfElement, boolean destinationAddressChanged,
                         boolean moreDataAvailable) throws IOException {
             if (destinationAddressChanged && XMPPInputOutputStream.getFlushMethod() == FlushMethod.FULL_FLUSH) {
-                outputBuffer = ByteBuffer.allocate(256);
+                outputBuffer = ByteBuffer.allocate(FLUSH_OUTPUT_BUFFER_SIZE);
 
                 int bytesWritten = deflate(Deflater.FULL_FLUSH);
+                unflushedData = false;
 
                 maxBytesWrittenAfterFullFlush = Math.max(bytesWritten, maxBytesWrittenAfterFullFlush);
                 compressorOutBytes += bytesWritten;
             }
 
-            if (outputData == null && outputBuffer == null) {
-                return OutputResult.NO_OUTPUT;
-            }
+            final int bytesRemaining = outputData != null ? outputData.remaining() : 0;
+            // Data which was held back because more data was announced has to be flushed once there is no more data, even
+            // if there is no further data to compress. Otherwise the peer would have to wait for it until the next
+            // element is sent.
+            final boolean flush = !moreDataAvailable && (bytesRemaining > 0 || unflushedData);
 
-            int bytesRemaining = outputData.remaining();
             if (outputBuffer == null) {
-                final int outputBufferSize = bytesRemaining < MINIMUM_OUTPUT_BUFFER_INITIAL_SIZE ? MINIMUM_OUTPUT_BUFFER_INITIAL_SIZE : bytesRemaining;
+                if (bytesRemaining == 0 && !flush) {
+                    return OutputResult.NO_OUTPUT;
+                }
+
                 // We assume that the compressed data will not take more space as the uncompressed. Even if this is not
                 // always true, the automatic buffer resize mechanism of deflate() will take care.
+                final int outputBufferSize = bytesRemaining == 0 ? FLUSH_OUTPUT_BUFFER_SIZE
+                                : Math.max(bytesRemaining, MINIMUM_OUTPUT_BUFFER_INITIAL_SIZE);
                 outputBuffer = ByteBuffer.allocate(outputBufferSize);
             }
 
-            // There is an invariant of Deflater/Inflater that input should only be set if needsInput() return true.
-            assert compressor.needsInput();
+            int bytesWritten = 0;
+            if (bytesRemaining > 0) {
+                // There is an invariant of Deflater/Inflater that input should only be set if needsInput() return true.
+                assert compressor.needsInput();
 
-            final byte[] compressorInputBuffer;
-            final int compressorInputBufferOffset, compressorInputBufferLength;
-            if (outputData.hasArray()) {
-                compressorInputBuffer = outputData.array();
-                compressorInputBufferOffset = outputData.arrayOffset();
-                compressorInputBufferLength = outputData.remaining();
-            } else {
-                compressorInputBuffer = new byte[outputData.remaining()];
-                compressorInputBufferOffset = 0;
-                compressorInputBufferLength = compressorInputBuffer.length;
-                outputData.get(compressorInputBuffer);
+                compressorInBytes += bytesRemaining;
+
+                if (outputData.hasArray()) {
+                    compressor.setInput(outputData.array(), outputData.arrayOffset() + outputData.position(),
+                                    bytesRemaining);
+                    // Workaround for Android API not matching Java >=9 API.
+                    // See https://issuetracker.google.com/issues/369219141
+                    ((java.nio.Buffer) outputData).position(outputData.limit());
+                } else {
+                    byte[] compressorInputBuffer = new byte[bytesRemaining];
+                    outputData.get(compressorInputBuffer);
+                    compressor.setInput(compressorInputBuffer, 0, bytesRemaining);
+                }
+
+                unflushedData = true;
             }
 
-            compressorInBytes += compressorInputBufferLength;
-
-            compressor.setInput(compressorInputBuffer, compressorInputBufferOffset, compressorInputBufferLength);
-
-            int flushMode;
-            if (moreDataAvailable) {
-                flushMode = Deflater.NO_FLUSH;
-            } else {
-                flushMode = Deflater.SYNC_FLUSH;
+            if (flush) {
+                bytesWritten = deflate(Deflater.SYNC_FLUSH);
+                unflushedData = false;
+            } else if (bytesRemaining > 0) {
+                bytesWritten = deflate(Deflater.NO_FLUSH);
             }
-
-            int bytesWritten = deflate(flushMode);
 
             maxOutputOutput = Math.max(outputBuffer.position(), maxOutputOutput);
             compressorOutBytes += bytesWritten;
@@ -176,8 +189,11 @@ public final class ZlibXmppCompressionFactory extends XmppCompressionFactory {
             final int offset, length;
             if (inputData.hasArray()) {
                 inputBytes = inputData.array();
-                offset = inputData.arrayOffset();
-                length = inputData.remaining();
+                offset = inputData.arrayOffset() + inputData.position();
+                length = bytesRemaining;
+                // Workaround for Android API not matching Java >=9 API.
+                // See https://issuetracker.google.com/issues/369219141
+                ((java.nio.Buffer) inputData).position(inputData.limit());
             } else {
                 // Copy since we are dealing with a buffer whose array is not accessible (possibly a direct buffer).
                 inputBytes = new byte[bytesRemaining];
@@ -190,7 +206,6 @@ public final class ZlibXmppCompressionFactory extends XmppCompressionFactory {
 
             decompressor.setInput(inputBytes, offset, length);
 
-            int bytesInflated;
             // Assume that the inflated/decompressed result will be roughly at most twice the size of the compressed
             // variant. It appears to hold most of the times, if not, then the buffer resize mechanism will take care of
             // it.
@@ -199,6 +214,7 @@ public final class ZlibXmppCompressionFactory extends XmppCompressionFactory {
                 byte[] inflateOutputBuffer = outputBuffer.array();
                 int inflateOutputBufferOffset = outputBuffer.position();
                 int inflateOutputBufferLength = outputBuffer.limit() - inflateOutputBufferOffset;
+                final int bytesInflated;
                 try {
                     bytesInflated = decompressor.inflate(inflateOutputBuffer, inflateOutputBufferOffset, inflateOutputBufferLength);
                 }
@@ -211,6 +227,17 @@ public final class ZlibXmppCompressionFactory extends XmppCompressionFactory {
                 ((java.nio.Buffer) outputBuffer).position(inflateOutputBufferOffset + bytesInflated);
 
                 decompressorOutBytes += bytesInflated;
+
+                // The decompressor makes no progress in the following two cases, no matter how large the output buffer is.
+                if (decompressor.needsDictionary()) {
+                    throw new IOException("The compressed data requires a preset dictionary, which is not supported");
+                }
+                if (decompressor.finished()) {
+                    if (decompressor.getRemaining() > 0) {
+                        throw new IOException("Received data after the end of the compressed data");
+                    }
+                    break;
+                }
 
                 if (decompressor.needsInput()) {
                     break;
@@ -225,7 +252,7 @@ public final class ZlibXmppCompressionFactory extends XmppCompressionFactory {
                 outputBuffer = increasedOutputBuffer;
             }
 
-            if (bytesInflated == 0) {
+            if (outputBuffer.position() == 0) {
                 return null;
             }
 
