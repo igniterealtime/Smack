@@ -178,7 +178,11 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
      */
     private final List<XmppInputOutputFilter> inputOutputFilters = new CopyOnWriteArrayList<>();
 
-    private List<XmppInputOutputFilter> previousInputOutputFilters;
+    /**
+     * The filters of the previous connection. This is volatile, as it is read by {@link #getFilterStats()} without
+     * holding the monitor of this connection. The list must not be modified once it is assigned to this field.
+     */
+    private volatile List<XmppInputOutputFilter> previousInputOutputFilters;
 
     public ModularXmppClientToServerConnection(ModularXmppClientToServerConnectionConfiguration configuration) {
         super(configuration);
@@ -855,8 +859,9 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             if (inputOutputFilters.isEmpty()) {
                 previousInputOutputFilters = null;
             } else {
-                previousInputOutputFilters = new ArrayList<>(inputOutputFilters.size());
-                previousInputOutputFilters.addAll(inputOutputFilters);
+                // Set the previous filters before the current ones are cleared, as getFilterStats() reads them in the
+                // opposite order.
+                previousInputOutputFilters = new ArrayList<>(inputOutputFilters);
                 inputOutputFilters.clear();
             }
         }
@@ -1394,12 +1399,14 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
     }
 
     private Map<String, Object> getFilterStats() {
-        Collection<XmppInputOutputFilter> filters;
-        synchronized (this) {
-            if (inputOutputFilters.isEmpty() && previousInputOutputFilters != null) {
-                filters = previousInputOutputFilters;
-            } else {
-                filters = inputOutputFilters;
+        // Do not acquire the monitor of this connection here, as it is held while the connection is, for example,
+        // connecting. Instead, take a snapshot of the current filters first, and only then read the previous ones. If
+        // the filters are cleared concurrently, then we either see them in the snapshot or as previous filters.
+        Collection<XmppInputOutputFilter> filters = new ArrayList<>(inputOutputFilters);
+        if (filters.isEmpty()) {
+            final Collection<XmppInputOutputFilter> previousFilters = previousInputOutputFilters;
+            if (previousFilters != null) {
+                filters = previousFilters;
             }
         }
 
@@ -1414,6 +1421,16 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         return filterStats;
     }
 
+    /**
+     * Get the statistics of this connection.
+     * <p>
+     * This method does not block, even if another thread currently connects, authenticates or disconnects this
+     * connection. The returned statistics are a snapshot which is not taken atomically. Hence the individual values may
+     * be slightly inconsistent with each other if the connection is in use.
+     * </p>
+     *
+     * @return the statistics of this connection.
+     */
     public Stats getStats() {
         Map<Class<? extends ModularXmppClientToServerConnectionModuleDescriptor>, XmppClientToServerTransport.Stats> transportsStats = new HashMap<>(
                         transports.size());

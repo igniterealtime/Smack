@@ -40,7 +40,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.KeyManagementException;
 import java.security.KeyStore;
+import java.security.KeyStoreException;
+import java.security.NoSuchAlgorithmException;
+import java.security.UnrecoverableKeyException;
+import java.security.cert.CertificateException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -50,6 +55,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
@@ -63,6 +69,7 @@ import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.StanzaCollector;
+import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
@@ -486,6 +493,109 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
     }
 
     /**
+     * Retrieving the statistics must not block while the monitor of the connection is held, which is the case while the
+     * connection is connecting. In this test, the server accepts the TCP connection, but never opens its stream.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws ExecutionException if a concurrently executed task failed.
+     * @throws TimeoutException if a concurrently executed task did not finish in time.
+     */
+    @Test
+    public void getStatsDoesNotBlockWhileConnecting()
+                    throws IOException, InterruptedException, ExecutionException, TimeoutException {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            serverSocket.setSoTimeout(30_000);
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            // Ensure that connect() still holds the monitor when the statistics are retrieved.
+            connection.setReplyTimeout(120_000);
+            FutureTask<Void> connect = new FutureTask<>(() -> {
+                connection.connect();
+                return null;
+            });
+            Thread connectThread = new Thread(connect, "XmppTcpTransportModuleTest Connect");
+            connectThread.setDaemon(true);
+            connectThread.start();
+            try (Socket socket = serverSocket.accept()) {
+                socket.setSoTimeout(30_000);
+                // The client now waits for the stream features.
+                consumeTag(socket.getInputStream());
+
+                ModularXmppClientToServerConnection.Stats stats = getStatsFromOtherThread(connection);
+                assertNotNull(stats.transportsStats.get(XmppTcpTransportModuleDescriptor.class));
+                assertFalse(connect.isDone());
+            } finally {
+                connectThread.interrupt();
+                connectThread.join(30_000);
+            }
+            assertFalse(connectThread.isAlive());
+        }
+    }
+
+    /**
+     * The statistics include those of the filters, like TLS, of the current connection, or of the previous one if the
+     * connection is disconnected. Neither requires the monitor of the connection.
+     *
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws IOException if an I/O error occurs.
+     * @throws XMPPException if an XMPP protocol error was received.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws ExecutionException if a concurrently executed task failed.
+     * @throws TimeoutException if a concurrently executed task did not finish in time.
+     * @throws KeyStoreException if the key store could not be used.
+     * @throws NoSuchAlgorithmException if an algorithm is not available.
+     * @throws CertificateException if the certificate could not be loaded.
+     * @throws UnrecoverableKeyException if the key could not be recovered.
+     * @throws KeyManagementException if the SSL context could not be initialized.
+     */
+    @Test
+    public void getStatsIncludesFilterStatsWhileConnectedAndDisconnected()
+                    throws SmackException, IOException, XMPPException, InterruptedException, ExecutionException,
+                    TimeoutException, KeyStoreException, NoSuchAlgorithmException, CertificateException,
+                    UnrecoverableKeyException, KeyManagementException {
+        final SSLContext serverSslContext = createServerSslContext();
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            FutureTask<SSLSocket> server = acceptAndEstablishTls(serverSocket, serverSslContext);
+
+            ModularXmppClientToServerConnectionConfiguration.Builder configurationBuilder = ModularXmppClientToServerConnectionConfiguration.builder()
+                            .setXmppAddressAndPassword("alice@example.org", "secret")
+                            .setHostAddress(serverSocket.getInetAddress())
+                            .setPort(serverSocket.getLocalPort())
+                            .setSecurityMode(SecurityMode.required);
+            TLSUtils.acceptAllCertificates(configurationBuilder);
+            TLSUtils.disableHostnameVerificationForTlsCertificates(configurationBuilder);
+            ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(
+                            configurationBuilder.build());
+            assertTrue(connection.getStats().filtersStats.isEmpty());
+
+            connection.connect();
+            SSLSocket socket = server.get(30, TimeUnit.SECONDS);
+            try {
+                synchronized (connection) {
+                    assertEquals(1, getStatsFromOtherThread(connection).filtersStats.size());
+
+                    connection.instantShutdown();
+                    assertFalse(connection.isConnected());
+                    assertEquals(1, getStatsFromOtherThread(connection).filtersStats.size());
+                }
+            } finally {
+                connection.instantShutdown();
+                socket.close();
+            }
+        }
+    }
+
+    private static ModularXmppClientToServerConnection.Stats getStatsFromOtherThread(
+                    ModularXmppClientToServerConnection connection)
+                    throws InterruptedException, ExecutionException, TimeoutException {
+        FutureTask<ModularXmppClientToServerConnection.Stats> getStats = new FutureTask<>(connection::getStats);
+        Thread getStatsThread = new Thread(getStats, "XmppTcpTransportModuleTest Get Stats");
+        getStatsThread.setDaemon(true);
+        getStatsThread.start();
+        return getStats.get(10, TimeUnit.SECONDS);
+    }
+
+    /**
      * A certificate which is trusted, but which was not issued for the XMPP service domain, must not be accepted. In
      * this case, nothing must be sent over the connection, in particular no credentials.
      *
@@ -589,9 +699,17 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
      * JDK that runs the test. The test is skipped if there is no keytool.
      *
      * @return the SSL context.
-     * @throws Exception if an exception occurs.
+     * @throws IOException if an I/O error occurs.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws KeyStoreException if the key store could not be used.
+     * @throws NoSuchAlgorithmException if an algorithm is not available.
+     * @throws CertificateException if the certificate could not be loaded.
+     * @throws UnrecoverableKeyException if the key could not be recovered.
+     * @throws KeyManagementException if the SSL context could not be initialized.
      */
-    static SSLContext createServerSslContext() throws Exception {
+    static SSLContext createServerSslContext()
+                    throws IOException, InterruptedException, KeyStoreException, NoSuchAlgorithmException,
+                    CertificateException, UnrecoverableKeyException, KeyManagementException {
         final Path keytool = Paths.get(System.getProperty("java.home"), "bin", "keytool");
         assumeTrue(Files.isExecutable(keytool), "The keytool of the JDK is required to create a certificate");
 
