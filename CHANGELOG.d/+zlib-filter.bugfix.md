@@ -1,0 +1,1 @@
+Fix the stream compression (XEP-0138) of `ModularXmppClientToServerConnection` possibly holding back an element until the next one is sent, and an endless loop if the server sends invalid compressed data.
