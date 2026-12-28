@@ -16,19 +16,26 @@
  */
 package org.jivesoftware.smack.websocket;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.SmackException;
+import org.jivesoftware.smack.SmackException.NoResponseException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.c2s.internal.ModularXmppClientToServerConnectionInternal;
@@ -83,6 +90,72 @@ public class XmppWebSocketTransportModuleTest {
         for (WebSocketRemoteConnectionEndpoint endpoint : triedEndpoints) {
             assertTrue(endpoint.isSecureEndpoint(), "Tried to connect to " + endpoint);
         }
+    }
+
+    /**
+     * If the end of a WebSocket is still being reported after the WebSocket got disconnected, then the connection must
+     * not be connected again, as what is reported would be attributed to the new WebSocket.
+     *
+     * @throws URISyntaxException if the URI of the endpoint is invalid.
+     * @throws XmppStringprepException if the XMPP address is invalid.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    @Test
+    public void connectWaitsUntilEndOfPreviousWebSocketIsReported() throws URISyntaxException, XmppStringprepException,
+                    InterruptedException {
+        CountDownLatch reporting = new CountDownLatch(1);
+        CountDownLatch finishReport = new CountDownLatch(1);
+        // Blocks the thread which reports. It is not the one of the connection, which would handle what is reported.
+        ModularXmppClientToServerConnectionInternal reportedTo = mock(ModularXmppClientToServerConnectionInternal.class);
+        doAnswer(invocation -> {
+            reporting.countDown();
+            finishReport.await();
+            return null;
+        }).when(reportedTo).notifyConnectionError(any());
+
+        List<TestWebSocket> webSockets = new CopyOnWriteArrayList<>();
+        Thread reporter = new Thread(() -> webSockets.get(0).closed(1001, ""), "reporter");
+        reporter.setDaemon(true);
+
+        ModularXmppClientToServerConnectionConfiguration.Builder builder = ModularXmppClientToServerConnectionConfiguration
+                        .builder();
+        builder.removeAllModules();
+        builder.addModule(XmppWebSocketTransportModuleDescriptor.getBuilder(builder)
+                        .explicitlySetWebSocketEndpointAndDiscovery("wss://example.org/ws", false)
+                        .disableImplicitWebsocketEndpoint()
+                        .setWebSocketFactory((endpoint, internal) -> {
+                            TestWebSocket webSocket = new TestWebSocket(endpoint, reportedTo);
+                            webSockets.add(webSocket);
+                            if (webSockets.size() > 1) {
+                                webSocket.failed();
+                                return webSocket;
+                            }
+
+                            webSocket.connected();
+                            reporter.start();
+                            assertDoesNotThrow(() -> reporting.await());
+                            return webSocket;
+                        })
+                        .build());
+        builder.setXmppAddressAndPassword("user@example.org", "password");
+        ModularXmppClientToServerConnection connection = new ModularXmppClientToServerConnection(builder.build());
+        connection.setReplyTimeout(200);
+
+        // The WebSocket is used, but the stream is never opened by the server.
+        assertThrows(NoResponseException.class, connection::connect);
+        assertTrue(webSockets.get(0).isDisconnected());
+
+        IOException exception = assertThrows(IOException.class, connection::connect);
+        assertTrue(exception.getMessage().contains("its previous connection is still being processed"),
+                        exception.getMessage());
+        assertEquals(1, webSockets.size());
+
+        finishReport.countDown();
+        reporter.join();
+        // The elements which are sent via the WebSocket are reported by another thread, for which connect() waits.
+        connection.setReplyTimeout(20 * 1000);
+        assertThrows(SmackException.class, connection::connect);
+        assertEquals(2, webSockets.size());
     }
 
     @Test

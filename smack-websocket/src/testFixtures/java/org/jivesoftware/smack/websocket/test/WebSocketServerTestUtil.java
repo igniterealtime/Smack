@@ -16,6 +16,8 @@
  */
 package org.jivesoftware.smack.websocket.test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,6 +32,10 @@ import org.jivesoftware.smack.util.SHA1;
  * The server side of a WebSocket, just enough of it for testing.
  */
 public class WebSocketServerTestUtil {
+
+    private static final int FIN = 0x80;
+    private static final int OPCODE_TEXT = 0x1;
+    private static final int OPCODE_CLOSE = 0x8;
 
     /**
      * Performs the opening handshake with the client which connected to the given socket.
@@ -63,6 +69,82 @@ public class WebSocketServerTestUtil {
                         + "\r\n"
                         + "Sec-WebSocket-Protocol: xmpp\r\n\r\n";
         socket.getOutputStream().write(response.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    /**
+     * Sends a text message.
+     *
+     * @param socket the server side socket.
+     * @param text the text to send.
+     * @throws IOException if an I/O error occurs.
+     */
+    public static void sendText(Socket socket, String text) throws IOException {
+        sendFrame(socket, OPCODE_TEXT, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Sends a close frame.
+     *
+     * @param socket the server side socket.
+     * @param statusCode the status code.
+     * @param reason the reason.
+     * @throws IOException if an I/O error occurs.
+     */
+    public static void sendClose(Socket socket, int statusCode, String reason) throws IOException {
+        ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        payload.write(statusCode >> 8);
+        payload.write(statusCode);
+        payload.write(reason.getBytes(StandardCharsets.UTF_8));
+        sendFrame(socket, OPCODE_CLOSE, payload.toByteArray());
+    }
+
+    private static void sendFrame(Socket socket, int opcode, byte[] payload) throws IOException {
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        frame.write(FIN | opcode);
+        if (payload.length < 126) {
+            frame.write(payload.length);
+        } else {
+            frame.write(126);
+            frame.write(payload.length >> 8);
+            frame.write(payload.length);
+        }
+        frame.write(payload);
+        socket.getOutputStream().write(frame.toByteArray());
+    }
+
+    /**
+     * Reads text messages, until there is one which contains the given string.
+     *
+     * @param socket the server side socket.
+     * @param string the string to look for.
+     * @throws IOException if an I/O error occurs, or if the client closed the WebSocket.
+     */
+    public static void readUntil(Socket socket, String string) throws IOException {
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+        while (true) {
+            int opcode = inputStream.readUnsignedByte() & 0xf;
+            // What the client sends is always masked.
+            int length = inputStream.readUnsignedByte() & 0x7f;
+            if (length == 126) {
+                length = inputStream.readUnsignedShort();
+            } else if (length == 127) {
+                throw new IOException("Frame is too large");
+            }
+            byte[] mask = new byte[4];
+            inputStream.readFully(mask);
+            byte[] payload = new byte[length];
+            inputStream.readFully(payload);
+            for (int i = 0; i < length; i++) {
+                payload[i] ^= mask[i % mask.length];
+            }
+
+            if (opcode == OPCODE_CLOSE) {
+                throw new EOFException("The client closed the WebSocket while waiting for: " + string);
+            }
+            if (new String(payload, StandardCharsets.UTF_8).contains(string)) {
+                return;
+            }
+        }
     }
 
 }

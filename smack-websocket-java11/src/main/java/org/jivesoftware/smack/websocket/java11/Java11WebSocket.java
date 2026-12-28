@@ -53,13 +53,6 @@ public final class Java11WebSocket extends AbstractWebSocket {
      */
     private volatile WebSocket webSocket;
 
-    /**
-     * Set once this WebSocket got disconnected. Afterwards, everything reported for this WebSocket is ignored, for
-     * example that a pending send operation failed because of the disconnect. The connection may already use a new
-     * WebSocket, to which it would be attributed otherwise.
-     */
-    private volatile boolean disconnected;
-
     enum PingPong {
         ping,
         pong,
@@ -80,7 +73,7 @@ public final class Java11WebSocket extends AbstractWebSocket {
 
             @Override
             public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-                if (disconnected) {
+                if (isWebSocketDisconnected()) {
                     return null;
                 }
 
@@ -104,8 +97,10 @@ public final class Java11WebSocket extends AbstractWebSocket {
             @Override
             public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
                 LOGGER.finer(webSocket + " closed with status code " + statusCode + ". Provided reason: " + reason);
-                // TODO: What should we do here? What if some server implementation closes the WebSocket out of the
-                // blue? Ideally, we should react on this. Some situation in the okhttp implementation.
+                if (!isWebSocketDisconnected()) {
+                    onWebSocketClosed(statusCode, reason);
+                }
+                // The WebSocket answers the close frame of the server once this returns.
                 return null;
             }
 
@@ -162,16 +157,16 @@ public final class Java11WebSocket extends AbstractWebSocket {
                 return;
             }
 
-            // Must be set before 'disconnected' is checked, as disconnect() does it the other way around. Hence at
+            // Must be set before isWebSocketDisconnected() is checked, as disconnect() does it the other way around. Hence at
             // least one of them closes the WebSocket if it gets connected and disconnected at the same time.
             this.webSocket = webSocket;
-            if (disconnected) {
+            if (isWebSocketDisconnected()) {
                 LOGGER.log(Level.FINER, "Closing {0} as it was disconnected before it got connected", webSocket);
                 webSocket.abort();
                 return;
             }
 
-            future.setResult(this);
+            onWebSocketEstablished();
         });
     }
 
@@ -190,7 +185,10 @@ public final class Java11WebSocket extends AbstractWebSocket {
 
     @Override
     public void disconnect(int code, String message) {
-        disconnected = true;
+        // From now on, everything reported for this WebSocket is ignored, for example that a pending send operation
+        // failed because of the disconnect. The connection may already use a new WebSocket, to which it would be
+        // attributed otherwise.
+        onWebSocketDisconnected();
 
         final WebSocket webSocket = this.webSocket;
         if (webSocket == null) {
@@ -223,10 +221,10 @@ public final class Java11WebSocket extends AbstractWebSocket {
     }
 
     private void onWebSocketFailureUnlessDisconnected(Throwable throwable) {
-        if (disconnected) {
+        if (isWebSocketDisconnected()) {
             LOGGER.log(Level.FINER, "Ignoring failure of " + this + " as it got disconnected", throwable);
             return;
         }
-        onWebSocketFailure(throwable);
+        onWebSocketEnded(throwable);
     }
 }

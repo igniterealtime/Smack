@@ -266,6 +266,12 @@ public final class XmppWebSocketTransportModule
         }
 
         @Override
+        protected boolean isStillProcessingPreviousConnection() {
+            final AbstractWebSocket previousWebSocket = websocket;
+            return previousWebSocket != null && previousWebSocket.isReportingWebSocketEnd();
+        }
+
+        @Override
         protected void notifyAboutNewOutgoingElements() {
             final Queue<TopLevelStreamElement> outgoingElementsQueue = connectionInternal.outgoingElementsQueue;
             asyncButOrderedOutgoingElementsQueue.performAsyncButOrdered(outgoingElementsQueue, () -> {
