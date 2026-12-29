@@ -42,17 +42,32 @@ public class PubkeyElementProvider extends ExtensionElementProvider<PubkeyElemen
                     throws XmlPullParserException, IOException, ParseException {
         String dateString = parser.getAttributeValue(null, PubkeyElement.ATTR_DATE);
         Date date = ParserUtils.getDateFromOptionalXep82String(dateString);
+        PubkeyElement.PubkeyDataElement pubkeyDataElement = null;
         while (true) {
-            XmlPullParser.Event tag = parser.next();
-            if (tag == XmlPullParser.Event.START_ELEMENT) {
-                String name = parser.getName();
-                switch (name) {
-                    case PubkeyElement.PubkeyDataElement.ELEMENT:
-                        String base64EncodedOpenPgpPubKey = parser.nextText();
-                        PubkeyElement.PubkeyDataElement pubkeyDataElement = new PubkeyElement.PubkeyDataElement(base64EncodedOpenPgpPubKey);
-                        return new PubkeyElement(pubkeyDataElement, date);
+            XmlPullParser.Event event = parser.next();
+            if (event == XmlPullParser.Event.START_ELEMENT) {
+                int childDepth = parser.getDepth();
+                if (PubkeyElement.PubkeyDataElement.ELEMENT.equals(parser.getName())
+                                && PubkeyElement.NAMESPACE.equals(parser.getNamespace())) {
+                    try {
+                        pubkeyDataElement = new PubkeyElement.PubkeyDataElement(parser.nextText());
+                    } catch (XmlPullParserException e) {
+                        if (parser.getDepth() == childDepth) {
+                            throw e;
+                        }
+                        // The parser is at the start tag of a child element of <data/>. Ignore such a <data/>.
+                    }
                 }
+                ParserUtils.forwardToEndTagOfDepth(parser, childDepth);
+            } else if (event == XmlPullParser.Event.END_ELEMENT && parser.getDepth() == initialDepth) {
+                break;
             }
         }
+
+        if (pubkeyDataElement == null) {
+            // An exception would cost the whole response of the server. Whoever uses the key has to handle malformed ones anyway.
+            pubkeyDataElement = new PubkeyElement.PubkeyDataElement("");
+        }
+        return new PubkeyElement(pubkeyDataElement, date);
     }
 }
