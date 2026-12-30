@@ -18,12 +18,17 @@ package org.jivesoftware.smackx.ox.callback.backup;
 
 import java.util.Set;
 
-import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.jivesoftware.smackx.ox.OpenPgpManager;
 
+import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Callback to let the user decide which key from a backup they want to restore.
+ *
+ * @deprecated this callback is never called.
+ * {@link OpenPgpManager#restoreSecretKeyServerBackup(AskForBackupCodeCallback)} restores all keys of a backup.
  */
+@Deprecated
 public interface SecretKeyRestoreSelectionCallback {
 
     /**

@@ -111,10 +111,10 @@ public class OpenPgpStoreTest extends SmackTestSuite {
      */
 
     @Test
+    @SuppressWarnings("deprecation")
     public void t00_store_protectorGetSet() {
         openPgpStoreInstance1.setKeyRingProtector(new UnprotectedKeysProtector());
         assertNotNull(openPgpStoreInstance1.getKeyRingProtector());
-        // TODO: Test method below
         openPgpStoreInstance1.setSecretKeyPassphraseCallback(new SecretKeyPassphraseCallback() {
             @Override
             public Passphrase onPassphraseNeeded(OpenPgpV4Fingerprint fingerprint) {

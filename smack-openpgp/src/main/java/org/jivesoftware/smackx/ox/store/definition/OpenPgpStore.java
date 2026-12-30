@@ -49,11 +49,13 @@ public interface OpenPgpStore extends OpenPgpKeyStore, OpenPgpMetadataStore, Ope
     SecretKeyRingProtector getKeyRingProtector();
 
     /**
-     * Set a {@link SecretKeyPassphraseCallback} which is called in case we stumble over a secret key for which we have
-     * no passphrase.
+     * Set a {@link SecretKeyPassphraseCallback}, which was intended to be called in case we stumble over a secret key for
+     * which we have no passphrase.
      *
      * @param callback callback. MUST NOT be null.
+     * @deprecated the callback is never called. Use {@link #setKeyRingProtector(SecretKeyRingProtector)} instead.
      */
+    @Deprecated
     void setSecretKeyPassphraseCallback(SecretKeyPassphraseCallback callback);
 
 }

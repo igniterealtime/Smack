@@ -50,7 +50,14 @@ public abstract class AbstractOpenPgpStore implements OpenPgpStore {
     protected final OpenPgpMetadataStore metadataStore;
     protected final OpenPgpTrustStore trustStore;
 
+    /**
+     * The callback set by {@link #setSecretKeyPassphraseCallback(SecretKeyPassphraseCallback)}.
+     *
+     * @deprecated the callback is never called. Use {@link #getKeyRingProtector()} instead.
+     */
+    @Deprecated
     protected SecretKeyPassphraseCallback secretKeyPassphraseCallback;
+
     protected SecretKeyRingProtector unlocker = new UnprotectedKeysProtector();
     protected final Map<BareJid, OpenPgpContact> contacts = new HashMap<>();
 
@@ -92,6 +99,7 @@ public abstract class AbstractOpenPgpStore implements OpenPgpStore {
         return unlocker;
     }
 
+    @Deprecated
     @Override
     public void setSecretKeyPassphraseCallback(SecretKeyPassphraseCallback callback) {
         this.secretKeyPassphraseCallback = callback;
