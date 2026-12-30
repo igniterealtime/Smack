@@ -252,6 +252,20 @@ mavenPublishing {
 	}
 }
 
+// The artifacts of a release must state the commit they were built from.
+if (isReleaseVersion) {
+	// A local variable, since the configuration cache does not allow that
+	// task actions access the project.
+	def gitRevision = gitCommit
+	tasks.withType(PublishToMavenRepository).configureEach {
+		doFirst {
+			if (gitRevision.get() == 'non-git build') {
+				throw new GradleException("Refusing to publish a release without a git revision, use --info to see why it could not be determined")
+			}
+		}
+	}
+}
+
 // Workaround for gpg signatory not supporting the 'required' option
 // See https://github.com/gradle/gradle/issues/5064#issuecomment-381924984
 // Note what we use 'signing.gnupg.keyName' instead of 'signing.keyId'.
