@@ -73,6 +73,7 @@ import org.jivesoftware.smackx.ox.OpenPgpSelf;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
+import org.jivesoftware.smackx.ox.listener.SigncryptElementReceivedListener;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
@@ -363,6 +364,23 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         bob.openPgpManager.setOpenPgpProvider(null);
         providerRemoved.countDown();
         assertEquals("Message 1", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+    }
+
+    @Test
+    public void listenerIsUnregistered() throws InterruptedException, IOException, PGPException {
+        List<SigncryptElement> received = new CopyOnWriteArrayList<>();
+        SigncryptElementReceivedListener listener = (contact, originalMessage, signcryptElement, metadata) ->
+                        received.add(signcryptElement);
+        bob.openPgpManager.registerSigncryptReceivedListener(listener);
+        bob.openPgpManager.unregisterSigncryptElementReceivedListener(listener);
+
+        bob.connection.processStanza(messageFromAlice(alice, bob.jid, bob.jid));
+        bob.connection.processStanza(messageFromAlice(alice, bob.jid, bob.jid));
+        for (int i = 0; i < 2; i++) {
+            assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+        }
+        // The first message was completely processed before the second one.
+        assertTrue(received.isEmpty());
     }
 
     @Test

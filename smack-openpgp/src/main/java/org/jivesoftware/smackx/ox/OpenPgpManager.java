@@ -740,6 +740,9 @@ public final class OpenPgpManager extends Manager {
      * Instead its purpose is to allow easy extension of XEP-0373 for custom OpenPGP profiles such as
      * OpenPGP for XMPP: Instant Messaging.
      *
+     * A listener that references the connection prevents that the connection is garbage collected. Use
+     * {@link #unregisterSigncryptElementReceivedListener(SigncryptElementReceivedListener)} once it is no longer required.
+     *
      * @param listener listener that gets registered
      */
     public void registerSigncryptReceivedListener(SigncryptElementReceivedListener listener) {
@@ -752,7 +755,7 @@ public final class OpenPgpManager extends Manager {
      *
      * @param listener listener that gets unregistered
      */
-    void unregisterSigncryptElementReceivedListener(SigncryptElementReceivedListener listener) {
+    public void unregisterSigncryptElementReceivedListener(SigncryptElementReceivedListener listener) {
         signcryptElementReceivedListeners.remove(listener);
     }
 
