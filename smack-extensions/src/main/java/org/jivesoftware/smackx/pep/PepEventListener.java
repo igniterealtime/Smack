@@ -21,8 +21,34 @@ import org.jivesoftware.smack.packet.Message;
 
 import org.jxmpp.jid.EntityBareJid;
 
+/**
+ * A listener for the events of a PEP node.
+ *
+ * @param <E> the type of the payload.
+ * @see PepManager#addPepEventListener(String, Class, PepEventListener)
+ */
 public interface PepEventListener<E extends ExtensionElement> {
 
+    /**
+     * Called for every published item which has a payload of the expected type.
+     *
+     * @param from the entity whose PEP node published the item.
+     * @param event the payload of the item.
+     * @param id the ID of the item.
+     * @param carrierMessage the message stanza containing the PEP event.
+     */
     void onPepEvent(EntityBareJid from, E event, String id, Message carrierMessage);
+
+    /**
+     * Called for every published item without a payload. Such notifications are sent if the PEP node is configured to not
+     * deliver payloads. The item has to be requested from the node if its payload is of interest. Does nothing by default.
+     *
+     * @param from the entity whose PEP node published the item.
+     * @param id the ID of the item, or <code>null</code> if the notification has none.
+     * @param carrierMessage the message stanza containing the PEP event.
+     * @since 4.5.2
+     */
+    default void onPepEventWithoutPayload(EntityBareJid from, String id, Message carrierMessage) {
+    }
 
 }

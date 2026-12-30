@@ -1,0 +1,1 @@
+Fix `PepManager` failing with a `ClassCastException` if a PEP event contains an item without payload, a retracted item, or a payload unknown to Smack, in which case the remaining items of the event were lost too. The new method `PepEventListener.onPepEventWithoutPayload()` is called for items without payload.
