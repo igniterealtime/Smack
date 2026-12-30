@@ -509,10 +509,8 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     public void malformedMessageIsReported() throws Exception {
         // A key is a valid sequence of OpenPGP packets, but not a valid OpenPGP message.
         byte[] key = alice.self.getAnnouncedPublicKeys().iterator().next().getEncoded();
-        LogRecord warning = assertIsIgnored(messageFromAlice(key));
 
-        assertEquals("Could not decrypt incoming OpenPGP encrypted message", warning.getMessage());
-        assertInstanceOf(PGPException.class, warning.getThrown());
+        assertIsNotDecrypted(messageFromAlice(key), PGPException.class);
     }
 
     /**
@@ -524,25 +522,59 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     public void truncatedMessageIsReported() throws Exception {
         OpenPgpElement element = OpenPgpElement.fromStanza(messageFromAlice(alice, bob.jid, bob.jid));
         byte[] message = Base64.decode(element.getEncryptedBase64MessageContent());
-        LogRecord warning = assertIsIgnored(messageFromAlice(Arrays.copyOf(message, message.length - 30)));
 
-        assertEquals("Could not decrypt incoming OpenPGP encrypted message", warning.getMessage());
-        assertInstanceOf(IOException.class, warning.getThrown());
+        assertIsNotDecrypted(messageFromAlice(Arrays.copyOf(message, message.length - 30)), IOException.class);
     }
 
-    private LogRecord assertIsIgnored(Message message) throws InterruptedException {
-        final LogRecord warning;
-        try (LogRecordCounter warnings = LogRecordCounter.attachTo(OpenPgpManager.class, Level.WARNING)) {
+    /**
+     * The sender chooses the number of signatures, hence this must not cause any further warnings.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void unknownSignaturesDoNotCauseWarnings() throws InterruptedException, IOException, PGPException {
+        try (LogRecordCounter warnings = LogRecordCounter.attachTo(PainlessOpenPgpProvider.class, Level.WARNING)) {
+            assertIsIgnored(messageFromAlice(mallory, bob.jid, bob.jid));
+            assertEquals(0, warnings.getCount());
+        }
+    }
+
+    /**
+     * There must be a single warning per message, as everybody can send such messages. The reason is logged at a lower level.
+     *
+     * @param message the message.
+     * @param reason the type of the exception.
+     * @throws InterruptedException if the thread is interrupted.
+     */
+    private void assertIsNotDecrypted(Message message, Class<? extends Exception> reason) throws InterruptedException {
+        List<LogRecord> records = assertIsIgnored(message);
+
+        assertInstanceOf(reason, records.get(0).getThrown());
+        assertEquals("Ignoring OpenPGP message from alice@example.org: It can not be decrypted",
+                        records.get(1).getMessage());
+    }
+
+    private List<LogRecord> assertIsIgnored(Message message) throws InterruptedException {
+        List<LogRecord> records;
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(OpenPgpManager.class, Level.FINE)) {
             bob.connection.processStanza(message);
 
             // The message is processed asynchronously, and the listeners would be invoked instead of logging a warning.
-            while (warnings.getCount() == 0) {
+            do {
                 assertNull(receivedByBob.poll(20, TimeUnit.MILLISECONDS));
-            }
-            warning = warnings.getRecords().get(0);
+                records = counter.getRecords();
+            } while (records.isEmpty() || !Level.WARNING.equals(records.get(records.size() - 1).getLevel()));
         }
         assertTrue(receivedByBob.isEmpty());
-        return warning;
+
+        // This is the only warning, and it has no stack trace.
+        for (LogRecord record : records.subList(0, records.size() - 1)) {
+            assertEquals(Level.FINE, record.getLevel());
+        }
+        assertNull(records.get(records.size() - 1).getThrown());
+        return records;
     }
 
     private Message messageFromAlice(byte[] openPgpMessage) {

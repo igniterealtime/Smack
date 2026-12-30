@@ -547,7 +547,7 @@ public final class OpenPgpManager extends Manager {
         try {
             openPgpContact.updateKeys(connection(), listElement);
         } catch (Exception e) {
-            LOGGER.log(Level.WARNING, "Could not update contacts keys", e);
+            LOGGER.log(Level.FINE, "Could not update the keys of " + contact, e);
         }
     }
 
@@ -594,7 +594,7 @@ public final class OpenPgpManager extends Manager {
                 }
             }
         }
-        return "Its signed recipients " + contentElement.getTo() + " do not contain " + outerTo;
+        return "Its signed recipients do not contain " + outerTo;
     }
 
     private void incomingMessageListener(final Message message) {
@@ -617,7 +617,7 @@ public final class OpenPgpManager extends Manager {
         try {
             self = new OpenPgpSelf(getJidOrThrow(), provider.getStore());
         } catch (SmackException.NotLoggedInException e) {
-            LOGGER.log(Level.WARNING, "Cannot determine our JID, since we are not logged in.", e);
+            LOGGER.warning("Ignoring OpenPGP message from " + from + ", since we are not logged in");
             return;
         }
 
@@ -645,10 +645,13 @@ public final class OpenPgpManager extends Manager {
 
             contentElement = decrypted.getOpenPgpContentElement();
         } catch (PGPException | IOException e) {
-            LOGGER.log(Level.WARNING, "Could not decrypt incoming OpenPGP encrypted message", e);
+            // Everybody can send such messages, hence do not fill the log with stack traces.
+            LOGGER.log(Level.FINE, "Could not decrypt OpenPGP message", e);
+            LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid() + ": It can not be decrypted");
             return;
         } catch (XmlPullParserException e) {
-            LOGGER.log(Level.WARNING, "Invalid XML content of incoming OpenPGP encrypted message", e);
+            LOGGER.log(Level.FINE, "Invalid content of OpenPGP message", e);
+            LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid() + ": Its content is invalid");
             return;
         }
 
