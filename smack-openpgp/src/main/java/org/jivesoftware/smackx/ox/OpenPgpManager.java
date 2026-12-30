@@ -24,8 +24,11 @@ import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -513,7 +516,8 @@ public final class OpenPgpManager extends Manager {
      * @throws IOException IO is dangerous.
      * @throws SmackException.FeatureNotSupportedException if the server doesn't support the PubSub whitelist access model.
      * @throws PGPException PGP is brittle
-     * @throws MissingOpenPgpKeyException in case we have no OpenPGP key pair to back up.
+     * @throws MissingOpenPgpKeyException in case we have no OpenPGP key pair to back up, or none was selected. An existing
+     * backup is not changed in this case.
      */
     public OpenPgpSecretKeyBackupPassphrase backupSecretKeyToServer(SecretKeyBackupSelectionCallback selectKeyCallback)
             throws InterruptedException, PubSubException.NotALeafNodeException,
@@ -543,7 +547,8 @@ public final class OpenPgpManager extends Manager {
      * @throws IOException IO is dangerous.
      * @throws SmackException.FeatureNotSupportedException if the server doesn't support the PubSub whitelist access model.
      * @throws PGPException PGP is brittle
-     * @throws MissingOpenPgpKeyException in case we have no OpenPGP key pair to back up.
+     * @throws MissingOpenPgpKeyException in case we have no OpenPGP key pair to back up, or none was selected. An existing
+     * backup is not changed in this case.
      */
     public void backupSecretKeyToServer(SecretKeyBackupSelectionCallback selectKeyCallback,
                                         OpenPgpSecretKeyBackupPassphrase passphrase)
@@ -558,12 +563,20 @@ public final class OpenPgpManager extends Manager {
 
         PGPSecretKeyRingCollection secretKeyRings = provider.getStore().getSecretKeysOf(ownJid);
 
+        if (secretKeyRings == null || !secretKeyRings.iterator().hasNext()) {
+            throw new MissingOpenPgpKeyException(ownJid);
+        }
+
         Set<OpenPgpV4Fingerprint> availableKeyPairs = new HashSet<>();
         for (PGPSecretKeyRing ring : secretKeyRings) {
             availableKeyPairs.add(new OpenPgpV4Fingerprint(ring));
         }
 
         Set<OpenPgpV4Fingerprint> selectedKeyPairs = selectKeyCallback.selectKeysToBackup(availableKeyPairs);
+        if (selectedKeyPairs == null || selectedKeyPairs.isEmpty()) {
+            // Do not replace an existing backup with an empty one.
+            throw new MissingOpenPgpKeyException(ownJid);
+        }
 
         SecretkeyElement secretKey = SecretKeyBackupHelper.createSecretkeyElement(provider, ownJid, selectedKeyPairs, passphrase);
 
@@ -587,10 +600,12 @@ public final class OpenPgpManager extends Manager {
     }
 
     /**
-     * Fetch a secret key backup from the server and try to restore a selected secret key from it.
+     * Fetch a secret key backup from the server and restore all secret keys from it. The restored keys are marked as trusted.
+     * A key that can not be imported is skipped, as long as there is another one.
      *
      * @param codeCallback callback for prompting the user to provide the secret backup code.
-     * @return fingerprint of the restored secret key
+     * @return fingerprint of the restored secret key that is used to sign, or of the first restored one, if a key that is not
+     * part of the backup is used to sign.
      *
      * @throws InterruptedException if the thread gets interrupted.
      * @throws PubSubException.NotALeafNodeException if the private node is not a {@link LeafNode}.
@@ -600,7 +615,7 @@ public final class OpenPgpManager extends Manager {
      * @throws InvalidBackupCodeException if the user-provided backup code is invalid.
      * @throws SmackException.NotLoggedInException if we are not logged in
      * @throws IOException IO is dangerous
-     * @throws MissingUserIdOnKeyException if the key that is to be imported is missing a user-id with our jid
+     * @throws MissingUserIdOnKeyException if the keys that are to be imported are missing a user-id with our jid
      * @throws NoBackupFoundException if no secret key backup has been found
      * @throws PGPException in case the restored secret key is damaged.
      */
@@ -618,15 +633,30 @@ public final class OpenPgpManager extends Manager {
 
         OpenPgpSecretKeyBackupPassphrase backupCode = codeCallback.askForBackupCode();
 
-        PGPSecretKeyRing secretKeys = SecretKeyBackupHelper.restoreSecretKeyBackup(backup, backupCode);
-        provider.getStore().importSecretKey(getJidOrThrow(), secretKeys);
-        provider.getStore().importPublicKey(getJidOrThrow(), KeyRingUtils.publicKeyRingFrom(secretKeys));
+        List<OpenPgpV4Fingerprint> restoredKeys = new ArrayList<>();
+        Iterator<PGPSecretKeyRing> iterator = SecretKeyBackupHelper.restoreSecretKeyBackups(backup, backupCode).iterator();
+        while (iterator.hasNext()) {
+            PGPSecretKeyRing secretKeys = iterator.next();
+            try {
+                provider.getStore().importSecretKey(getJidOrThrow(), secretKeys);
+                provider.getStore().importPublicKey(getJidOrThrow(), KeyRingUtils.publicKeyRingFrom(secretKeys));
+            } catch (MissingUserIdOnKeyException | PGPException e) {
+                if (restoredKeys.isEmpty() && !iterator.hasNext()) {
+                    throw e;
+                }
+                LOGGER.log(Level.WARNING, "Could not restore the key " + Long.toHexString(secretKeys.getPublicKey().getKeyID())
+                        + " from the backup", e);
+                continue;
+            }
 
-        // Only create the fingerprint once the key was imported, as the import checks the version of the key.
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
-        getOpenPgpSelf().trust(fingerprint);
+            // Only create the fingerprint once the key was imported, as the import checks the version of the key.
+            OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
+            getOpenPgpSelf().trust(fingerprint);
+            restoredKeys.add(fingerprint);
+        }
 
-        return fingerprint;
+        OpenPgpV4Fingerprint signingKey = getOurFingerprint();
+        return restoredKeys.contains(signingKey) ? signingKey : restoredKeys.get(0);
     }
 
     /*

@@ -30,6 +30,17 @@ public class MissingOpenPgpKeyException extends Exception {
     private final OpenPgpV4Fingerprint fingerprint;
 
     /**
+     * Create a new {@link MissingOpenPgpKeyException} for the case that there is no key at all.
+     *
+     * @param owner {@link BareJid} of the user without a key.
+     */
+    public MissingOpenPgpKeyException(BareJid owner) {
+        super("There is no key of " + owner + ".");
+        this.owner = owner;
+        this.fingerprint = null;
+    }
+
+    /**
      * Create a new {@link MissingOpenPgpKeyException}.
      *
      * @param owner {@link BareJid} of the keys owner.
@@ -60,7 +71,7 @@ public class MissingOpenPgpKeyException extends Exception {
     /**
      * Return the {@link OpenPgpV4Fingerprint} of the missing key.
      *
-     * @return {@link OpenPgpV4Fingerprint} of the missing key.
+     * @return {@link OpenPgpV4Fingerprint} of the missing key, or <code>null</code> if there is no key at all.
      */
     public OpenPgpV4Fingerprint getFingerprint() {
         return fingerprint;

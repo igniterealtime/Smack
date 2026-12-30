@@ -49,6 +49,7 @@ import org.jxmpp.jid.impl.JidCreate;
 import org.pgpainless.PGPainless;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
+@SuppressWarnings("deprecation")
 public class SecretKeyBackupHelperTest extends SmackTestSuite {
 
     private static File basePath;
