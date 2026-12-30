@@ -1,5 +1,9 @@
 pluginManagement {
-    includeBuild('build-logic')
+    // Without a name of its own, the build logic of Smack clashes with the
+    // 'build-logic' of a build which includes Smack.
+    includeBuild('build-logic') {
+        name = 'smack-build-logic'
+    }
 }
 
 // The name of the root project.
