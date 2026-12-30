@@ -45,6 +45,43 @@ cd Smack
 gradle assemble
 ```
 
+# Choosing the Branch
+
+Consider whether your change should go into `master` or into the stable branch before you start, and base your work on that branch.
+The stable branch is the branch with the highest version number, for example `4.5`.
+
+- **Stable branch**: bug fixes, and other changes with a low risk, that do not break the API.
+- **`master`**: everything else, for example new features, changes that break the API, new dependencies, and fixes for code that only exists on `master`.
+
+The stable branch is regularly merged into `master`.
+Therefore, open only one pull request, and select the branch as its base on GitHub, which proposes `master` by default.
+If you are not sure, then use `master`, and mention in the pull request that the change may also be suitable for the stable branch.
+
+# Commit Messages
+
+```
+[core] Reset the reply timeout when reconnecting
+
+Describe the problem first: what happens without this change, and under
+which circumstances. Then describe how the change solves it, and why it
+was solved this way, unless this is obvious.
+
+Fixes SMACK-123.
+```
+
+- Start the subject with the affected component in brackets. This is usually the name of the subproject without `smack-`, for example `[core]` or `[tcp]`, or the feature, for example `[muc]` or `[caps]`. Use `[sinttest]` for the integration tests, and `[build-logic]` or `[build]` for the build. `git log --oneline -- <path>` shows what others used.
+- Write the subject in the imperative mood, start it with a capital letter, and omit the period at its end.
+- Aim for a subject of at most 50 characters, and do not exceed 72. Wrap the body at 72 characters.
+- Separate the subject from the body by an empty line. The body may be omitted if the subject says everything.
+- Explain the *why*. The diff already shows what was changed.
+- Mention the Jira issue at the end of the body, for example `Fixes SMACK-123.`, and not in the subject.
+- Name the section if the change is based on a specification, for example `XEP-0198 § 5`.
+- Give credit with trailers like `Reported-by:` or `Co-authored-by:`.
+
+Every commit should contain one logical change, and has to compile and pass the tests on its own.
+Do not mix changes of the behavior with refactoring or formatting.
+Squash corrections of your own commits, for example after a review, into the commits they belong to.
+
 # Changelog
 
 Do not edit `CHANGELOG.md` directly.
