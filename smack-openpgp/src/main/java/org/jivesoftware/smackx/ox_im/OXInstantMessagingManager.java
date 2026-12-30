@@ -326,6 +326,12 @@ public final class OXInstantMessagingManager extends Manager {
 
     /**
      * Manually decrypt and verify an {@link OpenPgpElement}.
+     * <p>
+     * The message has to be signed by a key of the sender. And it has to be addressed to us, unless the sender is our own
+     * account, for example because this is a copy of a message that was sent by another client. Use
+     * {@link OpenPgpManager#decryptOpenPgpElement(OpenPgpElement, OpenPgpContact)} if you want to process other messages. It
+     * leaves those checks to the caller.
+     * </p>
      *
      * @param element encrypted, signed {@link OpenPgpElement}.
      * @param sender sender of the message.
@@ -333,7 +339,7 @@ public final class OXInstantMessagingManager extends Manager {
      * @return decrypted, verified message
      *
      * @throws SmackException.NotLoggedInException In case we are not logged in (we need our jid to access our keys)
-     * @throws PGPException in case of an PGP error
+     * @throws PGPException in case of an PGP error, or if the message is not signed by the sender or not addressed to us.
      * @throws IOException in case of an IO error (reading keys, streams etc)
      * @throws XmlPullParserException in case that the content of the {@link OpenPgpElement} is not a valid
      * {@link OpenPgpContentElement} or broken XML.
@@ -347,8 +353,26 @@ public final class OXInstantMessagingManager extends Manager {
         if (decrypted.getState() != OpenPgpMessage.State.signcrypt) {
             throw new IllegalArgumentException("Decrypted message does appear to not be an OX message. (State: " + decrypted.getState() + ")");
         }
+        if (!decrypted.getMetadata().isVerified()) {
+            throw new PGPException("The message is not signed by a key of " + sender.getJid());
+        }
+
+        BareJid ourJid = openPgpManager.getJidOrThrow();
+        Set<? extends Jid> recipients = decrypted.getOpenPgpContentElement().getTo();
+        if (!sender.getJid().equals(ourJid) && !containsBareJid(recipients, ourJid)) {
+            throw new PGPException("The signed recipients " + recipients + " of the message do not contain " + ourJid);
+        }
 
         return decrypted;
+    }
+
+    private static boolean containsBareJid(Set<? extends Jid> jids, BareJid bareJid) {
+        for (Jid jid : jids) {
+            if (jid.asBareJid().equals(bareJid)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

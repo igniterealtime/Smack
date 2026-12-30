@@ -1,0 +1,1 @@
+`OXInstantMessagingManager.decryptAndVerify()` now throws a `PGPException` if the message is not signed by the sender, or if it is addressed to someone else. Use `OpenPgpManager.decryptOpenPgpElement()` to process such messages.

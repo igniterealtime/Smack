@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -189,6 +190,29 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         } finally {
             ProviderManager.removeExtensionProvider(probe.getElementName(), probe.getNamespace());
         }
+    }
+
+    @Test
+    public void decryptAndVerifyChecksSignerAndRecipient()
+                    throws IOException, NotLoggedInException, PGPException, XmlPullParserException {
+        BareJid carol = JidCreate.entityBareFrom("carol@example.org");
+
+        OpenPgpMessage message = decryptAndVerify(alice, messageFromAlice(alice, bob.jid, bob.jid));
+        assertEquals(BODY, getBody((SigncryptElement) message.getOpenPgpContentElement()));
+        assertThrows(PGPException.class, () -> decryptAndVerify(alice, messageFromAlice(mallory, bob.jid, bob.jid)));
+        assertThrows(PGPException.class, () -> decryptAndVerify(alice, messageFromAlice(alice, carol, bob.jid)));
+
+        // Another client of Bob sent this message.
+        Message ownMessage = message(bob, bob, carol, carol, BODY);
+        message = decryptAndVerify(bob, ownMessage);
+        assertEquals(BODY, getBody((SigncryptElement) message.getOpenPgpContentElement()));
+        assertThrows(PGPException.class, () -> decryptAndVerify(bob, messageFromAlice(alice, bob.jid, bob.jid)));
+    }
+
+    private OpenPgpMessage decryptAndVerify(User sender, Message message)
+                    throws IOException, NotLoggedInException, PGPException, XmlPullParserException {
+        return OXInstantMessagingManager.getInstanceFor(bob.connection).decryptAndVerify(
+                        OpenPgpElement.fromStanza(message), bob.openPgpManager.getOpenPgpContact(sender.jid));
     }
 
     /**

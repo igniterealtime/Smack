@@ -83,6 +83,7 @@ import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
+import org.pgpainless.decryption_verification.OpenPgpMetadata;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 import org.pgpainless.key.util.KeyRingUtils;
@@ -552,6 +553,10 @@ public final class OpenPgpManager extends Manager {
 
     /**
      * Decrypt and or verify an {@link OpenPgpElement} and return the decrypted {@link OpenPgpMessage}.
+     * <p>
+     * This method also returns messages which are not signed by the sender, or are addressed to someone else. It is up to the
+     * caller to check {@link OpenPgpMetadata#isVerified()} and {@link OpenPgpContentElement#getTo()}.
+     * </p>
      *
      * @param element {@link OpenPgpElement} containing the message.
      * @param sender {@link OpenPgpContact} who sent the message.
