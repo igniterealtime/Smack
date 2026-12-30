@@ -27,7 +27,6 @@ import java.util.Map;
 import org.jivesoftware.smack.util.Objects;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
-import org.jivesoftware.smackx.ox.callback.SecretKeyPassphraseCallback;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpKeyStore;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpMetadataStore;
@@ -49,14 +48,6 @@ public abstract class AbstractOpenPgpStore implements OpenPgpStore {
     protected final OpenPgpKeyStore keyStore;
     protected final OpenPgpMetadataStore metadataStore;
     protected final OpenPgpTrustStore trustStore;
-
-    /**
-     * The callback set by {@link #setSecretKeyPassphraseCallback(SecretKeyPassphraseCallback)}.
-     *
-     * @deprecated the callback is never called. Use {@link #getKeyRingProtector()} instead.
-     */
-    @Deprecated
-    protected SecretKeyPassphraseCallback secretKeyPassphraseCallback;
 
     protected SecretKeyRingProtector unlocker = new UnprotectedKeysProtector();
     protected final Map<BareJid, OpenPgpContact> contacts = new HashMap<>();
@@ -97,12 +88,6 @@ public abstract class AbstractOpenPgpStore implements OpenPgpStore {
     @Override
     public SecretKeyRingProtector getKeyRingProtector() {
         return unlocker;
-    }
-
-    @Deprecated
-    @Override
-    public void setSecretKeyPassphraseCallback(SecretKeyPassphraseCallback callback) {
-        this.secretKeyPassphraseCallback = callback;
     }
 
     /*

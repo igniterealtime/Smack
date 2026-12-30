@@ -41,7 +41,6 @@ import java.util.Set;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.StringUtils;
 
-import org.jivesoftware.smackx.ox.callback.SecretKeyPassphraseCallback;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore;
@@ -61,7 +60,6 @@ import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.UnprotectedKeysProtector;
-import org.pgpainless.util.Passphrase;
 
 @RunWith(Parameterized.class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
@@ -111,16 +109,9 @@ public class OpenPgpStoreTest extends SmackTestSuite {
      */
 
     @Test
-    @SuppressWarnings("deprecation")
     public void t00_store_protectorGetSet() {
         openPgpStoreInstance1.setKeyRingProtector(new UnprotectedKeysProtector());
         assertNotNull(openPgpStoreInstance1.getKeyRingProtector());
-        openPgpStoreInstance1.setSecretKeyPassphraseCallback(new SecretKeyPassphraseCallback() {
-            @Override
-            public Passphrase onPassphraseNeeded(OpenPgpV4Fingerprint fingerprint) {
-                return null;
-            }
-        });
     }
 
     /*

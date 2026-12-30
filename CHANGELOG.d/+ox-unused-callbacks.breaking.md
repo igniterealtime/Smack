@@ -1,0 +1,1 @@
+Remove `SecretKeyRestoreSelectionCallback`, `SecretKeyPassphraseCallback` and `OpenPgpStore.setSecretKeyPassphraseCallback()`, which were never called. Use `OpenPgpStore.setKeyRingProtector()` to provide the passphrases of the secret OpenPGP keys.
