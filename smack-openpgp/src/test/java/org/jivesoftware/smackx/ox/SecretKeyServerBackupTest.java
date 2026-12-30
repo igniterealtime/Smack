@@ -114,6 +114,23 @@ public class SecretKeyServerBackupTest extends SmackTestSuite {
     }
 
     @Test
+    public void nodeDeletedByOtherClientIsCreatedAgainTest() throws SmackException, IOException, XMPPException,
+                    InterruptedException, PGPException, NoSuchAlgorithmException, NoSuchProviderException,
+                    InvalidAlgorithmParameterException, MissingUserIdOnKeyException, MissingOpenPgpKeyException {
+        importKey();
+        manager.backupSecretKeyToServer(availableKeys -> availableKeys);
+        connection.takeRequests();
+        manager.backupSecretKeyToServer(availableKeys -> availableKeys);
+        assertEquals(Arrays.asList("configuration " + NODE, "publish " + NODE), connection.takeRequests());
+
+        connection.nodes.remove(NODE);
+        manager.backupSecretKeyToServer(availableKeys -> availableKeys);
+        assertEquals(Arrays.asList("configuration " + NODE, "info " + NODE, "create " + NODE, "configuration " + NODE,
+                        "publish " + NODE), connection.takeRequests());
+        assertEquals("whitelist", connection.getAccessModel(NODE));
+    }
+
+    @Test
     public void restoringDoesNotCreateNodeTest() {
         assertNoBackup();
         assertFalse(connection.nodes.containsKey(NODE));

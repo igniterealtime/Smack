@@ -151,12 +151,14 @@ final class PepTestConnection extends DummyConnection {
             accessModels.put(node, accessModel != null ? accessModel : "presence");
             return "";
         } else if (xml.contains("<configure ")) {
+            requests.add((request.getType() == IQ.Type.set ? "configure " : "configuration ") + node);
+            if (!nodes.containsKey(node)) {
+                return "item-not-found";
+            }
             if (request.getType() == IQ.Type.set) {
-                requests.add("configure " + node);
                 accessModels.put(node, find("access_model.*?<value>(.*?)</value>", xml));
                 return "";
             }
-            requests.add("configuration " + node);
             return "<pubsub xmlns='http://jabber.org/protocol/pubsub#owner'><configure node='" + node
                             + "'><x xmlns='jabber:x:data' type='form'><field var='FORM_TYPE' type='hidden'>"
                             + "<value>http://jabber.org/protocol/pubsub#node_config</value></field>"

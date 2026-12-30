@@ -170,6 +170,30 @@ public class OwnKeyTest extends SmackTestSuite {
     }
 
     @Test
+    public void nodesDeletedByOtherClientAreCreatedAgainTest() throws SmackException, XMPPException, InterruptedException,
+                    IOException, PGPException, NoSuchAlgorithmException, NoSuchProviderException,
+                    InvalidAlgorithmParameterException {
+        manager.announceSupportAndPublish();
+        String keyNode = getKeyNode(manager.getOurFingerprint());
+
+        for (List<String> deletedNodes : Arrays.asList(Collections.singletonList(keyNode),
+                        Collections.singletonList(PUBLIC_KEYS), Arrays.asList(keyNode, PUBLIC_KEYS))) {
+            connection.nodes.keySet().removeAll(deletedNodes);
+            manager.announceSupportAndPublish();
+            assertEquals(new HashSet<>(Arrays.asList(keyNode, PUBLIC_KEYS)), connection.nodes.keySet());
+            assertEquals("open", connection.getAccessModel(keyNode));
+            assertEquals("open", connection.getAccessModel(PUBLIC_KEYS));
+            assertEquals(Collections.singleton(manager.getOurFingerprint()),
+                            OpenPgpPubSubUtil.fetchPubkeysList(connection).getMetadata().keySet());
+
+            connection.takeRequests();
+            manager.announceSupportAndPublish();
+            assertEquals(Arrays.asList("items " + keyNode, "configuration " + keyNode, "items " + keyNode,
+                            "configuration " + PUBLIC_KEYS, "items " + PUBLIC_KEYS), connection.takeRequests());
+        }
+    }
+
+    @Test
     public void changedKeyIsPublishedTest() throws SmackException, XMPPException, InterruptedException, IOException,
                     PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException,
                     MissingUserIdOnKeyException, ParseException {

@@ -157,8 +157,7 @@ public class OpenPgpPubSubUtil {
 
         // Check if everything our version of the key contains is available at data node
         // If not, publish key to data node
-        LeafNode keyNode = pm.getOrCreateLeafNode(keyNodeName);
-        changeAccessModelIfNecessary(keyNode, AccessModel.open);
+        LeafNode keyNode = getOrCreateNode(pm, keyNodeName, AccessModel.open);
         PubkeyElement publishedKey = getPayload(keyNode, PubkeyElement.class);
         PubkeyElement changedKey = addChanges(publishedKey, pubkeyElement, fingerprint);
         if (changedKey == null) {
@@ -169,8 +168,7 @@ public class OpenPgpPubSubUtil {
         }
 
         // Fetch IDs from metadata node
-        LeafNode metadataNode = pm.getOrCreateLeafNode(PEP_NODE_PUBLIC_KEYS);
-        changeAccessModelIfNecessary(metadataNode, AccessModel.open);
+        LeafNode metadataNode = getOrCreateNode(pm, PEP_NODE_PUBLIC_KEYS, AccessModel.open);
         PublicKeysListElement publishedList = getPayload(metadataNode, PublicKeysListElement.class);
 
         PublicKeysListElement.Builder builder = PublicKeysListElement.builder();
@@ -465,10 +463,41 @@ public class OpenPgpPubSubUtil {
             throw new SmackException.FeatureNotSupportedException("http://jabber.org/protocol/pubsub#access-whitelist");
         }
         PubSubManager pm = PepManager.getInstanceFor(connection).getPepPubSubManager();
-        LeafNode secretKeyNode = getOrCreateSecretKeyNode(pm);
-        OpenPgpPubSubUtil.changeAccessModelIfNecessary(secretKeyNode, AccessModel.whitelist);
+        LeafNode secretKeyNode = getOrCreateNode(pm, PEP_NODE_SECRET_KEY, AccessModel.whitelist);
 
         secretKeyNode.publish(new PayloadItem<>(element));
+    }
+
+    /**
+     * Get one of our nodes, and ensure that it exists and has the given access model.
+     *
+     * @param pm the PubSub manager of our PEP service.
+     * @param nodeName the name of the node.
+     * @param accessModel the access model.
+     * @return the node.
+     *
+     * @throws InterruptedException if the thread gets interrupted.
+     * @throws PubSubException.NotALeafNodeException if the node is not a {@link LeafNode}.
+     * @throws XMPPException.XMPPErrorException in case of an XMPP protocol error.
+     * @throws SmackException.NotConnectedException if we are not connected.
+     * @throws SmackException.NoResponseException if the server doesn't respond.
+     */
+    private static LeafNode getOrCreateNode(PubSubManager pm, String nodeName, AccessModel accessModel)
+            throws InterruptedException, PubSubException.NotALeafNodeException, XMPPException.XMPPErrorException,
+            SmackException.NotConnectedException, SmackException.NoResponseException {
+        boolean isSecretKeyNode = PEP_NODE_SECRET_KEY.equals(nodeName);
+        LeafNode node = isSecretKeyNode ? getOrCreateSecretKeyNode(pm) : pm.getOrCreateLeafNode(nodeName);
+        try {
+            changeAccessModelIfNecessary(node, accessModel);
+        } catch (XMPPException.XMPPErrorException e) {
+            if (e.getStanzaError().getCondition() != StanzaError.Condition.item_not_found) {
+                throw e;
+            }
+            // The PubSubManager still knew a node that was deleted by another client. Now it looks the node up again.
+            node = isSecretKeyNode ? getOrCreateSecretKeyNode(pm) : pm.getOrCreateLeafNode(nodeName);
+            changeAccessModelIfNecessary(node, accessModel);
+        }
+        return node;
     }
 
     private static LeafNode getOrCreateSecretKeyNode(PubSubManager pm)
