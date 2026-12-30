@@ -19,8 +19,68 @@ def readVersionFile() {
 }
 def version = readVersionFile()
 gradle.ext.set('version', version)
+
+// Determines the output of 'git describe'. Git must not be started while
+// the projects are configured: this is not compatible with Gradle's
+// configuration cache, and an error as of Gradle 11.
+abstract class GitCommitValueSource implements ValueSource<String, Parameters> {
+	interface Parameters extends ValueSourceParameters {
+		DirectoryProperty getDirectory()
+	}
+
+	@javax.inject.Inject
+	abstract ExecOperations getExecOperations()
+
+	@Override
+	String obtain() {
+		def logger = org.gradle.api.logging.Logging.getLogger(GitCommitValueSource)
+		def directory = parameters.directory.get().asFile
+		// Without this, a source tree without .git that lies in another
+		// repository would get the description of that repository.
+		if (!new File(directory, '.git').exists()) {
+			logger.info("No git revision, as there is no .git in {}", directory)
+			return "non-git build"
+		}
+
+		def stdout = new ByteArrayOutputStream()
+		def stderr = new ByteArrayOutputStream()
+		try {
+			def result = execOperations.exec {
+				it.workingDir = directory
+				it.commandLine 'git', 'describe', '--always', '--tags', '--dirty=+'
+				it.standardOutput = stdout
+				it.errorOutput = stderr
+				it.ignoreExitValue = true
+			}
+			if (result.exitValue != 0) {
+				logger.info("'git describe' in {} failed with exit status {}: {}", directory, result.exitValue, stderr.toString().trim())
+				return "non-git build"
+			}
+		} catch (Exception e) {
+			// For example because git is not installed.
+			logger.info("Could not run 'git describe' in {}", directory, e)
+			return "non-git build"
+		}
+
+		def gitCommit = stdout.toString().trim()
+		assert !gitCommit.isEmpty()
+		gitCommit
+	}
+}
+
+// A provider, so that git only runs if a task needs the result, and a
+// single one for all projects instead of one per project. With the
+// configuration cache, Gradle also runs git to check whether the cache
+// entry is still valid.
+def gitCommit = providers.of(GitCommitValueSource) {
+	parameters {
+		directory = rootDir
+	}
+}
+
 gradle.beforeProject { project ->
     project.version = gradle.ext.version
+    project.ext.gitCommit = gitCommit
 }
 
 include 'smack-core',

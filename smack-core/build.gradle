@@ -46,22 +46,34 @@ dependencies {
 	testFixturesApi "com.google.guava:guava:${guavaVersion}"
 }
 
-class CreateFileTask extends DefaultTask {
+abstract class CreateVersionResource extends DefaultTask {
 	@Input
-	String fileContent
+	abstract Property<String> getVersion()
+
+	// The output of 'git describe' as a provider, see settings.gradle.
+	@Input
+	abstract Property<String> getGitCommit()
+
+	// Not a property, so that this is the date of the build, also if the
+	// configuration cache is reused.
+	@Input
+	String getBuiltDate() {
+		new java.text.SimpleDateFormat("yyyy-MM-dd").format(new Date())
+	}
 
 	@OutputFile
-	File outputFile
+	abstract RegularFileProperty getOutputFile()
 
 	@TaskAction
 	def createFile() {
-		outputFile.text = fileContent
+		outputFile.get().asFile.text = version.get() + ' (' + gitCommit.get() + ' ' + builtDate + ')'
 	}
 }
 
-task createVersionResource(type: CreateFileTask) {
-	fileContent = version + ' (' + gitCommit + ' ' + builtDate + ')'
-	outputFile = new File(projectDir, 'src/main/resources/org.jivesoftware.smack/version')
+task createVersionResource(type: CreateVersionResource) {
+	version = project.version
+	gitCommit = project.gitCommit
+	outputFile = layout.projectDirectory.file('src/main/resources/org.jivesoftware.smack/version')
 }
 
 processResources.dependsOn(createVersionResource)

@@ -21,12 +21,10 @@ plugins {
 
 ext {
 	isSnapshot = version.endsWith('-SNAPSHOT')
-	gitCommit = getGitCommit()
 	rootConfigDir = new File(rootDir, 'config')
 	isReleaseVersion = !isSnapshot
 	isContinuousIntegrationEnvironment = Boolean.parseBoolean(System.getenv('CI'))
 	signingRequired = !(isSnapshot || isContinuousIntegrationEnvironment)
-	builtDate = (new java.text.SimpleDateFormat("yyyy-MM-dd")).format(new Date())
 	oneLineDesc = 'An Open Source XMPP (Jabber) client library'
 
 	jxmppVersion = '[1.1.1, 1.1.999]'
@@ -139,6 +137,7 @@ jar {
 	manifest {
 		attributes(
 			'Implementation-Version': version,
+			// The output of 'git describe' as a provider, see settings.gradle.
 			'Implementation-GitRevision': gitCommit,
 			'Built-JDK': System.getProperty('java.version'),
 			'Built-Gradle': gradle.gradleVersion,
@@ -295,17 +294,3 @@ task copyJavadocDocFiles(type: Copy) {
 	include '**/doc-files/*.*'
 }
 javadoc.dependsOn copyJavadocDocFiles
-
-def getGitCommit() {
-	def projectDirFile = new File("$projectDir")
-
-	def cmd = 'git describe --always --tags --dirty=+'
-	def proc = cmd.execute(null, projectDirFile)
-
-	def exitStatus = proc.waitFor()
-	if (exitStatus != 0) return "non-git build"
-
-	def gitCommit = proc.text.trim()
-	assert !gitCommit.isEmpty()
-	gitCommit
-}
