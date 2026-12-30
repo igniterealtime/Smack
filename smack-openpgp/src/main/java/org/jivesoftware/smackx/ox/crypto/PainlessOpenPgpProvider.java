@@ -243,13 +243,19 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         if (announcedPublicKeys == null) {
             try {
                 sender.updateKeys(connection);
-                announcedPublicKeys = sender.getAnnouncedPublicKeys();
-            } catch (NotALeafNodeException | NotAPubSubNodeException | XMPPErrorException e) {
-                // The sender has no keys, hence the message has no verified signature.
+            } catch (NotALeafNodeException | NotAPubSubNodeException | XMPPErrorException | IOException e) {
+                // The sender has no keys, or announces invalid ones. This does not matter if the message is not signed.
                 LOGGER.log(Level.FINE, "Could not fetch the keys of " + sender.getJid(), e);
-            } catch (InterruptedException | NotConnectedException | NoResponseException e) {
+            } catch (NotConnectedException | NoResponseException e) {
+                if (sender.getAnyPublicKeys() == null) {
+                    throw new PGPException("Abort decryption due to lack of keys", e);
+                }
+                LOGGER.log(Level.FINE, "Could not fetch the keys of " + sender.getJid(), e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 throw new PGPException("Abort decryption due to lack of keys", e);
             }
+            announcedPublicKeys = sender.getAnnouncedPublicKeys();
         }
 
         final PGPPublicKeyRingCollection announcedKeys = announcedPublicKeys;
@@ -275,11 +281,21 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                     return ring;
                 }
 
-                try {
-                    if (updateKeys) {
-                        updateKeys = false;
+                if (updateKeys) {
+                    updateKeys = false;
+                    try {
                         sender.updateKeys(connection);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        LOGGER.log(Level.FINE, "Interrupted while fetching the keys of " + sender.getJid(), e);
+                    } catch (NotALeafNodeException | NotAPubSubNodeException | NotConnectedException | NoResponseException
+                            | XMPPErrorException | IOException e) {
+                        LOGGER.log(Level.FINE, "Could not fetch the keys of " + sender.getJid(), e);
                     }
+                }
+
+                // Also use the keys in the store if they could not be updated, no matter which signature is the first one.
+                try {
                     if (anyKeys == null) {
                         anyKeys = sender.getAnyPublicKeys();
                     }
@@ -287,9 +303,8 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                     // For example, the User ID could have been revoked. Then the key is no longer one of the sender.
                     return unannouncedRing != null && OpenPgpKeyUtil.hasUserIdOf(unannouncedRing, sender.getJid())
                             ? unannouncedRing : null;
-                } catch (InterruptedException | NotALeafNodeException | NotAPubSubNodeException | NotConnectedException
-                        | NoResponseException | XMPPErrorException | IOException | PGPException e) {
-                    LOGGER.log(Level.WARNING, "Cannot fetch missing key " + keyId, e);
+                } catch (IOException | PGPException e) {
+                    LOGGER.log(Level.WARNING, "Cannot read the stored keys of " + sender.getJid(), e);
                     return null;
                 }
             }

@@ -40,6 +40,7 @@ import java.util.Map;
 
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.SmackException;
+import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Message;
@@ -494,6 +495,68 @@ public class ReceivedMessageTest extends SmackTestSuite {
         return decrypt(message, sender).getMetadata().isVerified();
     }
 
+    /**
+     * Alice signs with a key that is stored, but not announced, and nobody answers the attempt to update her keys.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws MissingUserIdOnKeyException if a key can not be imported.
+     * @throws PGPException if a message can not be created or processed.
+     */
+    @Test
+    public void storedKeysAreUsedIfUpdateFailsTest() throws IOException, MissingUserIdOnKeyException, PGPException {
+        store.setAnnouncedFingerprintsOf(ALICE, Collections.emptyMap());
+        assertTrue(isVerified(ALICE, alice, now));
+
+        learnKey(ALICE, OpenPgpPackets.generateKey(ALICE, new Date(now.getTime() - DAY), 0));
+        assertTrue(isVerified(ALICE, alice, now));
+
+        // The result must not depend on the order of the signatures.
+        byte[] content = signcrypt();
+        byte[] signature = signature(alice, content, now);
+        byte[] unknownSignature = signature(OpenPgpPackets.generateKey(ALICE, new Date(now.getTime() - DAY), 0), content,
+                now);
+        assertTrue(decrypt(encryptToBob(concat(signature, unknownSignature, literalData(content))), ALICE)
+                .getMetadata().isVerified());
+        assertTrue(decrypt(encryptToBob(concat(unknownSignature, signature, literalData(content))), ALICE)
+                .getMetadata().isVerified());
+    }
+
+    @Test
+    public void unsignedMessageIsDecryptedIfKeyListIsInvalidTest() throws IOException, PGPException {
+        BareJid carol = JidCreate.entityBareFromOrThrowUnchecked("carol@example.org");
+        OpenPgpContact sender = new OpenPgpContact(carol, store) {
+            @Override
+            public void updateKeys(XMPPConnection connection) throws IOException {
+                throw new IOException("Too many keys");
+            }
+        };
+
+        OpenPgpMessage message = decrypt(encryptToBob(literalData(signcrypt())), sender);
+        assertTrue(message.getMetadata().isEncrypted());
+        assertFalse(message.getMetadata().isSigned());
+        // There is no answer.
+        assertThrows(PGPException.class, () -> decrypt(encryptToBob(literalData(signcrypt())), carol));
+    }
+
+    @Test
+    public void interruptFlagIsKeptTest() throws IOException, PGPException {
+        OpenPgpContact sender = new OpenPgpContact(ALICE, store) {
+            @Override
+            public void updateKeys(XMPPConnection connection) throws InterruptedException {
+                throw new InterruptedException();
+            }
+        };
+        byte[] content = signcrypt();
+        byte[] message = encryptToBob(concat(signature(mallory, content, now), literalData(content)));
+
+        assertFalse(decrypt(message, sender).getMetadata().isVerified());
+        assertTrue(Thread.interrupted());
+
+        store.setAnnouncedFingerprintsOf(ALICE, Collections.emptyMap());
+        assertThrows(PGPException.class, () -> decrypt(message, sender));
+        assertTrue(Thread.interrupted());
+    }
+
     private void learnKey(BareJid owner, PGPSecretKeyRing key)
             throws IOException, MissingUserIdOnKeyException, PGPException {
         learnCertificate(owner, key.toCertificate());
@@ -522,8 +585,12 @@ public class ReceivedMessageTest extends SmackTestSuite {
     }
 
     private OpenPgpMessage decrypt(byte[] message, BareJid sender) throws IOException, PGPException {
+        return decrypt(message, store.getOpenPgpContact(sender));
+    }
+
+    private OpenPgpMessage decrypt(byte[] message, OpenPgpContact sender) throws IOException, PGPException {
         return new PainlessOpenPgpProvider(store).decryptAndOrVerify(connection,
                 new OpenPgpElement(Base64.encodeToString(message)),
-                new OpenPgpSelf(BOB, store), store.getOpenPgpContact(sender));
+                new OpenPgpSelf(BOB, store), sender);
     }
 }
