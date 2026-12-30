@@ -114,18 +114,16 @@ public abstract class OpenPgpContentElement implements ExtensionElement {
     /**
      * Returns the first extension of this stanza that has the given namespace.
      * <p>
-     * When possible, use {@link #getExtension(String, String)} instead. Elements which do not implement
-     * {@link ExtensionElement}, for example chat states, are not returned by this method, use {@link #getExtensions()}
-     * to retrieve those.
+     * When possible, use {@link #getExtension(String, String)} instead.
      * </p>
      *
      * @param namespace the namespace of the extension that is desired.
      * @return the stanza extension with the given namespace.
      */
-    public ExtensionElement getExtension(String namespace) {
+    public XmlElement getExtension(String namespace) {
         for (XmlElement element : getExtensions()) {
-            if (element instanceof ExtensionElement && element.getNamespace().equals(namespace)) {
-                return (ExtensionElement) element;
+            if (element.getNamespace().equals(namespace)) {
+                return element;
             }
         }
         return null;
@@ -133,35 +131,24 @@ public abstract class OpenPgpContentElement implements ExtensionElement {
 
     /**
      * Returns the first extension that matches the specified element name and
-     * namespace, or <code>null</code> if it doesn't exist. If the provided elementName is null,
-     * only the namespace is matched. Extensions are
-     * are arbitrary XML elements in standard XMPP stanzas.
-     * <p>
-     * Elements which do not implement {@link ExtensionElement}, for example chat states, are not returned by this
-     * method, use {@link #getExtensions(String, String)} to retrieve those.
-     * </p>
+     * namespace, or <code>null</code> if it doesn't exist. Extensions are
+     * arbitrary XML elements in standard XMPP stanzas.
      *
-     * @param elementName the XML element name of the extension. (May be null)
+     * @param elementName the XML element name of the extension.
      * @param namespace the XML element namespace of the extension.
-     * @param <PE> type of the ExtensionElement.
+     * @param <E> type of the element.
      * @return the extension, or <code>null</code> if it doesn't exist.
      */
     @SuppressWarnings({"unchecked", "TypeParameterUnusedInFormals"})
-    public <PE extends ExtensionElement> PE getExtension(String elementName, String namespace) {
+    public <E extends XmlElement> E getExtension(String elementName, String namespace) {
         if (namespace == null) {
             return null;
         }
         QName key = new QName(namespace, elementName);
-        XmlElement packetExtension;
         synchronized (payload) {
-            packetExtension = payload.getFirst(key);
+            return (E) payload.getFirst(key);
         }
-        if (!(packetExtension instanceof ExtensionElement)) {
-            return null;
-        }
-        return (PE) packetExtension;
     }
-
 
     @Override
     public String getNamespace() {

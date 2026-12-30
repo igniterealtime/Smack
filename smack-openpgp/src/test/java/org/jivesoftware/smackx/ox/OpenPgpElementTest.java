@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
@@ -378,9 +379,10 @@ public class OpenPgpElementTest extends SmackTestSuite {
         assertEquals(1, chatStates.size());
         assertInstanceOf(ChatStateExtension.class, chatStates.get(0));
 
-        assertNull(parsed.getExtension(ChatStateExtension.NAMESPACE));
-        ExtensionElement chatState = parsed.getExtension("active", ChatStateExtension.NAMESPACE);
-        assertNull(chatState);
+        assertSame(chatStates.get(0), parsed.getExtension(ChatStateExtension.NAMESPACE));
+        ChatStateExtension chatState = parsed.getExtension("active", ChatStateExtension.NAMESPACE);
+        assertSame(chatStates.get(0), chatState);
+        assertNull(parsed.getExtension("composing", ChatStateExtension.NAMESPACE));
     }
 
     @ParameterizedTest
