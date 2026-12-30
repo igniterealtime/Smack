@@ -22,6 +22,7 @@ import static org.jivesoftware.smackx.ox.OpenPgpPackets.encrypt;
 import static org.jivesoftware.smackx.ox.OpenPgpPackets.literalData;
 import static org.jivesoftware.smackx.ox.OpenPgpPackets.onePassSignature;
 import static org.jivesoftware.smackx.ox.OpenPgpPackets.signature;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
@@ -49,6 +51,7 @@ import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
+import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpContentElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
@@ -131,9 +134,15 @@ public class ReceivedMessageTest extends SmackTestSuite {
                 signature(alice, content, now));
 
         for (byte[] packets : Arrays.asList(signed, onePassSigned, compress(signed), compress(onePassSigned))) {
-            OpenPgpMessage message = decrypt(encryptToBob(packets), ALICE);
+            PainlessOpenPgpMessage message = decrypt(encryptToBob(packets), ALICE);
             assertEquals(OpenPgpMessage.State.signcrypt, message.getState());
             assertTrue(message.getMetadata().isVerifiedSigned());
+
+            assertArrayEquals(content, message.getContentBytes());
+            assertEquals(1, message.getVerifiedSignatures().size());
+            OpenPgpSignatureInfo signature = message.getVerifiedSignatures().get(0);
+            assertEquals(new OpenPgpV4Fingerprint(alice).toString(), signature.getCertificateFingerprint());
+            assertEquals(now.toInstant().truncatedTo(ChronoUnit.SECONDS), signature.getCreationTime());
         }
     }
 
@@ -286,7 +295,7 @@ public class ReceivedMessageTest extends SmackTestSuite {
         assertNull(store.getSecretKeysOf(BOB));
 
         byte[] content = bytes(new SignElement(Collections.singleton(BOB), now, payload()));
-        OpenPgpMessage message = decrypt(concat(signature(alice, content, now), literalData(content)), ALICE);
+        PainlessOpenPgpMessage message = decrypt(concat(signature(alice, content, now), literalData(content)), ALICE);
         assertEquals(OpenPgpMessage.State.sign, message.getState());
         assertTrue(message.getMetadata().isVerifiedSigned());
 
@@ -405,7 +414,7 @@ public class ReceivedMessageTest extends SmackTestSuite {
         announced.put(new OpenPgpV4Fingerprint(currentKey), now);
         store.setAnnouncedFingerprintsOf(carol, announced);
         byte[] content = signcrypt();
-        OpenPgpMessage message = decrypt(encryptToBob(concat(signature(expiredKey, content, now),
+        PainlessOpenPgpMessage message = decrypt(encryptToBob(concat(signature(expiredKey, content, now),
                 signature(currentKey, content, now), literalData(content))), carol);
         assertEquals(OpenPgpMessage.State.signcrypt, message.getState());
         assertTrue(message.getMetadata().isVerifiedSignedBy(currentKey.toCertificate()));
@@ -550,7 +559,7 @@ public class ReceivedMessageTest extends SmackTestSuite {
                     return new PGPPublicKeyRingCollection(Collections.singletonList(certificate));
                 }
             };
-            OpenPgpMessage decrypted = new PainlessOpenPgpProvider(store).decryptAndOrVerify(connection,
+            PainlessOpenPgpMessage decrypted = new PainlessOpenPgpProvider(store).decryptAndOrVerify(connection,
                     new OpenPgpElement(Base64.encodeToString(message)), new OpenPgpSelf(BOB, store), sender);
             assertEquals(!certificate.equals(expiredCertificate), decrypted.getMetadata().isVerifiedSigned());
         }
@@ -598,7 +607,7 @@ public class ReceivedMessageTest extends SmackTestSuite {
             }
         };
 
-        OpenPgpMessage message = decrypt(encryptToBob(literalData(signcrypt())), sender);
+        PainlessOpenPgpMessage message = decrypt(encryptToBob(literalData(signcrypt())), sender);
         assertTrue(message.getMetadata().isEncrypted());
         assertFalse(message.getMetadata().getHasSignature());
         // There is no answer.
@@ -651,13 +660,16 @@ public class ReceivedMessageTest extends SmackTestSuite {
         return element.toXML().toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private OpenPgpMessage decrypt(byte[] message, BareJid sender) throws IOException, PGPException {
+    private PainlessOpenPgpMessage decrypt(byte[] message, BareJid sender) throws IOException, PGPException {
         return decrypt(message, store.getOpenPgpContact(sender));
     }
 
-    private OpenPgpMessage decrypt(byte[] message, OpenPgpContact sender) throws IOException, PGPException {
-        return new PainlessOpenPgpProvider(store).decryptAndOrVerify(connection,
+    private PainlessOpenPgpMessage decrypt(byte[] message, OpenPgpContact sender) throws IOException, PGPException {
+        PainlessOpenPgpMessage decrypted = new PainlessOpenPgpProvider(store).decryptAndOrVerify(connection,
                 new OpenPgpElement(Base64.encodeToString(message)),
                 new OpenPgpSelf(BOB, store), sender);
+        // OpenPgpManager only looks at the former.
+        assertEquals(decrypted.isVerified(), decrypted.getMetadata().isVerifiedSigned());
+        return decrypted;
     }
 }

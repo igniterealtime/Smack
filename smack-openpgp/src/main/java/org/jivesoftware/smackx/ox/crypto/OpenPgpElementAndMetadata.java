@@ -50,6 +50,10 @@ public class OpenPgpElementAndMetadata {
 
     /**
      * Return an {@link EncryptionResult} containing metadata about the {@link OpenPgpElement}s encryption/signatures.
+     * <p>
+     * The metadata contains the session key, which is sufficient to decrypt this message. Hence treat it like the content of
+     * the message.
+     * </p>
      *
      * @return the metadata.
      */

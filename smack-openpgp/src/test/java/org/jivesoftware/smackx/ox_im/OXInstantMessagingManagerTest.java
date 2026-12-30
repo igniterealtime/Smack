@@ -44,6 +44,7 @@ import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.OpenPgpSelf;
+import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
@@ -153,7 +154,7 @@ public class OXInstantMessagingManagerTest extends SmackTestSuite {
         assertNotNull(body);
         assertEquals("Hello World!", body.getMessage());
 
-        MessageMetadata metadata = decrypted.getMetadata();
+        MessageMetadata metadata = ((PainlessOpenPgpMessage) decrypted).getMetadata();
         assertTrue(metadata.isVerifiedSigned() && metadata.isEncrypted());
 
         // Check, if one of Bobs keys was used for decryption

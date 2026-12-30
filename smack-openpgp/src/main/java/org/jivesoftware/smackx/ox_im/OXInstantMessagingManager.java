@@ -55,7 +55,6 @@ import org.bouncycastle.openpgp.PGPException;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
-import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.encryption_signing.EncryptionResult;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
@@ -83,10 +82,10 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  * instantManager.addOxMessageListener(
  *          new OxMessageListener() {
  *              @Override
- *              public void newIncomingOxMessage(OpenPgpContact contact,
+ *              public void newIncomingOxMessage(EntityBareJid sender,
  *                                               Message originalMessage,
  *                                               SigncryptElement decryptedPayload,
- *                                               MessageMetadata metadata) {
+ *                                               OpenPgpMessage openPgpMessage) {
  *                  Message.Body body = decryptedPayload.<Message.Body>getExtension(Message.Body.ELEMENT, Message.Body.NAMESPACE);
  *                  ...
  *              }
@@ -415,7 +414,7 @@ public final class OXInstantMessagingManager extends Manager {
         if (decrypted.getState() != OpenPgpMessage.State.signcrypt) {
             throw new IllegalArgumentException("Decrypted message does appear to not be an OX message. (State: " + decrypted.getState() + ")");
         }
-        if (!decrypted.getMetadata().isVerifiedSigned()) {
+        if (!decrypted.isVerified()) {
             throw new PGPException("The message is not signed by a key of " + sender.getJid());
         }
 
@@ -446,10 +445,11 @@ public final class OXInstantMessagingManager extends Manager {
         message.setBody("This message is encrypted using XEP-0374: OpenPGP for XMPP: Instant Messaging.");
     }
 
-    private void signcryptElementReceivedListener(OpenPgpContact contact, Message originalMessage, SigncryptElement signcryptElement, MessageMetadata metadata) {
+    private void signcryptElementReceivedListener(EntityBareJid sender, Message originalMessage,
+                    SigncryptElement signcryptElement, OpenPgpMessage openPgpMessage) {
         for (OxMessageListener listener : oxMessageListeners) {
             try {
-                listener.newIncomingOxMessage(contact, originalMessage, signcryptElement, metadata);
+                listener.newIncomingOxMessage(sender, originalMessage, signcryptElement, openPgpMessage);
             } catch (RuntimeException e) {
                 LOGGER.log(Level.WARNING, "An OxMessageListener threw an exception", e);
             }

@@ -37,6 +37,7 @@ import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.ox.crypto.OpenPgpElementAndMetadata;
+import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.CryptElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
@@ -121,7 +122,7 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
 
 
         OpenPgpElementAndMetadata encrypted;
-        OpenPgpMessage decrypted;
+        PainlessOpenPgpMessage decrypted;
 
         /*
         test signcrypt

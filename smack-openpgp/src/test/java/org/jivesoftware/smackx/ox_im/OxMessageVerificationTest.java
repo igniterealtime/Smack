@@ -120,7 +120,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         mallory.learnKeysOf(bob);
 
         OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
-                        (contact, originalMessage, signcryptElement, metadata) -> receivedByBob.add(signcryptElement));
+                        (sender, originalMessage, signcryptElement, openPgpMessage) -> receivedByBob.add(signcryptElement));
     }
 
     @Test
@@ -289,8 +289,8 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         Map<BareJid, List<String>> receivedBodies = new ConcurrentHashMap<>();
         CountDownLatch allReceived = new CountDownLatch(messages.size());
         OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
-                        (contact, originalMessage, signcryptElement, metadata) -> {
-                            receivedBodies.computeIfAbsent(contact.getJid(), jid -> new CopyOnWriteArrayList<>())
+                        (sender, originalMessage, signcryptElement, openPgpMessage) -> {
+                            receivedBodies.computeIfAbsent(sender, jid -> new CopyOnWriteArrayList<>())
                                             .add(getBody(signcryptElement));
                             allReceived.countDown();
                         });
@@ -313,7 +313,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     public void waitingMessagesAreReceivedIfConnectionIsLost() throws Exception {
         CountDownLatch connectionLost = new CountDownLatch(1);
         OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
-                        (contact, originalMessage, signcryptElement, metadata) -> {
+                        (sender, originalMessage, signcryptElement, openPgpMessage) -> {
                             try {
                                 connectionLost.await();
                             } catch (InterruptedException e) {
@@ -357,7 +357,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
 
         OpenPgpManager.getInstanceFor(connection).setOpenPgpProvider(bob.openPgpManager.getOpenPgpProvider());
         OXInstantMessagingManager.getInstanceFor(connection).addOxMessageListener(
-                        (contact, originalMessage, signcryptElement, metadata) -> receivedByBob.add(signcryptElement));
+                        (sender, originalMessage, signcryptElement, openPgpMessage) -> receivedByBob.add(signcryptElement));
 
         connection.processStanza(messageFromAlice(alice, bob.jid, bob.jid));
         assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
@@ -374,7 +374,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     public void waitingMessageIsReceivedIfProviderIsRemoved() throws InterruptedException, IOException, PGPException {
         CountDownLatch providerRemoved = new CountDownLatch(1);
         OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
-                        (contact, originalMessage, signcryptElement, metadata) -> {
+                        (sender, originalMessage, signcryptElement, openPgpMessage) -> {
                             try {
                                 providerRemoved.await();
                             } catch (InterruptedException e) {
@@ -398,7 +398,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     @Test
     public void listenerIsUnregistered() throws InterruptedException, IOException, PGPException {
         List<SigncryptElement> received = new CopyOnWriteArrayList<>();
-        SigncryptElementReceivedListener listener = (contact, originalMessage, signcryptElement, metadata) ->
+        SigncryptElementReceivedListener listener = (sender, originalMessage, signcryptElement, openPgpMessage) ->
                         received.add(signcryptElement);
         bob.openPgpManager.registerSigncryptReceivedListener(listener);
         bob.openPgpManager.unregisterSigncryptElementReceivedListener(listener);
@@ -419,7 +419,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         for (int i = 0; i < 2; i++) {
             int listener = i;
             OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
-                            (contact, originalMessage, signcryptElement, metadata) -> {
+                            (sender, originalMessage, signcryptElement, openPgpMessage) -> {
                                 invocations.add(listener);
                                 allInvoked.countDown();
                                 throw new IllegalStateException("Thrown by the test");
@@ -428,7 +428,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         for (int i = 2; i < 4; i++) {
             int listener = i;
             bob.openPgpManager.registerSigncryptReceivedListener(
-                            (contact, originalMessage, signcryptElement, metadata) -> {
+                            (sender, originalMessage, signcryptElement, openPgpMessage) -> {
                                 invocations.add(listener);
                                 allInvoked.countDown();
                                 throw new IllegalStateException("Thrown by the test");
@@ -512,7 +512,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
 
         OpenPgpMessage message = decryption.get();
         assertEquals(BODY, getBody((SigncryptElement) message.getOpenPgpContentElement()));
-        assertFalse(message.getMetadata().isVerifiedSigned());
+        assertFalse(message.isVerified());
     }
 
     /**

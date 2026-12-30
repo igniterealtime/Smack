@@ -348,7 +348,7 @@ public class KeyUpdateTest extends SmackTestSuite {
         };
         OpenPgpMessage message = new PainlessOpenPgpProvider(bobStore).decryptAndOrVerify(null,
                 encryptForBob().getElement(), new OpenPgpSelf(BOB, bobStore), alice);
-        return message.getMetadata().isVerifiedSigned();
+        return message.isVerified();
     }
 
     /**
@@ -694,7 +694,7 @@ public class KeyUpdateTest extends SmackTestSuite {
 
         OpenPgpMessage decrypted = new PainlessOpenPgpProvider(store).decryptAndOrVerify(null, message.getElement(),
                 new OpenPgpSelf(ALICE, store), store.getOpenPgpContact(ALICE));
-        assertTrue(decrypted.getMetadata().isVerifiedSigned());
+        assertTrue(decrypted.isVerified());
     }
 
     /**

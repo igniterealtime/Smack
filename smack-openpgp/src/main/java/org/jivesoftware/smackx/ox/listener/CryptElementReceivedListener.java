@@ -18,10 +18,12 @@ package org.jivesoftware.smackx.ox.listener;
 
 import org.jivesoftware.smack.packet.Message;
 
-import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpManager;
+import org.jivesoftware.smackx.ox.OpenPgpMessage;
+import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.CryptElement;
 
-import org.pgpainless.decryption_verification.MessageMetadata;
+import org.jxmpp.jid.EntityBareJid;
 
 public interface CryptElementReceivedListener {
 
@@ -29,22 +31,19 @@ public interface CryptElementReceivedListener {
      * A {@link CryptElement} has been received and successfully decrypted.
      * This listener is intended to be used by implementors of different OX usage profiles.
      * <p>
-     * The message is not signed. Therefore it is not known if it was really written by the contact, and its recipients, see
+     * The message is not signed. Therefore it is not known if it was really written by the sender, and its recipients, see
      * {@link CryptElement#getTo()}, are not checked. Furthermore, Smack neither checks the timestamp of the message, see
      * {@link CryptElement#getTimestamp()}, nor if the same message was already received before.
      * </p>
      * <p>
-     * The metadata contains the session key, which is sufficient to decrypt this message. Hence treat it like the content of
-     * the message.
+     * The messages of a sender are processed one after the other. Therefore, implementations must not wait for a further
+     * message of the same sender.
      * </p>
-     * <p>
-     * The messages of a contact are processed one after the other. Therefore, implementations must not wait for a further
-     * message of the same contact.
-     * </p>
-     * @param contact sender of the message
+     * @param sender the JID of the sender. If the current {@link OpenPgpProvider} has a store, then
+     * {@link OpenPgpManager#getOpenPgpContact(EntityBareJid)} returns the contact.
      * @param originalMessage original message which contains the {@link CryptElement}.
      * @param cryptElement the {@link CryptElement} itself.
-     * @param metadata metadata about the encryption
+     * @param openPgpMessage the decrypted message
      */
-    void cryptElementReceived(OpenPgpContact contact, Message originalMessage, CryptElement cryptElement, MessageMetadata metadata);
+    void cryptElementReceived(EntityBareJid sender, Message originalMessage, CryptElement cryptElement, OpenPgpMessage openPgpMessage);
 }

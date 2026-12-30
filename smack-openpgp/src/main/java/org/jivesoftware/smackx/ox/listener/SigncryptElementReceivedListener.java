@@ -19,10 +19,13 @@ package org.jivesoftware.smackx.ox.listener;
 import org.jivesoftware.smack.packet.Message;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpManager;
+import org.jivesoftware.smackx.ox.OpenPgpMessage;
+import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox_im.OxMessageListener;
 
-import org.pgpainless.decryption_verification.MessageMetadata;
+import org.jxmpp.jid.EntityBareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 public interface SigncryptElementReceivedListener {
@@ -32,22 +35,20 @@ public interface SigncryptElementReceivedListener {
      * This listener is intended to be used by implementors of different OX usage profiles. In order to listen for
      * OX-IM messages, please refer to the {@link OxMessageListener} instead.
      * <p>
-     * The message is signed by a key of the contact, but not necessarily by one that is trusted, see
+     * The message is signed by a key of the sender, but not necessarily by one that is trusted, see
      * {@link OpenPgpContact#distrust(OpenPgpV4Fingerprint)}. Smack neither checks the timestamp of the message, see
      * {@link SigncryptElement#getTimestamp()}, nor if the same message was already received before.
      * </p>
      * <p>
-     * The metadata contains the session key, which is sufficient to decrypt this message. Hence treat it like the content of
-     * the message.
+     * The messages of a sender are processed one after the other. Therefore, implementations must not wait for a further
+     * message of the same sender.
      * </p>
-     * <p>
-     * The messages of a contact are processed one after the other. Therefore, implementations must not wait for a further
-     * message of the same contact.
-     * </p>
-     * @param contact sender of the message
+     * @param sender the JID of the sender. If the current {@link OpenPgpProvider} has a store, then
+     * {@link OpenPgpManager#getOpenPgpContact(EntityBareJid)} returns the contact.
      * @param originalMessage original message containing the {@link SigncryptElement}
      * @param signcryptElement the {@link SigncryptElement} itself
-     * @param metadata metadata about the encryption and signing
+     * @param openPgpMessage the decrypted message with its verified signatures
      */
-    void signcryptElementReceived(OpenPgpContact contact, Message originalMessage, SigncryptElement signcryptElement, MessageMetadata metadata);
+    void signcryptElementReceived(EntityBareJid sender, Message originalMessage, SigncryptElement signcryptElement,
+                    OpenPgpMessage openPgpMessage);
 }

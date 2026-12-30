@@ -45,7 +45,7 @@ import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
-import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
+import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.CryptElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
@@ -118,7 +118,7 @@ public class InvalidInputTest extends SmackTestSuite {
     private DummyConnection connection;
     private OpenPgpStore aliceStore;
     private OpenPgpStore bobStore;
-    private OpenPgpProvider bobProvider;
+    private PainlessOpenPgpProvider bobProvider;
     private PGPPublicKeyRing aliceCertificate;
 
     @BeforeEach
@@ -177,7 +177,7 @@ public class InvalidInputTest extends SmackTestSuite {
         OpenPgpContact firstSender = new OpenPgpMessageSender(contact);
         OpenPgpContact secondSender = new OpenPgpMessageSender(contact);
 
-        OpenPgpMessage decrypted = decryptAsBob(message.toByteArray(), firstSender);
+        PainlessOpenPgpMessage decrypted = decryptAsBob(message.toByteArray(), firstSender);
         assertTrue(decrypted.getMetadata().getHasSignature());
         assertFalse(decrypted.getMetadata().isVerifiedSigned());
         assertNotNull(connection.getSentPacket(0));
@@ -206,7 +206,7 @@ public class InvalidInputTest extends SmackTestSuite {
         OpenPgpSelf alice = new OpenPgpSelf(ALICE, aliceStore);
         Set<OpenPgpContact> recipients = Collections.singleton(aliceStore.getOpenPgpContact(BOB));
         List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, "Hello World!"));
-        OpenPgpProvider provider = new PainlessOpenPgpProvider(aliceStore);
+        PainlessOpenPgpProvider provider = new PainlessOpenPgpProvider(aliceStore);
 
         List<PGPException> exceptions = Arrays.asList(
                 assertThrows(PGPException.class, () -> provider.signAndEncrypt(signcryptElement(), alice, recipients)),
@@ -363,9 +363,8 @@ public class InvalidInputTest extends SmackTestSuite {
      */
     @Test
     public void contentElementDoesNotMatchStateTest() throws Exception {
-        String signcrypt = signcryptElement().toXML().toString();
-        OpenPgpMessage message = new OpenPgpMessage(signcrypt, OpenPgpMessage.State.crypt,
-                decryptAsBob(messageFromAlice()).getMetadata());
+        byte[] signcrypt = signcryptElement().toXML().toString().getBytes(StandardCharsets.UTF_8);
+        OpenPgpMessage message = new OpenPgpMessage(signcrypt, OpenPgpMessage.State.crypt, Collections.emptyList());
 
         assertThrows(XmlPullParserException.class, message::getOpenPgpContentElement);
         assertThrows(XmlPullParserException.class, message::getOpenPgpContentElement);
@@ -389,7 +388,7 @@ public class InvalidInputTest extends SmackTestSuite {
         };
         assertNull(contactWithoutKeys.getTrustedAnnouncedKeys());
 
-        OpenPgpMessage decrypted = decryptAsBob(message, contactWithoutKeys);
+        PainlessOpenPgpMessage decrypted = decryptAsBob(message, contactWithoutKeys);
         assertTrue(decrypted.getMetadata().getHasSignature());
         assertFalse(decrypted.getMetadata().isVerifiedSigned());
     }
@@ -479,11 +478,11 @@ public class InvalidInputTest extends SmackTestSuite {
         return new SigncryptElement(Collections.singleton(BOB), payload);
     }
 
-    private OpenPgpMessage decryptAsBob(byte[] message) throws IOException, PGPException {
+    private PainlessOpenPgpMessage decryptAsBob(byte[] message) throws IOException, PGPException {
         return decryptAsBob(message, bobStore.getOpenPgpContact(ALICE));
     }
 
-    private OpenPgpMessage decryptAsBob(byte[] message, OpenPgpContact sender) throws IOException, PGPException {
+    private PainlessOpenPgpMessage decryptAsBob(byte[] message, OpenPgpContact sender) throws IOException, PGPException {
         OpenPgpElement element = new OpenPgpElement(Base64.encodeToString(message));
         return bobProvider.decryptAndOrVerify(connection, element, new OpenPgpSelf(BOB, bobStore), sender);
     }

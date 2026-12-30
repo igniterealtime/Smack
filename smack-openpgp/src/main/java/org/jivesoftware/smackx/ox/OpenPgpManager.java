@@ -90,7 +90,6 @@ import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.EntityFullJid;
 import org.jxmpp.jid.Jid;
-import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 
@@ -170,7 +169,7 @@ import org.pgpainless.key.protection.SecretKeyRingProtector;
  *
  * The content can be either a {@link SignElement}, {@link CryptElement} or {@link SigncryptElement}, depending on the use-case.
  * Those content elements contain the actual payload. If an {@link OpenPgpElement} is decrypted, it will be returned in
- * form of an {@link OpenPgpMessage}, which represents the decrypted message + metadata.
+ * form of an {@link OpenPgpMessage}, which represents the decrypted message and its verified signatures.
  *
  * @see <a href="https://xmpp.org/extensions/xep-0373.html">
  *     XEP-0373: OpenPGP for XMPP</a>
@@ -799,7 +798,7 @@ public final class OpenPgpManager extends Manager {
      * Decrypt and or verify an {@link OpenPgpElement} and return the decrypted {@link OpenPgpMessage}.
      * <p>
      * This method also returns messages which are not signed by the sender, or are addressed to someone else. It is up to the
-     * caller to check {@link MessageMetadata#isVerifiedSigned()} and {@link OpenPgpContentElement#getTo()}.
+     * caller to check {@link OpenPgpMessage#isVerified()} and {@link OpenPgpContentElement#getTo()}.
      * </p>
      *
      * @param element {@link OpenPgpElement} containing the message.
@@ -869,10 +868,10 @@ public final class OpenPgpManager extends Manager {
         OpenPgpContact contact = provider.getStore().getOpenPgpContact(from);
         OpenPgpContact sender = new OpenPgpMessageSender(contact);
         asyncButOrdered.performAsyncButOrdered(from,
-                () -> processOpenPgpElement(provider, self, contact, sender, message, element));
+                () -> processOpenPgpElement(provider, from, self, sender, message, element));
     }
 
-    private void processOpenPgpElement(OpenPgpProvider provider, OpenPgpSelf self, OpenPgpContact contact,
+    private void processOpenPgpElement(OpenPgpProvider provider, EntityBareJid from, OpenPgpSelf self,
                     OpenPgpContact sender, Message message, OpenPgpElement element) {
         final OpenPgpMessage decrypted;
         final OpenPgpContentElement contentElement;
@@ -882,8 +881,8 @@ public final class OpenPgpManager extends Manager {
             // Only the keys of the sender are used to verify the signature, and those keys are required to have a User ID
             // with the address of the sender. Note that isSigned() is also true if the message was signed by someone else.
             // Check this first, so that the content is only parsed if it is from the sender.
-            if (decrypted.getState() != OpenPgpMessage.State.crypt && !decrypted.getMetadata().isVerifiedSigned()) {
-                LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid()
+            if (decrypted.getState() != OpenPgpMessage.State.crypt && !decrypted.isVerified()) {
+                LOGGER.warning("Ignoring OpenPGP message from " + from
                                 + ": It is not signed by a key of the sender");
                 return;
             }
@@ -892,42 +891,42 @@ public final class OpenPgpManager extends Manager {
         } catch (PGPException | IOException e) {
             // Everybody can send such messages, hence do not fill the log with stack traces.
             LOGGER.log(Level.FINE, "Could not decrypt OpenPGP message", e);
-            LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid() + ": It can not be decrypted");
+            LOGGER.warning("Ignoring OpenPGP message from " + from + ": It can not be decrypted");
             return;
         } catch (XmlPullParserException e) {
             LOGGER.log(Level.FINE, "Invalid content of OpenPGP message", e);
-            LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid() + ": Its content is invalid");
+            LOGGER.warning("Ignoring OpenPGP message from " + from + ": Its content is invalid");
             return;
         }
 
         if (contentElement instanceof SigncryptElement || contentElement instanceof SignElement) {
             String reason = getReasonToRejectSignedMessage(message, contentElement);
             if (reason != null) {
-                LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid() + ": " + reason);
+                LOGGER.warning("Ignoring OpenPGP message from " + from + ": " + reason);
                 return;
             }
         }
 
         if (contentElement instanceof SigncryptElement) {
             for (SigncryptElementReceivedListener l : signcryptElementReceivedListeners) {
-                notifyListener(() -> l.signcryptElementReceived(contact, message, (SigncryptElement) contentElement,
-                        decrypted.getMetadata()));
+                notifyListener(() -> l.signcryptElementReceived(from, message, (SigncryptElement) contentElement,
+                        decrypted));
             }
             return;
         }
 
         if (contentElement instanceof SignElement) {
             for (SignElementReceivedListener l : signElementReceivedListeners) {
-                notifyListener(() -> l.signElementReceived(contact, message, (SignElement) contentElement,
-                        decrypted.getMetadata()));
+                notifyListener(() -> l.signElementReceived(from, message, (SignElement) contentElement,
+                        decrypted));
             }
             return;
         }
 
         if (contentElement instanceof CryptElement) {
             for (CryptElementReceivedListener l : cryptElementReceivedListeners) {
-                notifyListener(() -> l.cryptElementReceived(contact, message, (CryptElement) contentElement,
-                        decrypted.getMetadata()));
+                notifyListener(() -> l.cryptElementReceived(from, message, (CryptElement) contentElement,
+                        decrypted));
             }
             return;
         }

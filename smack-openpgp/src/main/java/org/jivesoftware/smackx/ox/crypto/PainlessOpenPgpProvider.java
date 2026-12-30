@@ -224,7 +224,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     }
 
     @Override
-    public OpenPgpMessage decryptAndOrVerify(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
+    public PainlessOpenPgpMessage decryptAndOrVerify(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         try {
             return decryptAndOrVerifyInternal(connection, element, self, sender);
         } catch (RuntimeException e) {
@@ -233,7 +233,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         }
     }
 
-    private OpenPgpMessage decryptAndOrVerifyInternal(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
+    private PainlessOpenPgpMessage decryptAndOrVerifyInternal(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         PGPainless api = createDecryptionApi();
         ByteArrayOutputStream plainText = new ByteArrayOutputStream();
         InputStream cipherText = element.toInputStream();
@@ -358,7 +358,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
             throw new PGPException("Received message appears to be neither encrypted, nor signed.");
         }
 
-        return new OpenPgpMessage(plainText.toByteArray(), state, info);
+        return new PainlessOpenPgpMessage(plainText.toByteArray(), state, info);
     }
 
     /**

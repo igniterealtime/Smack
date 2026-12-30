@@ -17,7 +17,10 @@
 package org.jivesoftware.smackx.ox;
 
 import java.io.IOException;
-import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.xml.XmlPullParserException;
@@ -28,8 +31,6 @@ import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.provider.OpenPgpContentElementProvider;
-
-import org.pgpainless.decryption_verification.MessageMetadata;
 
 /**
  * This class embodies a decrypted and/or verified {@link OpenPgpElement}.
@@ -43,7 +44,11 @@ import org.pgpainless.decryption_verification.MessageMetadata;
  * To determine, of which nature the content of the message is, use {@link #getState()}. You should utilize this
  * information to cast the return value of {@link #getOpenPgpContentElement()} correctly.
  * <br>
- * Use {@link #getMetadata()} in order to get information about the messages encryption status, its signatures etc.
+ * The state does not tell if a signature was verified. Use {@link #isVerified()} in order to check if the message is signed by
+ * a key of the sender, and {@link #getVerifiedSignatures()} to get information about those signatures.
+ * <p>
+ * Instances of this class are immutable and can be used by multiple threads.
+ * </p>
  */
 public class OpenPgpMessage {
 
@@ -62,34 +67,78 @@ public class OpenPgpMessage {
         crypt,
     }
 
-    private final String element;
+    /**
+     * Thrown if the kind of the content element does not match the state of the message.
+     */
+    static final class ContentMismatchException extends XmlPullParserException {
+
+        private static final long serialVersionUID = 1L;
+
+        ContentMismatchException(OpenPgpContentElement contentElement, State state) {
+            super("Found a " + contentElement.getClass().getSimpleName() + " in a message of state " + state);
+        }
+    }
+
+    private final byte[] content;
     private final State state;
-    private final MessageMetadata metadata;
+    private final List<OpenPgpSignatureInfo> verifiedSignatures;
 
     private OpenPgpContentElement openPgpContentElement;
 
     /**
-     * Constructor.
+     * Create a decrypted and/or verified message.
      *
-     * @param content XML representation of the decrypted {@link OpenPgpContentElement}.
-     * @param state {@link State} of the {@link OpenPgpContentElement}.
-     * @param metadata Metadata about the encryption.
+     * @param content the UTF-8 encoded XML representation of the {@link OpenPgpContentElement}.
+     * @param state how the message was protected. This does not tell if a signature was verified.
+     * @param verifiedSignatures the signatures which are valid and were made by a key of the sender, may be empty.
+     * @throws IllegalArgumentException if there is a signature although the message is only encrypted.
      */
-    public OpenPgpMessage(String content, State state, MessageMetadata metadata) {
-        this.metadata = Objects.requireNonNull(metadata);
+    public OpenPgpMessage(byte[] content, State state, List<OpenPgpSignatureInfo> verifiedSignatures) {
+        this.content = content.clone();
         this.state = Objects.requireNonNull(state);
-        this.element = Objects.requireNonNull(content);
+        List<OpenPgpSignatureInfo> signatures = new ArrayList<>(verifiedSignatures.size());
+        for (OpenPgpSignatureInfo signature : verifiedSignatures) {
+            signatures.add(Objects.requireNonNull(signature));
+        }
+        this.verifiedSignatures = Collections.unmodifiableList(signatures);
+
+        // Otherwise it would be possible that a message is verified, but its recipients are not checked.
+        if (state == State.crypt && !signatures.isEmpty()) {
+            throw new IllegalArgumentException("A message that is only encrypted has no signature");
+        }
     }
 
     /**
-     * Constructor.
+     * Get the content of this message, which is the UTF-8 encoded XML representation of an {@link OpenPgpContentElement}.
+     * Only if {@link #isVerified()} returns <code>true</code>, it is what the sender signed.
+     * <p>
+     * {@link #getOpenPgpContentElement()} replaces malformed UTF-8 sequences. Hence the element may differ from the returned
+     * content if this is not valid UTF-8.
+     * </p>
      *
-     * @param bytes bytes of the XML representation of the decrypted {@link OpenPgpContentElement}.
-     * @param state {@link State} of the {@link OpenPgpContentElement}.
-     * @param metadata metadata about the encryption.
+     * @return a copy of the content.
      */
-    public OpenPgpMessage(byte[] bytes, State state, MessageMetadata metadata) {
-        this(new String(Objects.requireNonNull(bytes), Charset.forName("UTF-8")), state, metadata);
+    public final byte[] getContentBytes() {
+        return content.clone();
+    }
+
+    /**
+     * Get the signatures which are valid and were made by a key of the sender. This does not mean that the key is trusted, see
+     * {@link OpenPgpContact#distrust(org.pgpainless.key.OpenPgpV4Fingerprint)}.
+     *
+     * @return an unmodifiable list of the signatures, empty if there is none.
+     */
+    public final List<OpenPgpSignatureInfo> getVerifiedSignatures() {
+        return verifiedSignatures;
+    }
+
+    /**
+     * Check if there is at least one valid signature which was made by a key of the sender.
+     *
+     * @return <code>true</code> if {@link #getVerifiedSignatures()} is not empty.
+     */
+    public final boolean isVerified() {
+        return !verifiedSignatures.isEmpty();
     }
 
     /**
@@ -98,14 +147,14 @@ public class OpenPgpMessage {
      * please consult {@link #getState()}.
      * <p>
      * The first invocation parses the content, for which the registered extension element providers are used. Hence first
-     * check {@link #getMetadata()} if the message has to be signed by the sender.
+     * check {@link #isVerified()} if the message has to be signed by the sender.
      * </p>
      *
      * @return {@link OpenPgpContentElement}
      * @throws XmlPullParserException if the parser encounters an error, or if the element does not match the state.
      * @throws IOException if the parser encounters an error.
      */
-    public OpenPgpContentElement getOpenPgpContentElement() throws XmlPullParserException, IOException {
+    public final synchronized OpenPgpContentElement getOpenPgpContentElement() throws XmlPullParserException, IOException {
         ensureOpenPgpContentElementSet();
 
         return openPgpContentElement;
@@ -115,20 +164,21 @@ public class OpenPgpMessage {
         if (openPgpContentElement != null)
             return;
 
-        OpenPgpContentElement openPgpContentElement = OpenPgpContentElementProvider.parseOpenPgpContentElement(element);
+        OpenPgpContentElement openPgpContentElement = OpenPgpContentElementProvider.parseOpenPgpContentElement(
+                        new String(content, StandardCharsets.UTF_8));
 
         // Determine the state of the content element.
         if (openPgpContentElement instanceof SigncryptElement) {
             if (state != State.signcrypt) {
-                throw new XmlPullParserException("Found a SigncryptElement in a message of state " + state);
+                throw new ContentMismatchException(openPgpContentElement, state);
             }
         } else if (openPgpContentElement instanceof SignElement) {
             if (state != State.sign) {
-                throw new XmlPullParserException("Found a SignElement in a message of state " + state);
+                throw new ContentMismatchException(openPgpContentElement, state);
             }
         } else if (openPgpContentElement instanceof CryptElement) {
             if (state != State.crypt) {
-                throw new XmlPullParserException("Found a CryptElement in a message of state " + state);
+                throw new ContentMismatchException(openPgpContentElement, state);
             }
         }
 
@@ -145,16 +195,7 @@ public class OpenPgpMessage {
      *
      * @return state of the message.
      */
-    public State getState() {
+    public final State getState() {
         return state;
-    }
-
-    /**
-     * Return metadata about the encrypted message.
-     *
-     * @return the metadata, for example about the signatures.
-     */
-    public MessageMetadata getMetadata() {
-        return metadata;
     }
 }

@@ -348,13 +348,14 @@ public class OpenPgpContact {
      * <p>
      * No messages are encrypted to this key any more. But the trust state is not checked when a message is received.
      * Messages that are signed with this key are still accepted and passed to the listeners, like the ones that are signed
-     * with an {@link OpenPgpStore.Trust#undecided} key. Use the metadata that is passed to the listener to determine the
-     * trust state of the keys that were used to sign the message:
+     * with an {@link OpenPgpStore.Trust#undecided} key. Use the {@link OpenPgpMessage} that is passed to the listener to
+     * determine the trust state of the keys that were used to sign the message:
      * </p>
      * <pre>
      * {@code
-     * for (SubkeyIdentifier signingKey : metadata.getVerifiedSignatures().keySet()) {
-     *     String fingerprint = signingKey.getPrimaryKeyFingerprint().toString();
+     * OpenPgpContact contact = openPgpManager.getOpenPgpContact(sender);
+     * for (OpenPgpSignatureInfo signature : openPgpMessage.getVerifiedSignatures()) {
+     *     String fingerprint = signature.getCertificateFingerprint();
      *     OpenPgpTrustStore.Trust trust = contact.getTrust(new OpenPgpV4Fingerprint(fingerprint));
      *     ...
      * }

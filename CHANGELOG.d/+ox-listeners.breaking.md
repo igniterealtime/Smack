@@ -1,0 +1,1 @@
+`OxMessageListener`, `SigncryptElementReceivedListener`, `SignElementReceivedListener` and `CryptElementReceivedListener` now get the JID of the sender and the `OpenPgpMessage`, instead of the `OpenPgpContact` and the `MessageMetadata`. Use `OpenPgpManager.getOpenPgpContact()` to get the contact.

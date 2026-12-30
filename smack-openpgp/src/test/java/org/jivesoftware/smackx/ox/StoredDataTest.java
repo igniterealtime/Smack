@@ -33,6 +33,7 @@ import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 
+import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
@@ -133,7 +134,7 @@ public class StoredDataTest extends SmackTestSuite {
 
     private static void assertIsSignedAndEncrypted(OpenPgpElement element, OpenPgpStore store, BareJid recipient,
             BareJid sender, PGPSecretKeyRing senderKey) throws Exception {
-        OpenPgpMessage message = new PainlessOpenPgpProvider(store).decryptAndOrVerify(new DummyConnection(), element,
+        PainlessOpenPgpMessage message = new PainlessOpenPgpProvider(store).decryptAndOrVerify(new DummyConnection(), element,
                 new OpenPgpSelf(recipient, store), store.getOpenPgpContact(sender));
 
         assertEquals(OpenPgpMessage.State.signcrypt, message.getState());

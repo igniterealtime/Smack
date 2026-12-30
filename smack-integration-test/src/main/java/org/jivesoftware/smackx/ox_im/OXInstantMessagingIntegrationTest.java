@@ -30,6 +30,7 @@ import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smackx.ox.AbstractOpenPgpIntegrationTest;
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
+import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
@@ -43,7 +44,7 @@ import org.igniterealtime.smack.inttest.annotations.SmackIntegrationTest;
 import org.igniterealtime.smack.inttest.annotations.SpecificationReference;
 import org.igniterealtime.smack.inttest.util.SimpleResultSyncPoint;
 
-import org.pgpainless.decryption_verification.MessageMetadata;
+import org.jxmpp.jid.EntityBareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.UnprotectedKeysProtector;
 
@@ -126,7 +127,7 @@ public class OXInstantMessagingIntegrationTest extends AbstractOpenPgpIntegratio
 
         bobInstantMessaging.addOxMessageListener(new OxMessageListener() {
             @Override
-            public void newIncomingOxMessage(OpenPgpContact contact, Message originalMessage, SigncryptElement decryptedPayload, MessageMetadata metadata) {
+            public void newIncomingOxMessage(EntityBareJid sender, Message originalMessage, SigncryptElement decryptedPayload, OpenPgpMessage openPgpMessage) {
                 if (((Message.Body) decryptedPayload.getExtension(Message.Body.NAMESPACE)).getMessage().equals(body)) {
                     bobReceivedMessage.signal();
                 } else {

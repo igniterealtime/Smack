@@ -19,9 +19,12 @@ package org.jivesoftware.smackx.ox.listener;
 import org.jivesoftware.smack.packet.Message;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpManager;
+import org.jivesoftware.smackx.ox.OpenPgpMessage;
+import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.SignElement;
 
-import org.pgpainless.decryption_verification.MessageMetadata;
+import org.jxmpp.jid.EntityBareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 public interface SignElementReceivedListener {
@@ -30,20 +33,20 @@ public interface SignElementReceivedListener {
      * A {@link SignElement} has been received and successfully been verified.
      * This listener is intended to be used by implementors of different OX usage profiles.
      * <p>
-     * The message is signed by a key of the contact, but not necessarily by one that is trusted, see
+     * The message is signed by a key of the sender, but not necessarily by one that is trusted, see
      * {@link OpenPgpContact#distrust(OpenPgpV4Fingerprint)}. Smack neither checks the timestamp of the message, see
      * {@link SignElement#getTimestamp()}, nor if the same message was already received before.
      * </p>
      * <p>
-     * The messages of a contact are processed one after the other. Therefore, implementations must not wait for a further
-     * message of the same contact.
+     * The messages of a sender are processed one after the other. Therefore, implementations must not wait for a further
+     * message of the same sender.
      * </p>
-     * @param contact sender of the message
+     * @param sender the JID of the sender. If the current {@link OpenPgpProvider} has a store, then
+     * {@link OpenPgpManager#getOpenPgpContact(EntityBareJid)} returns the contact.
      * @param originalMessage original message containing the {@link SignElement}
      * @param signElement the {@link SignElement} itself
-     * @param metadata metadata about the signing. Note that {@link MessageMetadata#getRecipientKeyIds()} of PGPainless
-     * 2.0.5 throws an exception, as the message was not encrypted.
+     * @param openPgpMessage the message with its verified signatures
      */
-    void signElementReceived(OpenPgpContact contact, Message originalMessage, SignElement signElement, MessageMetadata metadata);
+    void signElementReceived(EntityBareJid sender, Message originalMessage, SignElement signElement, OpenPgpMessage openPgpMessage);
 
 }

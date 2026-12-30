@@ -19,10 +19,13 @@ package org.jivesoftware.smackx.ox_im;
 import org.jivesoftware.smack.packet.Message;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpManager;
+import org.jivesoftware.smackx.ox.OpenPgpMessage;
+import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 
-import org.pgpainless.decryption_verification.MessageMetadata;
+import org.jxmpp.jid.EntityBareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 public interface OxMessageListener {
@@ -30,28 +33,25 @@ public interface OxMessageListener {
     /**
      * This method gets invoked, whenever an OX-IM encrypted message gets received.
      * <p>
-     * The message is signed by a key of the contact, but not necessarily by one that is trusted, see
+     * The message is signed by a key of the sender, but not necessarily by one that is trusted, see
      * {@link OpenPgpContact#distrust(OpenPgpV4Fingerprint)}. Smack neither checks the timestamp of the message, see
      * {@link SigncryptElement#getTimestamp()}, nor if the same message was already received before.
      * </p>
      * <p>
-     * The metadata contains the session key, which is sufficient to decrypt this message. Hence treat it like the content of
-     * the message.
-     * </p>
-     * <p>
-     * The messages of a contact are processed one after the other. Therefore, implementations must not wait for a further
-     * message of the same contact.
+     * The messages of a sender are processed one after the other. Therefore, implementations must not wait for a further
+     * message of the same sender.
      * </p>
      *
      * @see <a href="https://xmpp.org/extensions/xep-0374.html">
      *     XEP-0374: OpenPGP for XMPP: Instant Messaging (OX-IM)</a>
-     * @param contact {@link OpenPgpContact} which sent the message.
+     * @param sender the JID of the sender. If the current {@link OpenPgpProvider} has a store, then
+     * {@link OpenPgpManager#getOpenPgpContact(EntityBareJid)} returns the contact.
      * @param originalMessage the received message that is carrying the encrypted {@link OpenPgpElement}.
      * @param decryptedPayload decrypted {@link SigncryptElement} which is carrying the payload.
-     * @param metadata metadata about the encryption and signing
+     * @param openPgpMessage the decrypted message with its verified signatures.
      */
-    void newIncomingOxMessage(OpenPgpContact contact,
+    void newIncomingOxMessage(EntityBareJid sender,
                               Message originalMessage,
                               SigncryptElement decryptedPayload,
-                              MessageMetadata metadata);
+                              OpenPgpMessage openPgpMessage);
 }
