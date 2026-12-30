@@ -59,6 +59,7 @@ import org.bouncycastle.util.io.Streams;
 import org.pgpainless.PGPainless;
 import org.pgpainless.algorithm.DocumentSignatureType;
 import org.pgpainless.algorithm.EncryptionPurpose;
+import org.pgpainless.algorithm.KeyFlag;
 import org.pgpainless.decryption_verification.ConsumerOptions;
 import org.pgpainless.decryption_verification.DecryptionStream;
 import org.pgpainless.decryption_verification.MessageMetadata;
@@ -72,6 +73,8 @@ import org.pgpainless.encryption_signing.SigningOptions;
 import org.pgpainless.exception.SignatureValidationException;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
+import org.pgpainless.signature.consumer.SignaturePicker;
+import org.pgpainless.signature.subpackets.SignatureSubpacketsUtil;
 
 public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
@@ -313,7 +316,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
         MessageMetadata metadata = cipherStream.getMetadata();
         throwIfSignedOutsideOfEncryption(metadata);
-        OpenPgpMetadata info = rejectSignaturesOfExpiredKeys(metadata.toLegacyMetadata(), verificationKeys);
+        OpenPgpMetadata info = rejectInvalidSignatures(metadata.toLegacyMetadata(), verificationKeys);
 
         OpenPgpMessage.State state;
         if (info.isSigned()) {
@@ -384,19 +387,24 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     }
 
     /**
-     * PGPainless 1.6 does not check if a signature was made after the key expired. Newer versions do so.
+     * PGPainless 1.6 does not check if a signature was made after the key expired, nor in all cases if the signing subkey signed
+     * the primary key. Newer versions do so.
      *
      * @param metadata the metadata of the message.
      * @param verificationKeys the keys used to verify the signatures, by the ID of the primary key or subkey.
      * @return metadata in which such signatures are not verified.
      */
-    private static OpenPgpMetadata rejectSignaturesOfExpiredKeys(OpenPgpMetadata metadata,
+    private static OpenPgpMetadata rejectInvalidSignatures(OpenPgpMetadata metadata,
             Map<Long, PGPPublicKeyRing> verificationKeys) {
         List<SignatureVerification> verified = new ArrayList<>();
         List<SignatureVerification.Failure> rejected = new ArrayList<>(metadata.getInvalidInbandSignatures());
         for (SignatureVerification signature : metadata.getVerifiedInbandSignatures()) {
             long keyId = signature.getSigningKey().getSubkeyId();
-            if (isMadeAfterExpiration(signature.getSignature(), keyId, verificationKeys.get(keyId))) {
+            PGPPublicKeyRing key = verificationKeys.get(keyId);
+            if (!isSigningKeyBound(signature.getSignature(), keyId, key)) {
+                rejected.add(new SignatureVerification.Failure(signature,
+                        new SignatureValidationException("The subkey is not bound as a signing key")));
+            } else if (isMadeAfterExpiration(signature.getSignature(), keyId, key)) {
                 rejected.add(new SignatureVerification.Failure(signature,
                         new SignatureValidationException("The signature was made after the key expired")));
             } else {
@@ -408,6 +416,29 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                 metadata.getCompressionAlgorithm(), verified, rejected, metadata.getVerifiedDetachedSignatures(),
                 metadata.getInvalidDetachedSignatures(), metadata.getFileName(), metadata.getModificationDate(),
                 metadata.getFileEncoding(), metadata.isCleartextSigned());
+    }
+
+    /**
+     * Everybody can add the subkey of someone else to the own key. Therefore a signing subkey also has to sign the primary key,
+     * see RFC 4880 § 5.2.1. PGPainless only demands this signature if the binding signature allows to sign. But if the
+     * binding signature does not tell what the subkey can be used for, then PGPainless uses the key flags of the direct-key
+     * signature instead, and accepts the subkey without its signature.
+     *
+     * @param signature the signature of the message.
+     * @param keyId the ID of the primary key or subkey that created the signature.
+     * @param key the key.
+     * @return <code>true</code> if the signature was created by the primary key, or by a subkey that is bound in both
+     *         directions.
+     */
+    private static boolean isSigningKeyBound(PGPSignature signature, long keyId, PGPPublicKeyRing key) {
+        if (keyId == key.getPublicKey().getKeyID()) {
+            return true;
+        }
+        // This also verifies the signature of the subkey, if there is the flag. KeyRingInfo would not do so.
+        PGPSignature binding = SignaturePicker.pickCurrentSubkeyBindingSignature(key, key.getPublicKey(keyId),
+                PGPainless.getPolicy(), signature.getCreationTime());
+        List<KeyFlag> keyFlags = binding != null ? SignatureSubpacketsUtil.parseKeyFlags(binding) : null;
+        return keyFlags != null && keyFlags.contains(KeyFlag.SIGN_DATA);
     }
 
     @SuppressWarnings("JavaUtilDate")

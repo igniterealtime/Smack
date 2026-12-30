@@ -58,6 +58,7 @@ import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
+import org.bouncycastle.bcpg.sig.KeyFlags;
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
@@ -210,6 +211,43 @@ public class ReceivedMessageTest extends SmackTestSuite {
             assertThrows(PGPException.class, () -> decrypt(message, ALICE));
             assertNull(connection.getSentPacket(0));
         }
+    }
+
+    /**
+     * Mallory adds the key of Alice to her own key, without a signature of Alice. Otherwise she could send a message of Alice
+     * as her own one.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws MissingUserIdOnKeyException if a key can not be imported.
+     * @throws PGPException if a message can not be created or processed.
+     */
+    @Test
+    public void foreignSigningSubkeyTest() throws IOException, MissingUserIdOnKeyException, PGPException {
+        PGPPublicKeyRing aliceCertificate = alice.toCertificate();
+        Date creation = new Date(now.getTime() - 100 * DAY);
+        Date later = new Date(now.getTime() - 50 * DAY);
+        PGPPublicKeyRing certificate = OpenPgpPackets.addDirectKeySignature(mallory.toCertificate(), mallory, creation, 0);
+
+        PGPPublicKeyRing withSubkey = OpenPgpPackets.addForeignSubkey(certificate, mallory, aliceCertificate.getPublicKey(),
+                creation);
+        assertNotVerifiedAsMessageOfMallory(withSubkey);
+        assertNotVerifiedAsMessageOfMallory(OpenPgpPackets.addForeignSubkey(certificate, mallory,
+                aliceCertificate.getPublicKey(), creation, KeyFlags.SIGN_DATA));
+
+        // Contradictory flags must not make a difference.
+        for (int[] keyFlags : new int[][] { { KeyFlags.SIGN_DATA }, { 0, KeyFlags.SIGN_DATA }, { KeyFlags.SIGN_DATA, 0 } }) {
+            assertNotVerifiedAsMessageOfMallory(OpenPgpPackets.addForeignSubkey(withSubkey, mallory,
+                    aliceCertificate.getPublicKey(), later, keyFlags));
+        }
+    }
+
+    private void assertNotVerifiedAsMessageOfMallory(PGPPublicKeyRing certificateOfMallory)
+            throws IOException, MissingUserIdOnKeyException, PGPException {
+        store.deletePublicKeyRing(MALLORY, new OpenPgpV4Fingerprint(mallory));
+        learnCertificate(MALLORY, certificateOfMallory);
+        assertFalse(isVerified(MALLORY, alice, now));
+        assertTrue(isVerified(MALLORY, mallory, now));
+        assertTrue(isVerified(ALICE, alice, now));
     }
 
     @Test

@@ -28,6 +28,7 @@ import org.bouncycastle.bcpg.CompressionAlgorithmTags;
 import org.bouncycastle.bcpg.HashAlgorithmTags;
 import org.bouncycastle.bcpg.PublicKeyAlgorithmTags;
 import org.bouncycastle.bcpg.PublicKeyPacket;
+import org.bouncycastle.bcpg.PublicSubkeyPacket;
 import org.bouncycastle.bcpg.SymmetricKeyAlgorithmTags;
 import org.bouncycastle.bcpg.sig.Features;
 import org.bouncycastle.bcpg.sig.KeyFlags;
@@ -50,6 +51,7 @@ import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSignature;
 import org.bouncycastle.openpgp.PGPSignatureGenerator;
 import org.bouncycastle.openpgp.PGPSignatureSubpacketGenerator;
+import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.bouncycastle.openpgp.operator.bc.BcPGPContentSignerBuilder;
 import org.bouncycastle.openpgp.operator.bc.BcPGPDataEncryptorBuilder;
 import org.bouncycastle.openpgp.operator.bc.BcPGPDigestCalculatorProvider;
@@ -207,6 +209,34 @@ public final class OpenPgpPackets {
         PGPSignature signature = signatureGenerator(key, PGPSignature.DIRECT_KEY, subpackets)
                 .generateCertification(primaryKey);
         return PGPPublicKeyRing.insertPublicKey(certificate, PGPPublicKey.addCertification(primaryKey, signature));
+    }
+
+    /**
+     * Add the public key of someone else as a subkey, which does not require a signature of that key.
+     *
+     * @param certificate the current version of the key.
+     * @param key the secret key.
+     * @param foreignKey the key to add.
+     * @param creation the creation time of the binding signature.
+     * @param keyFlags the values of the key flags subpackets of the binding signature, usually at most one.
+     * @return the new version of the key.
+     * @throws PGPException if the subkey can not be added.
+     */
+    public static PGPPublicKeyRing addForeignSubkey(PGPPublicKeyRing certificate, PGPSecretKeyRing key,
+            PGPPublicKey foreignKey, Date creation, int... keyFlags) throws PGPException {
+        PGPPublicKey subkey = certificate.getPublicKey(foreignKey.getKeyID());
+        if (subkey == null) {
+            PublicKeyPacket packet = foreignKey.getPublicKeyPacket();
+            subkey = new PGPPublicKey(new PublicSubkeyPacket(packet.getVersion(), packet.getAlgorithm(), packet.getTime(),
+                    packet.getKey()), new BcKeyFingerprintCalculator());
+        }
+        PGPSignatureSubpacketGenerator subpackets = signatureSubpackets(key, creation);
+        for (int flags : keyFlags) {
+            subpackets.addCustomSubpacket(new KeyFlags(true, flags));
+        }
+        PGPSignature binding = signatureGenerator(key, PGPSignature.SUBKEY_BINDING, subpackets)
+                .generateCertification(certificate.getPublicKey(), subkey);
+        return PGPPublicKeyRing.insertPublicKey(certificate, PGPPublicKey.addCertification(subkey, binding));
     }
 
     public static byte[] signature(PGPSecretKeyRing signer, byte[] data, Date creation) throws IOException, PGPException {
