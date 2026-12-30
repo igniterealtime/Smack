@@ -62,6 +62,58 @@ Gradle then replaces all `org.igniterealtime.smack` dependencies with the projec
 
 An example is in `resources/included-build-test`.
 
+# Choosing the Branch
+
+Consider whether your change should go into `master` or into the stable branch before you start, and base your work on that branch.
+The stable branch is the branch with the highest version number, for example `4.5`.
+
+- **Stable branch**: bug fixes, and other changes with a low risk, that do not break the API.
+- **`master`**: everything else, for example new features, changes that break the API, new dependencies, and fixes for code that only exists on `master`.
+
+The stable branch is regularly merged into `master`.
+Therefore, open only one pull request, and select the branch as its base on GitHub, which proposes `master` by default.
+If you are not sure, then use `master`, and mention in the pull request that the change may also be suitable for the stable branch.
+
+# Commit Messages
+
+```
+[core] Reset the reply timeout when reconnecting
+
+Describe the problem first: what happens without this change, and under
+which circumstances. Then describe how the change solves it, and why it
+was solved this way, unless this is obvious.
+
+Fixes SMACK-123.
+```
+
+- Start the subject with the affected component in brackets. This is usually the name of the subproject without `smack-`, for example `[core]` or `[tcp]`, or the feature, for example `[muc]` or `[caps]`. Use `[sinttest]` for the integration tests, and `[build-logic]` or `[build]` for the build. `git log --oneline -- <path>` shows what others used.
+- Write the subject in the imperative mood, start it with a capital letter, and omit the period at its end.
+- Aim for a subject of at most 50 characters, and do not exceed 72. Wrap the body at 72 characters.
+- Separate the subject from the body by an empty line. The body may be omitted if the subject says everything.
+- Explain the *why*. The diff already shows what was changed.
+- Mention the Jira issue at the end of the body, for example `Fixes SMACK-123.`, and not in the subject.
+- Name the section if the change is based on a specification, for example `XEP-0198 § 5`.
+- Give credit with trailers like `Reported-by:` or `Co-authored-by:`.
+
+Every commit should contain one logical change, and has to compile and pass the tests on its own.
+Do not mix changes of the behavior with refactoring or formatting.
+Squash corrections of your own commits, for example after a review, into the commits they belong to.
+
+# AI-Assisted Contributions
+
+You may use AI tools for your contribution, but it is *your* contribution, and you are responsible for it.
+
+- Review everything that you submit. You have to understand it, and be able to explain and defend it in the review.
+- Verify that a bug is real, and that your change fixes it, ideally with a test. State what you could not test.
+- Say so in the pull request if a meaningful part of it was created by a tool.
+
+Contributions whose author can not answer questions about them may be closed without a detailed review.
+
+# Security Issues
+
+Report security issues to [security@igniterealtime.org](mailto:security@igniterealtime.org).
+Do not open a public issue, forum thread or pull request for them, and do not discuss them in the public chat room.
+
 # Changelog
 
 Do not edit `CHANGELOG.md` directly.
@@ -79,6 +131,32 @@ Import IDE settings from `./resources/eclipse/` to configure proper ordering of 
 Import Java Code Style settings from `./resources/intellij/smack_formatter.xml` to configure import optimisation and code formatting to pass the CheckStyle rules when building or submitting PRs.
 
 _We've noticed, at time of writing, that IntelliJ often requires a restart when applying new rules - no amount of OK/Apply will do the trick._
+
+# Adding Support for a XEP
+
+- Choose the subproject: `smack-extensions`, or `smack-experimental` if the XEP is experimental or its API is likely to change.
+- Use a package below `org.jivesoftware.smackx` that is named after the short name of the XEP.
+- Register the providers in the `*.providers` file of the subproject, and managers that have to be initialized at startup in its `*.xml` file. Both are in `src/main/resources`.
+- Add the XEP to `resources/smack.doap`, with the subproject as note and the version of the XEP that you implemented. Also update the version there if you adapt the code to a newer version of a XEP.
+- Add unit tests, ideally with the examples of the XEP, and an integration test if the feature involves the server or another client.
+- Add a changelog fragment, see above.
+
+# Modularity and Layering
+
+Smack is modular: applications only use the subprojects they need, and an extension or a transport can be replaced or left out.
+This only works if the layers stay separated, so please avoid layering violations.
+
+- Dependencies point in one direction: extensions and transports depend on `smack-core`, but `smack-core` must not know a particular extension or transport.
+- A lower layer offers a generic mechanism, and does not know the feature that uses it. Name and document the mechanism after what it does, and not after its first user.
+- A feature asks for the capability it needs, and not for the implementation that happens to provide it.
+- If a feature needs something from a lower layer, then add a generic hook there instead of a special case for this feature.
+
+For example, stream compression in the modular connection is a filter for the data that is sent and received.
+The compression module adds it with `ModularXmppClientToServerConnectionInternal.addXmppInputOutputFilter()`.
+If it has to know whether compression is possible with the active transport, then the internal connection interface should tell whether the transport *supports filters*, and not whether it *supports compression*.
+The transport then does not need to know that compression exists, and any other filter can use the same method.
+
+There is older code in Smack that does not follow these rules. Do not take it as an example.
 
 # Smack Providers
 
