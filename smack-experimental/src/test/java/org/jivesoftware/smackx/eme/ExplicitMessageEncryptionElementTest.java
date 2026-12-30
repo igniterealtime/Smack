@@ -32,6 +32,8 @@ import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smackx.eme.element.ExplicitMessageEncryptionElement;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 public class ExplicitMessageEncryptionElementTest extends SmackTestSuite {
 
@@ -82,5 +84,20 @@ public class ExplicitMessageEncryptionElementTest extends SmackTestSuite {
         message = messageBuilder.build();
         extensions = message.getExtensions();
         assertEquals(2, extensions.size());
+    }
+
+    /**
+     * XEP-0380 recommends to not include a name for the protocols it knows.
+     *
+     * @param protocol the protocol.
+     */
+    @ParameterizedTest
+    @EnumSource(ExplicitMessageEncryptionElement.ExplicitMessageEncryptionProtocol.class)
+    public void knownProtocolHasNoName(ExplicitMessageEncryptionElement.ExplicitMessageEncryptionProtocol protocol) {
+        ExplicitMessageEncryptionElement element = new ExplicitMessageEncryptionElement(protocol);
+
+        assertEquals("<encryption xmlns='urn:xmpp:eme:0' namespace='" + protocol.getNamespace() + "'/>",
+                        element.toXML().toString());
+        assertEquals(protocol, element.getProtocol());
     }
 }
