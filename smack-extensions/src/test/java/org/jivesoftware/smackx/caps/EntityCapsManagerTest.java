@@ -40,6 +40,7 @@ import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Presence;
+import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
@@ -193,6 +194,45 @@ public class EntityCapsManagerTest extends SmackTestSuite {
 
         assertTrue(serviceDiscoveryManager.removeIdentity(identity));
         assertNotNull(connection.pollSentPresence(10));
+    }
+
+    /**
+     * The first calculation of the entity caps is delayed. A presence that is sent before it was performed must contain them
+     * nevertheless.
+     *
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws IOException if an I/O error occurred.
+     * @throws XMPPException if an XMPP protocol error was received.
+     * @throws InterruptedException if the thread was interrupted.
+     */
+    @Test
+    public void presenceSentBeforeFirstCalculationHasCaps()
+                    throws SmackException, IOException, XMPPException, InterruptedException {
+        TestConnection connection = new TestConnection();
+        connection.connect();
+        connection.login();
+        assertTrue(EntityCapsManager.getInstanceFor(connection).entityCapsEnabled());
+        ServiceDiscoveryManager serviceDiscoveryManager = ServiceDiscoveryManager.getInstanceFor(connection);
+        CapsExtension caps;
+        // Holding the monitor prevents that the scheduled calculation obtains the features.
+        synchronized (serviceDiscoveryManager) {
+            connection.sendStanza(StanzaBuilder.buildPresence().build());
+            Presence presence = connection.pollSentPresence(10);
+            assertNotNull(presence);
+            caps = CapsExtension.from(presence);
+            assertNotNull(caps);
+        }
+
+        // Others can ask for the features right away.
+        DiscoverInfo request = DiscoverInfo.builder("disco-id")
+                        .ofType(IQ.Type.get)
+                        .setNode(caps.getNode() + '#' + caps.getVer())
+                        .build();
+        connection.receive(request);
+        DiscoverInfo response = connection.sentDiscoverInfos.poll(10, TimeUnit.SECONDS);
+        assertNotNull(response);
+        assertEquals(IQ.Type.result, response.getType());
+        assertTrue(EntityCapsManager.verifyDiscoverInfoVersion(caps.getVer(), caps.getHash(), response));
     }
 
     private static void awaitCapsVersion(EntityCapsManager entityCapsManager) throws InterruptedException {
@@ -468,8 +508,14 @@ public class EntityCapsManagerTest extends SmackTestSuite {
 
         private final BlockingQueue<Presence> sentPresences = new LinkedBlockingQueue<>();
 
+        private final BlockingQueue<DiscoverInfo> sentDiscoverInfos = new LinkedBlockingQueue<>();
+
         private TestConnection() {
             super(DummyConnection.getDummyConfigurationBuilder().build());
+        }
+
+        private void receive(Stanza stanza) {
+            invokeStanzaCollectorsAndNotifyRecvListeners(stanza);
         }
 
         private Presence pollSentPresence(int timeoutSeconds) throws InterruptedException {
@@ -480,6 +526,8 @@ public class EntityCapsManagerTest extends SmackTestSuite {
         protected void sendInternal(TopLevelStreamElement element) {
             if (element instanceof Presence) {
                 sentPresences.add((Presence) element);
+            } else if (element instanceof DiscoverInfo) {
+                sentDiscoverInfos.add((DiscoverInfo) element);
             }
             firePacketSendingListeners(element);
         }
