@@ -53,6 +53,8 @@ import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.provider.OpenPgpContentElementProvider;
 import org.jivesoftware.smackx.ox.provider.OpenPgpElementProvider;
+import org.jivesoftware.smackx.ox.provider.SignElementProvider;
+import org.jivesoftware.smackx.ox.provider.SigncryptElementProvider;
 import org.jivesoftware.smackx.receipts.DeliveryReceiptRequest;
 
 import org.junit.jupiter.api.Test;
@@ -447,6 +449,62 @@ public class OpenPgpElementTest extends SmackTestSuite {
                             () -> parseSigncrypt(element, parserKind), element);
             assertInstanceOf(SmackParsingException.RequiredAttributeMissingException.class, exception.getCause(),
                             element);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void missingPaddingAndRecipientsTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException {
+        String timeAndPayload = "<time stamp='2014-07-10T15:06:00.000+00:00'/><payload>" + BODY + "</payload>";
+        String signcrypt = "<signcrypt xmlns='urn:xmpp:openpgp:0'><to jid='juliet@example.org'/>" + timeAndPayload
+                        + "</signcrypt>";
+        String crypt = "<crypt xmlns='urn:xmpp:openpgp:0'>" + timeAndPayload + "</crypt>";
+
+        for (String xml : new String[] { signcrypt, crypt }) {
+            XmlPullParser parser = SmackTestUtil.getParserFor(xml, parserKind);
+            OpenPgpContentElement parsed = OpenPgpContentElementProvider.parseOpenPgpContentElement(parser);
+            assertEquals("Hello World!", getBody(parsed));
+            assertXmlSimilar(xml, parsed.toXML().toString());
+            assertEquals(xml.equals(crypt), parsed.getTo().isEmpty());
+        }
+
+        // The recipients are only optional in <crypt/>.
+        assertThrows(XmlPullParserException.class, () -> parseSigncrypt(timeAndPayload, parserKind));
+    }
+
+    @Test
+    public void elementsWithoutRecipientsTest() {
+        List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, "Hello World!"));
+
+        assertEquals(Collections.emptySet(), new CryptElement(null, payload).getTo());
+        assertEquals(Collections.emptySet(), new CryptElement(Collections.emptySet(), null, testDate, payload).getTo());
+
+        assertThrows(IllegalArgumentException.class, () -> new SigncryptElement(Collections.emptySet(), payload));
+        assertThrows(IllegalArgumentException.class,
+                        () -> new SigncryptElement(Collections.emptySet(), null, testDate, payload));
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void paddingInSignElementTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException {
+        String xml = "<sign xmlns='urn:xmpp:openpgp:0'>" +
+                        "<to jid='juliet@example.org'/>" +
+                        "<time stamp='2014-07-10T15:06:00.000+00:00'/>" +
+                        "<rpad>foo</rpad>" +
+                        "<payload>" + BODY + "</payload>" +
+                        "</sign>";
+        XmlPullParser parser = SmackTestUtil.getParserFor(xml, parserKind);
+
+        // XEP-0373 allows the padding in <sign/>, hence there is nothing to warn about.
+        try (LogRecordCounter signCounter = LogRecordCounter.attachTo(SignElementProvider.class, Level.INFO);
+                        LogRecordCounter signcryptCounter = LogRecordCounter.attachTo(SigncryptElementProvider.class,
+                                        Level.INFO)) {
+            OpenPgpContentElement parsed = OpenPgpContentElementProvider.parseOpenPgpContentElement(parser);
+            assertEquals("Hello World!", getBody(parsed));
+            assertEquals(0, signCounter.getCount());
+            assertEquals(0, signcryptCounter.getCount());
         }
     }
 

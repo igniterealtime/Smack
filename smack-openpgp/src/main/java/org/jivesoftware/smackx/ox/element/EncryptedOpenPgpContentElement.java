@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.Set;
 
 import org.jivesoftware.smack.packet.XmlElement;
-import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.RandomUtil;
 import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.util.XmlStringBuilder;
@@ -36,20 +35,17 @@ public abstract class EncryptedOpenPgpContentElement extends OpenPgpContentEleme
 
     public static final String ELEM_RPAD = "rpad";
 
+    // The padding is optional, hence this may be null.
     private final String rpad;
 
     protected EncryptedOpenPgpContentElement(Set<? extends Jid> to, String rpad, Date timestamp, List<? extends XmlElement> payload) {
-        super(Objects.requireNonNullNorEmpty(
-                to, "Encrypted OpenPGP content elements must have at least one 'to' attribute."),
-                timestamp, payload);
-        this.rpad = Objects.requireNonNull(rpad);
+        super(to, timestamp, payload);
+        this.rpad = rpad;
     }
 
     @SuppressWarnings("JavaUtilDate")
     protected EncryptedOpenPgpContentElement(Set<? extends Jid> to, List<? extends XmlElement> payload) {
-        super(Objects.requireNonNullNorEmpty(
-                to, "Encrypted OpenPGP content elements must have at least one 'to' attribute."),
-                new Date(), payload);
+        super(to, new Date(), payload);
         this.rpad = createRandomPadding();
     }
 
@@ -62,6 +58,6 @@ public abstract class EncryptedOpenPgpContentElement extends OpenPgpContentEleme
     protected void addCommonXml(XmlStringBuilder xml) {
         super.addCommonXml(xml);
 
-        xml.openElement("rpad").escape(rpad).closeElement("rpad");
+        xml.optElement(ELEM_RPAD, rpad);
     }
 }

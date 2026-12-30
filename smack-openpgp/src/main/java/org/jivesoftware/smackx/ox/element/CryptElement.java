@@ -16,6 +16,7 @@
  */
 package org.jivesoftware.smackx.ox.element;
 
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
@@ -32,12 +33,30 @@ public class CryptElement extends EncryptedOpenPgpContentElement {
 
     public static final String ELEMENT = "crypt";
 
+    /**
+     * Create a new crypt element.
+     *
+     * @param to the recipients, may be <code>null</code> or empty.
+     * @param rpad the random padding, may be <code>null</code>.
+     * @param timestamp the time when the element was created.
+     * @param payload the payload.
+     */
     public CryptElement(Set<? extends Jid> to, String rpad, Date timestamp, List<? extends XmlElement> payload) {
-        super(to, rpad, timestamp, payload);
+        super(nullToEmpty(to), rpad, timestamp, payload);
     }
 
+    /**
+     * Create a new crypt element with the current time and a random padding.
+     *
+     * @param to the recipients, may be <code>null</code> or empty.
+     * @param payload the payload.
+     */
     public CryptElement(Set<? extends Jid> to, List<? extends XmlElement> payload) {
-        super(to, payload);
+        super(nullToEmpty(to), payload);
+    }
+
+    private static Set<? extends Jid> nullToEmpty(Set<? extends Jid> to) {
+        return to != null ? to : Collections.<Jid>emptySet();
     }
 
     @Override
