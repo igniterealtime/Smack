@@ -30,9 +30,6 @@ task printModularXmppClientToServerConnectionStateGraph(type: JavaExec) {
 }
 
 task generateModularXmppClientToServerConnectionStateGraph(type: JavaExec) {
-	// TODO: Filter out all files which do not contain the String
-	// StateDescriptor.
-	inputs.files file('..').listFiles().findAll {it.name.endsWith('.java')}
 	outputs.files 'src/javadoc/org/jivesoftware/smack/full/doc-files/ModularXmppClientToServerConnectionStateGraph.dot'
 	classpath sourceSets.main.runtimeClasspath
 	mainClass = 'org.jivesoftware.smack.full.ModularXmppClientToServerConnectionTool'
