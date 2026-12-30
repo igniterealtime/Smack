@@ -31,6 +31,7 @@ import org.bouncycastle.bcpg.PublicKeyPacket;
 import org.bouncycastle.bcpg.SymmetricKeyAlgorithmTags;
 import org.bouncycastle.bcpg.sig.Features;
 import org.bouncycastle.bcpg.sig.KeyFlags;
+import org.bouncycastle.bcpg.sig.RevocationReasonTags;
 import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator;
 import org.bouncycastle.crypto.generators.X25519KeyPairGenerator;
 import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters;
@@ -85,6 +86,10 @@ public final class OpenPgpPackets {
      * @throws PGPException if the key can not be generated.
      */
     public static PGPSecretKeyRing generateKey(BareJid owner, Date creation, long lifetimeInSeconds) throws PGPException {
+        return generateKey("xmpp:" + owner, creation, lifetimeInSeconds);
+    }
+
+    public static PGPSecretKeyRing generateKey(String userId, Date creation, long lifetimeInSeconds) throws PGPException {
         Ed25519KeyPairGenerator signingKeyGenerator = new Ed25519KeyPairGenerator();
         signingKeyGenerator.init(new Ed25519KeyGenerationParameters(RANDOM));
         PGPKeyPair signingKey = new BcPGPKeyPair(PublicKeyPacket.VERSION_4, PublicKeyAlgorithmTags.EDDSA_LEGACY,
@@ -109,10 +114,99 @@ public final class OpenPgpPackets {
         }
 
         PGPKeyRingGenerator generator = new PGPKeyRingGenerator(PGPSignature.POSITIVE_CERTIFICATION, signingKey,
-                "xmpp:" + owner, new BcPGPDigestCalculatorProvider().get(HashAlgorithmTags.SHA1), primary.generate(), null,
+                userId, new BcPGPDigestCalculatorProvider().get(HashAlgorithmTags.SHA1), primary.generate(), null,
                 new BcPGPContentSignerBuilder(signingKey.getPublicKey().getAlgorithm(), HashAlgorithmTags.SHA512), null);
         generator.addSubKey(encryptionKey, subkey.generate(), null);
         return generator.generateSecretKeyRing();
+    }
+
+    /**
+     * Certify a User ID, which may be a new one.
+     *
+     * @param certificate the current version of the key.
+     * @param key the secret key.
+     * @param userId the User ID.
+     * @param creation the creation time of the certification.
+     * @param lifetimeInSeconds the time between the creation of the key and its expiration, or <code>0</code>.
+     * @return the new version of the key.
+     * @throws PGPException if the certification can not be created.
+     */
+    public static PGPPublicKeyRing certify(PGPPublicKeyRing certificate, PGPSecretKeyRing key, String userId, Date creation,
+            long lifetimeInSeconds) throws PGPException {
+        PGPSignatureSubpacketGenerator subpackets = signatureSubpackets(key, creation);
+        subpackets.setKeyFlags(true, KeyFlags.CERTIFY_OTHER | KeyFlags.SIGN_DATA);
+        if (lifetimeInSeconds != 0) {
+            subpackets.setKeyExpirationTime(true, lifetimeInSeconds);
+        }
+        return addUserIdSignature(certificate, userId,
+                signatureGenerator(key, PGPSignature.POSITIVE_CERTIFICATION, subpackets));
+    }
+
+    /**
+     * Revoke a User ID because it is no longer valid.
+     *
+     * @param certificate the current version of the key.
+     * @param key the secret key.
+     * @param userId the User ID.
+     * @param creation the creation time of the revocation.
+     * @return the new version of the key.
+     * @throws PGPException if the revocation can not be created.
+     */
+    public static PGPPublicKeyRing revokeUserId(PGPPublicKeyRing certificate, PGPSecretKeyRing key, String userId,
+            Date creation) throws PGPException {
+        PGPSignatureSubpacketGenerator subpackets = signatureSubpackets(key, creation);
+        subpackets.setRevocationReason(false, RevocationReasonTags.USER_NO_LONGER_VALID, "");
+        return addUserIdSignature(certificate, userId,
+                signatureGenerator(key, PGPSignature.CERTIFICATION_REVOCATION, subpackets));
+    }
+
+    private static PGPPublicKeyRing addUserIdSignature(PGPPublicKeyRing certificate, String userId,
+            PGPSignatureGenerator generator) throws PGPException {
+        PGPPublicKey primaryKey = certificate.getPublicKey();
+        return PGPPublicKeyRing.insertPublicKey(certificate, PGPPublicKey.addCertification(primaryKey, userId,
+                generator.generateCertification(userId, primaryKey)));
+    }
+
+    /**
+     * Add a direct-key signature.
+     *
+     * @param certificate the current version of the key.
+     * @param key the secret key.
+     * @param creation the creation time of the signature.
+     * @param lifetimeInSeconds the time between the creation of the key and its expiration, or <code>0</code>.
+     * @return the new version of the key.
+     * @throws PGPException if the signature can not be created.
+     */
+    public static PGPPublicKeyRing addDirectKeySignature(PGPPublicKeyRing certificate, PGPSecretKeyRing key, Date creation,
+            long lifetimeInSeconds) throws PGPException {
+        return addDirectKeySignature(certificate, key, creation, lifetimeInSeconds, 0);
+    }
+
+    /**
+     * Add a direct-key signature that expires itself.
+     *
+     * @param certificate the current version of the key.
+     * @param key the secret key.
+     * @param creation the creation time of the signature.
+     * @param lifetimeInSeconds the time between the creation of the key and its expiration, or <code>0</code>.
+     * @param signatureLifetimeInSeconds the time until the signature expires, or <code>0</code>.
+     * @return the new version of the key.
+     * @throws PGPException if the signature can not be created.
+     */
+    public static PGPPublicKeyRing addDirectKeySignature(PGPPublicKeyRing certificate, PGPSecretKeyRing key, Date creation,
+            long lifetimeInSeconds, long signatureLifetimeInSeconds) throws PGPException {
+        PGPSignatureSubpacketGenerator subpackets = signatureSubpackets(key, creation);
+        subpackets.setKeyFlags(true, KeyFlags.CERTIFY_OTHER | KeyFlags.SIGN_DATA);
+        if (signatureLifetimeInSeconds != 0) {
+            subpackets.setSignatureExpirationTime(true, signatureLifetimeInSeconds);
+        }
+        if (lifetimeInSeconds != 0) {
+            subpackets.setKeyExpirationTime(true, lifetimeInSeconds);
+        }
+        PGPPublicKey primaryKey = certificate.getPublicKey();
+        PGPSignature signature = signatureGenerator(key, PGPSignature.DIRECT_KEY, subpackets)
+                .generateCertification(primaryKey);
+        return PGPPublicKeyRing.insertPublicKey(certificate, PGPPublicKey.addCertification(primaryKey, signature));
     }
 
     public static byte[] signature(PGPSecretKeyRing signer, byte[] data, Date creation) throws IOException, PGPException {
@@ -137,14 +231,23 @@ public final class OpenPgpPackets {
 
     private static PGPSignatureGenerator signatureGenerator(PGPSecretKeyRing signer, int type, Date creation)
             throws PGPException {
+        return signatureGenerator(signer, type, signatureSubpackets(signer, creation));
+    }
+
+    private static PGPSignatureSubpacketGenerator signatureSubpackets(PGPSecretKeyRing signer, Date creation) {
+        PGPSignatureSubpacketGenerator subpackets = new PGPSignatureSubpacketGenerator();
+        subpackets.setSignatureCreationTime(false, creation);
+        subpackets.setIssuerFingerprint(false, signer.getPublicKey());
+        return subpackets;
+    }
+
+    private static PGPSignatureGenerator signatureGenerator(PGPSecretKeyRing signer, int type,
+            PGPSignatureSubpacketGenerator hashed) throws PGPException {
         PGPSecretKey key = signer.getSecretKey();
         PGPSignatureGenerator generator = new PGPSignatureGenerator(new BcPGPContentSignerBuilder(
                 key.getPublicKey().getAlgorithm(), HashAlgorithmTags.SHA512), key.getPublicKey());
         generator.init(type, key.extractPrivateKey(null));
 
-        PGPSignatureSubpacketGenerator hashed = new PGPSignatureSubpacketGenerator();
-        hashed.setSignatureCreationTime(false, creation);
-        hashed.setIssuerFingerprint(false, key.getPublicKey());
         generator.setHashedSubpackets(hashed.generate());
         PGPSignatureSubpacketGenerator unhashed = new PGPSignatureSubpacketGenerator();
         unhashed.setIssuerKeyID(false, key.getKeyID());

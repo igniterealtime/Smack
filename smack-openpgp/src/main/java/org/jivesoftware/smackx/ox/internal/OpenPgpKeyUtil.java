@@ -27,9 +27,13 @@ import org.bouncycastle.openpgp.PGPSecretKey;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSignature;
 import org.jxmpp.jid.BareJid;
+import org.pgpainless.PGPainless;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
+import org.pgpainless.policy.Policy;
 import org.pgpainless.signature.SignatureUtils;
+import org.pgpainless.signature.consumer.SignaturePicker;
+import org.pgpainless.signature.subpackets.SignatureSubpacketsUtil;
 
 /**
  * Evaluates keys. These methods throw a {@link RuntimeException} if the key is malformed.
@@ -70,8 +74,10 @@ public final class OpenPgpKeyUtil {
      * @return <code>true</code> if the key has the User ID of the owner.
      */
     public static boolean hasUserIdOf(PGPKeyRing key, BareJid owner) {
-        String userId = "xmpp:" + owner;
-        KeyRingInfo info = new KeyRingInfo(key, getLatestAcceptedDate());
+        return isUserIdValid(new KeyRingInfo(key, getLatestAcceptedDate()), "xmpp:" + owner);
+    }
+
+    private static boolean isUserIdValid(KeyRingInfo info, String userId) {
         PGPSignature certification = info.getLatestUserIdCertification(userId);
         if (certification == null) {
             return false;
@@ -88,6 +94,36 @@ public final class OpenPgpKeyUtil {
         // with another reason than that the User ID is superseded, retired or no longer valid.
         return revocation == null
                 || (!SignatureUtils.isHardRevocation(revocation) && creation.after(revocation.getCreationTime()));
+    }
+
+    /**
+     * Get the date at which a key expires, according to the signatures that it had at a point in time. Like in PGPainless 2.0,
+     * this is the date in the latest signature that is either a direct-key signature, or a certification of the first valid
+     * User ID. The key does not expire if this signature has no date.
+     * <p>
+     * Do not use {@link KeyRingInfo#getPrimaryKeyExpirationDate()} for this. It returns the earlier one of two dates, even if
+     * it was replaced by a newer one, and also considers revoked User IDs.
+     * </p>
+     *
+     * @param key the key.
+     * @param date the point in time, for example when a message was signed.
+     * @return the date, or <code>null</code> if the key does not expire.
+     */
+    public static Date getExpirationDate(PGPKeyRing key, Date date) {
+        Policy policy = PGPainless.getPolicy();
+        KeyRingInfo currentInfo = new KeyRingInfo(key, getLatestAcceptedDate());
+        PGPSignature latest = SignaturePicker.pickCurrentDirectKeySelfSignature(key, policy, date);
+        for (String userId : currentInfo.getUserIds()) {
+            if (isUserIdValid(currentInfo, userId)) {
+                PGPSignature certification = SignaturePicker.pickCurrentUserIdCertificationSignature(key, userId, policy, date);
+                if (latest == null || (certification != null
+                        && certification.getCreationTime().after(latest.getCreationTime()))) {
+                    latest = certification;
+                }
+                break;
+            }
+        }
+        return latest != null ? SignatureSubpacketsUtil.getKeyExpirationTimeAsDate(latest, key.getPublicKey()) : null;
     }
 
     /**

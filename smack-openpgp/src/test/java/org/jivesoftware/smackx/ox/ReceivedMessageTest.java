@@ -34,7 +34,9 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.SmackException;
@@ -57,15 +59,19 @@ import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
 import org.bouncycastle.openpgp.PGPException;
+import org.bouncycastle.openpgp.PGPPublicKeyRing;
+import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.impl.JidCreate;
+import org.pgpainless.PGPainless;
 import org.pgpainless.exception.MessageNotIntegrityProtectedException;
 import org.pgpainless.exception.MissingDecryptionMethodException;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.pgpainless.key.protection.SecretKeyRingProtector;
 
 /**
  * Tests which OpenPGP messages are accepted, and which of their signatures are considered to be valid. Bob is the recipient
@@ -271,6 +277,179 @@ public class ReceivedMessageTest extends SmackTestSuite {
         assertTrue(OpenPgpKeyUtil.getUsableSigningKeys(key).isEmpty());
     }
 
+    @Test
+    public void signatureMadeAfterKeyExpiredTest() throws IOException, MissingUserIdOnKeyException, PGPException,
+            XmlPullParserException {
+        BareJid carol = JidCreate.entityBareFromOrThrowUnchecked("carol@example.org");
+        Date expiration = new Date(now.getTime() - 5 * DAY);
+        PGPSecretKeyRing expiredKey = OpenPgpPackets.generateKey(carol, new Date(now.getTime() - 10 * DAY),
+                5 * DAY / 1000);
+        learnKey(carol, expiredKey);
+
+        assertTrue(isVerified(carol, expiredKey, new Date(now.getTime() - 6 * DAY)));
+        assertTrue(isVerified(carol, expiredKey, expiration));
+        assertFalse(isVerified(carol, expiredKey, new Date(expiration.getTime() + 1000)));
+        assertFalse(isVerified(carol, expiredKey, now));
+
+        // The other signature is still valid.
+        PGPSecretKeyRing currentKey = OpenPgpPackets.generateKey(carol, new Date(now.getTime() - 6 * DAY), 0);
+        store.importPublicKey(carol, currentKey.toCertificate());
+        Map<OpenPgpV4Fingerprint, Date> announced = new HashMap<>();
+        announced.put(new OpenPgpV4Fingerprint(expiredKey), now);
+        announced.put(new OpenPgpV4Fingerprint(currentKey), now);
+        store.setAnnouncedFingerprintsOf(carol, announced);
+        byte[] content = signcrypt();
+        OpenPgpMessage message = decrypt(encryptToBob(concat(signature(expiredKey, content, now),
+                signature(currentKey, content, now), literalData(content))), carol);
+        assertEquals(OpenPgpMessage.State.signcrypt, message.getState());
+        assertTrue(message.getMetadata().containsVerifiedSignatureFrom(currentKey.toCertificate()));
+        assertFalse(message.getMetadata().containsVerifiedSignatureFrom(expiredKey.toCertificate()));
+    }
+
+    /**
+     * Only the latest direct-key signature or certification of the first User ID counts, unless this User ID is revoked.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws MissingUserIdOnKeyException if a key can not be imported.
+     * @throws PGPException if a message can not be created or processed.
+     */
+    @Test
+    public void extendedExpirationTest() throws IOException, MissingUserIdOnKeyException, PGPException {
+        BareJid carol = JidCreate.entityBareFromOrThrowUnchecked("carol@example.org");
+        String mail = "Carol <carol@example.org>";
+        String jid = "xmpp:" + carol;
+        Date creation = new Date(now.getTime() - 100 * DAY);
+        Date expired = new Date(now.getTime() - 45 * DAY);
+        Date extension = new Date(now.getTime() - 40 * DAY);
+        long oldLifetime = 50 * DAY / 1000;
+        long newLifetime = 300 * DAY / 1000;
+
+        for (long lifetime : new long[] { 0, newLifetime }) {
+            PGPSecretKeyRing key = OpenPgpPackets.generateKey(mail, creation, oldLifetime);
+            PGPPublicKeyRing certificate = OpenPgpPackets.certify(key.toCertificate(), key, jid, creation, oldLifetime);
+            certificate = OpenPgpPackets.certify(certificate, key, jid, extension, lifetime);
+            learnCertificate(carol, certificate);
+            assertFalse(isVerified(carol, key, now));
+            learnCertificate(carol, OpenPgpPackets.revokeUserId(certificate, key, mail, extension));
+            assertFalse(isVerified(carol, key, expired));
+            assertTrue(isVerified(carol, key, now));
+
+            key = OpenPgpPackets.generateKey(carol, creation, oldLifetime);
+            certificate = OpenPgpPackets.addDirectKeySignature(key.toCertificate(), key, creation, oldLifetime);
+            learnCertificate(carol, OpenPgpPackets.certify(certificate, key, jid, extension, lifetime));
+            assertFalse(isVerified(carol, key, expired));
+            assertTrue(isVerified(carol, key, now));
+        }
+
+        PGPSecretKeyRing key = OpenPgpPackets.generateKey(carol, creation, oldLifetime);
+        learnCertificate(carol, OpenPgpPackets.addDirectKeySignature(key.toCertificate(), key, extension, newLifetime));
+        assertTrue(isVerified(carol, key, now));
+
+        // The clock of the contact is ahead when the expiration is extended.
+        Date ahead = new Date(now.getTime() + 60 * 1000);
+        key = OpenPgpPackets.generateKey(carol, creation, oldLifetime);
+        learnCertificate(carol, OpenPgpPackets.certify(key.toCertificate(), key, jid, ahead, newLifetime));
+        assertTrue(isVerified(carol, key, ahead));
+    }
+
+    /**
+     * PGPainless only changes the certification of the primary User ID when it sets another expiration date, and states no
+     * date in the certification of an added User ID.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws MissingUserIdOnKeyException if a key can not be imported.
+     * @throws PGPException if a message can not be created or processed.
+     */
+    @Test
+    public void expirationChangedByPgpainlessTest() throws IOException, MissingUserIdOnKeyException, PGPException {
+        BareJid carol = JidCreate.entityBareFromOrThrowUnchecked("carol@example.org");
+        SecretKeyRingProtector protector = SecretKeyRingProtector.unprotectedKeys();
+        Date creation = new Date(now.getTime() - 100 * DAY);
+        long lifetime = 50 * DAY / 1000;
+        for (boolean hasDateInBothCertifications : new boolean[] { false, true }) {
+            PGPSecretKeyRing key = OpenPgpPackets.generateKey("Carol <carol@example.org>", creation, lifetime);
+            if (hasDateInBothCertifications) {
+                key = PGPSecretKeyRing.replacePublicKeys(key,
+                        OpenPgpPackets.certify(key.toCertificate(), key, "xmpp:" + carol, creation, lifetime));
+            } else {
+                key = PGPainless.modifyKeyRing(key, new Date(now.getTime() - 90 * DAY))
+                        .addUserId("xmpp:" + carol, protector)
+                        .done();
+            }
+            learnKey(carol, key);
+            assertTrue(isVerified(carol, key, new Date(now.getTime() - 60 * DAY)));
+            assertFalse(isVerified(carol, key, now));
+
+            learnKey(carol, PGPainless.modifyKeyRing(key, new Date(now.getTime() - 40 * DAY))
+                    .setExpirationDate(new Date(now.getTime() - 20 * DAY), protector)
+                    .done());
+            assertTrue(isVerified(carol, key, new Date(now.getTime() - 30 * DAY)));
+            assertFalse(isVerified(carol, key, now));
+        }
+    }
+
+    @Test
+    public void expirationInDirectKeySignatureTest() throws IOException, MissingUserIdOnKeyException, PGPException {
+        BareJid carol = JidCreate.entityBareFromOrThrowUnchecked("carol@example.org");
+        Date creation = new Date(now.getTime() - 100 * DAY);
+        PGPSecretKeyRing key = OpenPgpPackets.generateKey(carol, creation, 0);
+        learnCertificate(carol, OpenPgpPackets.addDirectKeySignature(key.toCertificate(), key, creation, 50 * DAY / 1000));
+
+        assertTrue(isVerified(carol, key, new Date(now.getTime() - 60 * DAY)));
+        assertFalse(isVerified(carol, key, now));
+    }
+
+    /**
+     * A direct-key signature may have another purpose than to change the expiration. GnuPG still uses the date in the
+     * certification in this case, but PGPainless 2.0 does not, unless the direct-key signature itself expired.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws MissingUserIdOnKeyException if a key can not be imported.
+     * @throws PGPException if a message can not be created or processed.
+     */
+    @Test
+    public void directKeySignatureWithoutExpirationTest() throws IOException, MissingUserIdOnKeyException, PGPException {
+        BareJid carol = JidCreate.entityBareFromOrThrowUnchecked("carol@example.org");
+        Date creation = new Date(now.getTime() - 100 * DAY);
+        Date newer = new Date(now.getTime() - 60 * DAY);
+        PGPSecretKeyRing key = OpenPgpPackets.generateKey(carol, creation, 50 * DAY / 1000);
+        learnCertificate(carol, OpenPgpPackets.addDirectKeySignature(key.toCertificate(), key, newer, 0));
+        assertTrue(isVerified(carol, key, now));
+
+        key = OpenPgpPackets.generateKey(carol, creation, 50 * DAY / 1000);
+        learnCertificate(carol, OpenPgpPackets.addDirectKeySignature(key.toCertificate(), key, newer, 0, 30 * DAY / 1000));
+        assertTrue(isVerified(carol, key, new Date(now.getTime() - 40 * DAY)));
+        assertFalse(isVerified(carol, key, now));
+    }
+
+    /**
+     * A subclass of OpenPgpContact may return other keys than the ones with the User ID of the contact.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created or processed.
+     */
+    @Test
+    public void keyWithoutUserIdOfSenderTest() throws IOException, PGPException {
+        Date creation = new Date(now.getTime() - 100 * DAY);
+        PGPSecretKeyRing key = OpenPgpPackets.generateKey("Alice", creation, 0);
+        PGPPublicKeyRing expiredCertificate = OpenPgpPackets.addDirectKeySignature(key.toCertificate(), key, creation,
+                50 * DAY / 1000);
+        byte[] content = signcrypt();
+        byte[] message = encryptToBob(concat(signature(key, content, now), literalData(content)));
+
+        for (PGPPublicKeyRing certificate : Arrays.asList(key.toCertificate(), expiredCertificate)) {
+            OpenPgpContact sender = new OpenPgpContact(ALICE, store) {
+                @Override
+                public PGPPublicKeyRingCollection getAnnouncedPublicKeys() {
+                    return new PGPPublicKeyRingCollection(Collections.singletonList(certificate));
+                }
+            };
+            OpenPgpMessage decrypted = new PainlessOpenPgpProvider(store).decryptAndOrVerify(connection,
+                    new OpenPgpElement(Base64.encodeToString(message)), new OpenPgpSelf(BOB, store), sender);
+            assertEquals(certificate != expiredCertificate, decrypted.getMetadata().isVerified());
+        }
+    }
+
     private boolean isVerified(BareJid sender, PGPSecretKeyRing signer, Date creation) throws IOException, PGPException {
         byte[] content = signcrypt();
         byte[] message = encryptToBob(concat(signature(signer, content, creation), literalData(content)));
@@ -279,8 +458,13 @@ public class ReceivedMessageTest extends SmackTestSuite {
 
     private void learnKey(BareJid owner, PGPSecretKeyRing key)
             throws IOException, MissingUserIdOnKeyException, PGPException {
-        store.importPublicKey(owner, key.toCertificate());
-        store.setAnnouncedFingerprintsOf(owner, Collections.singletonMap(new OpenPgpV4Fingerprint(key), now));
+        learnCertificate(owner, key.toCertificate());
+    }
+
+    private void learnCertificate(BareJid owner, PGPPublicKeyRing certificate)
+            throws IOException, MissingUserIdOnKeyException, PGPException {
+        store.importPublicKey(owner, certificate);
+        store.setAnnouncedFingerprintsOf(owner, Collections.singletonMap(new OpenPgpV4Fingerprint(certificate), now));
     }
 
     private byte[] encryptToBob(byte[] packets) throws IOException, PGPException {

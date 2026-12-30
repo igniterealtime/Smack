@@ -19,10 +19,14 @@ package org.jivesoftware.smackx.ox.crypto;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -50,6 +54,7 @@ import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKey;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
+import org.bouncycastle.openpgp.PGPSignature;
 import org.bouncycastle.util.io.Streams;
 import org.pgpainless.PGPainless;
 import org.pgpainless.algorithm.DocumentSignatureType;
@@ -59,10 +64,12 @@ import org.pgpainless.decryption_verification.DecryptionStream;
 import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.decryption_verification.MissingPublicKeyCallback;
 import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.decryption_verification.SignatureVerification;
 import org.pgpainless.encryption_signing.EncryptionOptions;
 import org.pgpainless.encryption_signing.EncryptionStream;
 import org.pgpainless.encryption_signing.ProducerOptions;
 import org.pgpainless.encryption_signing.SigningOptions;
+import org.pgpainless.exception.SignatureValidationException;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
 
@@ -281,10 +288,17 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
             }
         };
 
+        final Map<Long, PGPPublicKeyRing> verificationKeys = new HashMap<>();
+        MissingPublicKeyCallback rememberingCallback = keyId -> {
+            PGPPublicKeyRing ring = publicKeyCallback.onMissingPublicKeyEncountered(keyId);
+            verificationKeys.put(keyId, ring);
+            return ring;
+        };
+
         ConsumerOptions consumerOptions = new ConsumerOptions()
                 .addDecryptionKeys(self.getSecretKeys(), getStore().getKeyRingProtector())
                 .verifyNotAfter(OpenPgpKeyUtil.getLatestAcceptedDate())
-                .setMissingCertificateCallback(publicKeyCallback);
+                .setMissingCertificateCallback(rememberingCallback);
 
         DecryptionStream cipherStream = PGPainless.decryptAndOrVerify()
                 .onInputStream(cipherText)
@@ -299,7 +313,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
         MessageMetadata metadata = cipherStream.getMetadata();
         throwIfSignedOutsideOfEncryption(metadata);
-        OpenPgpMetadata info = metadata.toLegacyMetadata();
+        OpenPgpMetadata info = rejectSignaturesOfExpiredKeys(metadata.toLegacyMetadata(), verificationKeys);
 
         OpenPgpMessage.State state;
         if (info.isSigned()) {
@@ -367,6 +381,44 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         if (signatures != signaturesInside) {
             throw new PGPException("The message has a signature outside of the encryption");
         }
+    }
+
+    /**
+     * PGPainless 1.6 does not check if a signature was made after the key expired. Newer versions do so.
+     *
+     * @param metadata the metadata of the message.
+     * @param verificationKeys the keys used to verify the signatures, by the ID of the primary key or subkey.
+     * @return metadata in which such signatures are not verified.
+     */
+    private static OpenPgpMetadata rejectSignaturesOfExpiredKeys(OpenPgpMetadata metadata,
+            Map<Long, PGPPublicKeyRing> verificationKeys) {
+        List<SignatureVerification> verified = new ArrayList<>();
+        List<SignatureVerification.Failure> rejected = new ArrayList<>(metadata.getInvalidInbandSignatures());
+        for (SignatureVerification signature : metadata.getVerifiedInbandSignatures()) {
+            long keyId = signature.getSigningKey().getSubkeyId();
+            if (isMadeAfterExpiration(signature.getSignature(), keyId, verificationKeys.get(keyId))) {
+                rejected.add(new SignatureVerification.Failure(signature,
+                        new SignatureValidationException("The signature was made after the key expired")));
+            } else {
+                verified.add(signature);
+            }
+        }
+
+        return new OpenPgpMetadata(metadata.getRecipientKeyIds(), metadata.getDecryptionKey(), metadata.getSessionKey(),
+                metadata.getCompressionAlgorithm(), verified, rejected, metadata.getVerifiedDetachedSignatures(),
+                metadata.getInvalidDetachedSignatures(), metadata.getFileName(), metadata.getModificationDate(),
+                metadata.getFileEncoding(), metadata.isCleartextSigned());
+    }
+
+    @SuppressWarnings("JavaUtilDate")
+    private static boolean isMadeAfterExpiration(PGPSignature signature, long keyId, PGPPublicKeyRing key) {
+        Date creation = signature.getCreationTime();
+        Date expiration = OpenPgpKeyUtil.getExpirationDate(key, creation);
+        // PGPainless already checked that there is a binding signature.
+        Date subkeyExpiration = keyId == key.getPublicKey().getKeyID() ? null
+                : new KeyRingInfo(key, creation).getSubkeyExpirationDate(new OpenPgpV4Fingerprint(key.getPublicKey(keyId)));
+        return (expiration != null && creation.after(expiration))
+                || (subkeyExpiration != null && creation.after(subkeyExpiration));
     }
 
     private static PGPPublicKeyRing find(PGPPublicKeyRingCollection keys, long keyId) {
