@@ -62,6 +62,8 @@ public class SendOxMessageTest extends SmackTestSuite {
     @TempDir
     private Path directory;
 
+    // The managers only have a weak reference to the connection, hence it could be garbage collected without this field.
+    private DummyConnection connection;
     private OpenPgpStore store;
     private OXInstantMessagingManager manager;
 
@@ -70,7 +72,7 @@ public class SendOxMessageTest extends SmackTestSuite {
     @BeforeEach
     public void setUp() throws SmackException, IOException, XMPPException, InterruptedException, PGPException,
                     NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException {
-        DummyConnection connection = new DummyConnection() {
+        connection = new DummyConnection() {
             @Override
             protected void sendInternal(TopLevelStreamElement element) {
                 if (element instanceof Message) {
