@@ -1,0 +1,1 @@
+Fix a deadlock of `XMPPTCPConnection` when it is disconnected while the server does not read any more, for example because the network connection was lost. `disconnect()` and `instantShutdown()` now return in this case, instead of blocking forever. And `disconnect()` no longer waits for the reply timeout if the connection breaks in the meantime.

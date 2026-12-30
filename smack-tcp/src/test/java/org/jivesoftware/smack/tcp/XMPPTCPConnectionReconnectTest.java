@@ -30,6 +30,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.ConnectionListener;
@@ -37,8 +39,10 @@ import org.jivesoftware.smack.ReconnectionManager;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.AlreadyConnectedException;
 import org.jivesoftware.smack.XMPPConnection;
+import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.XMPPException.StreamErrorException;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.sasl.SASLErrorException;
 import org.jivesoftware.smack.sm.StreamManagementException;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
@@ -489,6 +493,70 @@ public class XMPPTCPConnectionReconnectTest extends SmackTestSuite {
         awaitDisconnected(connection);
         assertDisconnectedButResumable(connection);
         return message;
+    }
+
+    /**
+     * The time for which a stream can be resumed starts once the connection is lost. A failed attempt to connect again does
+     * not start it anew, as the application could otherwise go on to send stanzas on a stream which no longer exists.
+     *
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws IOException if an I/O error occurs.
+     * @throws XMPPException if an XMPP protocol error was received.
+     * @throws InterruptedException if the test is interrupted.
+     * @throws ExecutionException if the server failed.
+     * @throws TimeoutException if the server did not finish in time.
+     */
+    @Test
+    public void failedConnectDoesNotExtendResumptionPeriod() throws SmackException, IOException, XMPPException,
+                    InterruptedException, ExecutionException, TimeoutException {
+        ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+        XMPPTCPConnection connection = createConnection(serverSocket);
+        try (serverSocket) {
+            FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> s.login(SM_ID));
+            connection.connect();
+            connection.login();
+            server.get(30, TimeUnit.SECONDS).close();
+            awaitDisconnected(connection);
+        }
+        final Long shutdownTimestamp = connection.packetWriter.shutdownTimestamp;
+        Thread.sleep(10);
+
+        assertThrows(SmackException.class, () -> connection.connect());
+        assertDisconnectedButResumable(connection);
+        assertEquals(shutdownTimestamp, connection.packetWriter.shutdownTimestamp);
+
+        // There is nothing to disconnect, so this does not affect the stream either.
+        connection.disconnect();
+        assertDisconnectedButResumable(connection);
+        assertEquals(shutdownTimestamp, connection.packetWriter.shutdownTimestamp);
+    }
+
+    /**
+     * If the connection was lost, then a custom unavailable presence can not be sent. Nevertheless, the listeners must be told
+     * that the connection was closed on request, as otherwise it would be reconnected.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void listenersAreNotifiedIfResumableConnectionIsDisconnectedWithPresence() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            XMPPTCPConnection connection = createConnection(serverSocket);
+            loginAndLoseConnection(connection, serverSocket);
+            AtomicInteger closed = new AtomicInteger();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void connectionClosed() {
+                    closed.incrementAndGet();
+                }
+            });
+
+            Presence presence = connection.getStanzaFactory().buildPresenceStanza()
+                            .ofType(Presence.Type.unavailable)
+                            .setStatus("On vacation")
+                            .build();
+            connection.disconnect(presence);
+            assertEquals(1, closed.get());
+        }
     }
 
     private static void loginAndLoseConnection(XMPPTCPConnection connection, ServerSocket serverSocket)
