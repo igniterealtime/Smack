@@ -166,7 +166,7 @@ public final class OpenPgpManager extends Manager {
     /**
      * Used to pass the messages of a contact to the listeners in the order they were received.
      */
-    private final AsyncButOrdered<OpenPgpContact> asyncButOrdered = new AsyncButOrdered<>();
+    private final AsyncButOrdered<BareJid> asyncButOrdered = new AsyncButOrdered<>();
 
     private final Set<SigncryptElementReceivedListener> signcryptElementReceivedListeners = new CopyOnWriteArraySet<>();
     private final Set<SignElementReceivedListener> signElementReceivedListeners = new CopyOnWriteArraySet<>();
@@ -618,7 +618,7 @@ public final class OpenPgpManager extends Manager {
 
         OpenPgpContact contact = getOpenPgpContact(from);
         OpenPgpContact sender = new OpenPgpMessageSender(contact);
-        asyncButOrdered.performAsyncButOrdered(contact,
+        asyncButOrdered.performAsyncButOrdered(from,
                 () -> processOpenPgpElement(self, contact, sender, message, element));
     }
 

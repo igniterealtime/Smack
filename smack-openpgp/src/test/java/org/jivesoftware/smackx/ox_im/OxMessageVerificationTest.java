@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -38,10 +39,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
 import org.jivesoftware.smack.DummyConnection;
+import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.chat2.ChatManager;
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.IQ;
@@ -60,9 +63,11 @@ import org.jivesoftware.smackx.ox.OpenPgpSelf;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
+import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
 import org.bouncycastle.openpgp.PGPException;
+import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -201,6 +206,56 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     }
 
     /**
+     * The application verifies the messages of Mallory with keys that are not in the store.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void contactOfApplicationIsUsed() throws InterruptedException, IOException, PGPException {
+        Message message = message(mallory, mallory, bob.jid, bob.jid, BODY);
+        assertIsIgnored(message);
+
+        PGPPublicKeyRingCollection keys = mallory.self.getAnnouncedPublicKeys();
+        for (boolean areAnnounced : new boolean[] { true, false }) {
+            bob.setContacts((jid, store) -> new OpenPgpContact(jid, store) {
+                @Override
+                public PGPPublicKeyRingCollection getAnnouncedPublicKeys() {
+                    return areAnnounced ? keys : null;
+                }
+
+                @Override
+                public PGPPublicKeyRingCollection getAnyPublicKeys() {
+                    return keys;
+                }
+
+                @Override
+                public void updateKeys(XMPPConnection connection) {
+                }
+            });
+            bob.connection.processStanza(message);
+            assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+        }
+    }
+
+    @Test
+    public void messagesAreReceivedInOrderIfContactsAreNotCached() throws InterruptedException, IOException, PGPException {
+        bob.setContacts(OpenPgpContact::new);
+
+        List<Message> messages = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            messages.add(message(alice, alice, bob.jid, bob.jid, "Message " + i));
+        }
+        for (Message message : messages) {
+            bob.connection.processStanza(message);
+        }
+        for (int i = 0; i < messages.size(); i++) {
+            assertEquals("Message " + i, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+        }
+    }
+
+    /**
      * The server answers with an error if the sender never published a key.
      *
      * @throws Exception if an exception occurs.
@@ -259,7 +314,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         assertInstanceOf(IOException.class, warning.getThrown());
     }
 
-    private LogRecord assertIsIgnored(Message message) throws Exception {
+    private LogRecord assertIsIgnored(Message message) throws InterruptedException {
         final LogRecord warning;
         try (LogRecordCounter warnings = LogRecordCounter.attachTo(OpenPgpManager.class, Level.WARNING)) {
             bob.connection.processStanza(message);
@@ -284,11 +339,12 @@ public class OxMessageVerificationTest extends SmackTestSuite {
                         .build();
     }
 
-    private Message messageFromAlice(User signer, Jid signedTo, Jid outerTo) throws Exception {
+    private Message messageFromAlice(User signer, Jid signedTo, Jid outerTo) throws IOException, PGPException {
         return message(alice, signer, signedTo, outerTo, BODY);
     }
 
-    private Message message(User sender, User signer, Jid signedTo, Jid outerTo, String body) throws Exception {
+    private Message message(User sender, User signer, Jid signedTo, Jid outerTo, String body)
+                    throws IOException, PGPException {
         List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, body));
         SigncryptElement signcryptElement = new SigncryptElement(Collections.singleton(signedTo), payload);
         Set<OpenPgpContact> recipients = Collections.singleton(signer.openPgpManager.getOpenPgpContact(bob.jid));
@@ -322,6 +378,16 @@ public class OxMessageVerificationTest extends SmackTestSuite {
             openPgpManager.generateAndImportKeyPair(jid);
             self = openPgpManager.getOpenPgpSelf();
             announceKeyOf(self);
+        }
+
+        private void setContacts(BiFunction<BareJid, OpenPgpStore, OpenPgpContact> contactFactory) {
+            File storeDirectory = directory.resolve(jid.getLocalpart().toString()).toFile();
+            openPgpManager.setOpenPgpProvider(new PainlessOpenPgpProvider(new FileBasedOpenPgpStore(storeDirectory) {
+                @Override
+                public synchronized OpenPgpContact getOpenPgpContact(BareJid contactsJid) {
+                    return contactFactory.apply(contactsJid, this);
+                }
+            }));
         }
 
         private void learnKeysOf(User user) throws Exception {
