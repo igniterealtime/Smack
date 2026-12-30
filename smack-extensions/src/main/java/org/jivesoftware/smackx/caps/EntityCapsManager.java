@@ -336,8 +336,8 @@ public final class EntityCapsManager extends Manager {
 
     private final ServiceDiscoveryManager sdm;
 
-    private boolean entityCapsEnabled;
-    private CapsVersionAndHash currentCapsVersion;
+    private volatile boolean entityCapsEnabled;
+    private volatile CapsVersionAndHash currentCapsVersion;
 
     /**
      * The entity node String used by this EntityCapsManager instance.
@@ -391,9 +391,6 @@ public final class EntityCapsManager extends Manager {
             }
         });
 
-        if (autoEnableEntityCaps)
-            enableEntityCaps();
-
         // Note that this is a *synchronous* stanza listener to avoid unnecessary feature lookups. If this were to be an
         // asynchronous listener, then it would be possible that the entity caps information was not processed when the
         // features of entity are looked up. See SMACK-937.
@@ -419,8 +416,6 @@ public final class EntityCapsManager extends Manager {
             }
         });
 
-        // It's important to do this as last action. Since it changes the
-        // behavior of the SDM in some ways
         sdm.addEntityCapabilitiesChangedListener(new EntityCapabilitiesChangedListener() {
             @Override
             public void onEntityCapabilitiesChanged(DiscoverInfo synthesizedDiscoveryInfo) {
@@ -431,6 +426,11 @@ public final class EntityCapsManager extends Manager {
                 updateLocalEntityCaps(synthesizedDiscoveryInfo);
             }
         });
+
+        // This must be done after the listener above was added, as the added feature causes the first calculation of our
+        // entity caps version, of which the listener has to be notified.
+        if (autoEnableEntityCaps)
+            enableEntityCaps();
     }
 
     public static synchronized EntityCapsManager getInstanceFor(XMPPConnection connection) {
@@ -451,9 +451,11 @@ public final class EntityCapsManager extends Manager {
             return PresenceTypeFilter.AVAILABLE.accept(p);
         });
 
+        // This must be set before the feature is added, as the resulting change of the capabilities is ignored otherwise.
+        entityCapsEnabled = true;
+
         // Add Entity Capabilities (XEP-0115) feature node.
         sdm.addFeature(NAMESPACE);
-        entityCapsEnabled = true;
     }
 
     public synchronized void disableEntityCaps() {
