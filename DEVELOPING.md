@@ -45,6 +45,23 @@ cd Smack
 gradle assemble
 ```
 
+# Using Smack as an Included Build
+
+Another Gradle build can use a checkout of Smack instead of the published artifacts.
+Add the checkout as [included build](https://docs.gradle.org/current/userguide/composite_builds.html) to its `settings.gradle`:
+
+```groovy
+includeBuild('/path/to/smack')
+```
+
+Gradle then replaces all `org.igniterealtime.smack` dependencies with the projects of the checkout, and ignores the requested version.
+
+- Smack is compiled by the Gradle version and the JDK of the including build, and compiler warnings are errors. A JDK which is newer than the ones used by Smack's CI may therefore fail to compile Smack.
+- `smack-java25` requires a JDK 25, and the `smack-android*` projects require `ANDROID_HOME`, but only if they are used.
+- The configuration cache is supported. However, some dependencies of Smack are version ranges, hence Gradle discards the cache entry when the resolved versions expire, which is after 24 hours by default.
+
+An example is in `resources/included-build-test`.
+
 # Changelog
 
 Do not edit `CHANGELOG.md` directly.
