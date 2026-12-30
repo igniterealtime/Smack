@@ -17,20 +17,24 @@
 package org.jivesoftware.smackx.ox;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.ox.element.PubkeyElement;
@@ -56,11 +60,37 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  */
 public class OpenPgpContact {
 
-    private final Logger LOGGER;
+    private static final Logger LOGGER = Logger.getLogger(OpenPgpContact.class.getName());
+
+    /**
+     * The maximum number of keys a contact can announce.
+     */
+    private static final int MAX_ANNOUNCED_KEYS = 32;
+
+    /**
+     * The maximum length of a Base64 encoded key. According to XEP-0373 § 7.2, keys usually have some tens of kilobytes.
+     */
+    private static final int MAX_KEY_LENGTH = 1024 * 1024;
 
     protected final BareJid jid;
     protected final OpenPgpStore store;
     protected final Map<OpenPgpV4Fingerprint, Throwable> unfetchableKeys = new ConcurrentHashMap<>();
+
+    private final Map<OpenPgpV4Fingerprint, FailedFetch> failedFetches = new ConcurrentHashMap<>();
+
+    private final Object fetchDatesLock = new Object();
+
+    /**
+     * The time after which a key that could not be fetched is requested again, unless the contact announces a new version
+     * earlier. Every message of the contact may cause an update of the keys. Only changed by tests.
+     */
+    long retryDelayNanos = TimeUnit.HOURS.toNanos(1);
+
+    /**
+     * The time after which no further keys are requested. The server of the contact could delay every response. Only changed
+     * by tests.
+     */
+    long maxUpdateNanos = TimeUnit.SECONDS.toNanos(60);
 
     /**
      * The point in time at which the last update of the keys was started, see {@link System#nanoTime()}.
@@ -76,13 +106,12 @@ public class OpenPgpContact {
     public OpenPgpContact(BareJid jid, OpenPgpStore store) {
         this.jid = jid;
         this.store = store;
-        LOGGER = Logger.getLogger(OpenPgpContact.class.getName() + ":" + jid.toString());
     }
 
     /**
      * Return the jid of the contact.
      *
-     * @return jid TODO javadoc me please
+     * @return the jid of the contact.
      */
     public BareJid getJid() {
         return jid;
@@ -118,14 +147,13 @@ public class OpenPgpContact {
         Map<OpenPgpV4Fingerprint, Date> announced = store.getAnnouncedFingerprintsOf(jid);
 
         PGPPublicKeyRingCollection announcedKeysCollection = null;
-        for (OpenPgpV4Fingerprint announcedFingerprint : announced.keySet()) {
-            PGPPublicKeyRing ring = anyKeys.getPublicKeyRing(announcedFingerprint.getKeyId());
-
-            if (ring == null) continue;
+        for (PGPPublicKeyRing ring : anyKeys) {
+            // Do not search for a key ID, as it could also be the one of a subkey.
+            if (!isOneOf(announced.keySet(), ring)) continue;
 
             if (!OpenPgpKeyUtil.hasUserIdOf(ring, getJid())) {
-                LOGGER.log(Level.WARNING, "Ignore key " + Long.toHexString(ring.getPublicKey().getKeyID()) +
-                        " as it lacks the user-id \"xmpp" + getJid().toString() + "\"");
+                LOGGER.log(Level.FINE, "Ignore key " + Long.toHexString(ring.getPublicKey().getKeyID()) +
+                        " as it lacks the user-id \"xmpp:" + getJid() + "\"");
                 continue;
             }
 
@@ -137,6 +165,17 @@ public class OpenPgpContact {
         }
 
         return announcedKeysCollection;
+    }
+
+    /**
+     * Check if a key is identified by one of the given fingerprints.
+     *
+     * @param fingerprints the fingerprints of primary keys.
+     * @param keyRing the key.
+     * @return <code>true</code> if one of the fingerprints is the one of the primary key.
+     */
+    private static boolean isOneOf(Set<OpenPgpV4Fingerprint> fingerprints, PGPPublicKeyRing keyRing) {
+        return keyRing.getPublicKey().getVersion() == 4 && fingerprints.contains(new OpenPgpV4Fingerprint(keyRing));
     }
 
     /**
@@ -265,7 +304,8 @@ public class OpenPgpContact {
     }
 
     /**
-     * Determine the {@link OpenPgpTrustStore.Trust} state of the key identified by the {@code fingerprint}.
+     * Determine the {@link OpenPgpTrustStore.Trust} state of the key identified by the {@code fingerprint}. See
+     * {@link #distrust(OpenPgpV4Fingerprint)} on how to use it for received messages.
      *
      * @param fingerprint {@link OpenPgpV4Fingerprint} of the key
      * @return trust record
@@ -305,6 +345,21 @@ public class OpenPgpContact {
 
     /**
      * Mark a key as {@link OpenPgpStore.Trust#untrusted}.
+     * <p>
+     * No messages are encrypted to this key any more. But the trust state is not checked when a message is received.
+     * Messages that are signed with this key are still accepted and passed to the listeners, like the ones that are signed
+     * with an {@link OpenPgpStore.Trust#undecided} key. Use the metadata that is passed to the listener to determine the
+     * trust state of the keys that were used to sign the message:
+     * </p>
+     * <pre>
+     * {@code
+     * for (SubkeyIdentifier signingKey : metadata.getVerifiedSignatures().keySet()) {
+     *     String fingerprint = signingKey.getPrimaryKeyFingerprint().toString();
+     *     OpenPgpTrustStore.Trust trust = contact.getTrust(new OpenPgpV4Fingerprint(fingerprint));
+     *     ...
+     * }
+     * }
+     * </pre>
      *
      * @param fingerprint {@link OpenPgpV4Fingerprint} of the key to mark as untrusted.
      *
@@ -329,7 +384,8 @@ public class OpenPgpContact {
     }
 
     /**
-     * Return a {@link Map} of any unfetchable keys fingerprints and the cause of them not being fetched.
+     * Return a {@link Map} of any unfetchable keys fingerprints and the cause of them not being fetched. Only the keys that
+     * were announced when the keys were updated the last time are considered.
      *
      * @return unfetchable keys
      */
@@ -339,7 +395,10 @@ public class OpenPgpContact {
 
     /**
      * Update the contacts keys by consulting the users PubSub nodes.
-     * This method fetches the users metadata node and then tries to fetch any announced keys.
+     * This method fetches the users metadata node and then tries to fetch any announced keys, unless the store already has
+     * the announced version. A key that could not be fetched or imported, see {@link #getUnfetchableKeys()}, is requested
+     * again if the contact announces a new version of it, or after an hour. If there are many keys and the server of the
+     * contact is slow, then the remaining keys are fetched by the next update.
      *
      * @param connection our {@link XMPPConnection}.
      *
@@ -349,7 +408,7 @@ public class OpenPgpContact {
      * @throws XMPPException.XMPPErrorException in case of an XMPP protocol error.
      * @throws PubSubException.NotALeafNodeException in case the metadata node is not a {@link LeafNode}.
      * @throws PubSubException.NotAPubSubNodeException in case the metadata node is not a PubSub node.
-     * @throws IOException IO is brittle.
+     * @throws IOException IO is brittle. Also thrown if the contact announces too many keys.
      */
     public void updateKeys(XMPPConnection connection) throws InterruptedException, SmackException.NotConnectedException,
             SmackException.NoResponseException, XMPPException.XMPPErrorException, PubSubException.NotALeafNodeException,
@@ -385,7 +444,8 @@ public class OpenPgpContact {
     }
 
     /**
-     * Update the contacts keys using a prefetched {@link PublicKeysListElement}.
+     * Update the contacts keys using a prefetched {@link PublicKeysListElement}. See {@link #updateKeys(XMPPConnection)} on
+     * which keys are fetched.
      *
      * @param connection our {@link XMPPConnection}.
      * @param metadata pre-fetched OX metadata node of the contact.
@@ -393,59 +453,150 @@ public class OpenPgpContact {
      * @throws InterruptedException in case the thread gets interrupted.
      * @throws SmackException.NotConnectedException in case the connection is not connected.
      * @throws SmackException.NoResponseException in case the server doesn't respond.
-     * @throws IOException IO is dangerous.
+     * @throws IOException IO is dangerous. Also thrown if the contact announces too many keys. The keys that were announced
+     * before are still used in this case.
      */
     @SuppressWarnings("JavaUtilDate")
     public void updateKeys(XMPPConnection connection, PublicKeysListElement metadata)
             throws InterruptedException, SmackException.NotConnectedException, SmackException.NoResponseException,
             IOException {
 
-        Map<OpenPgpV4Fingerprint, Date> fingerprintsAndDates = new HashMap<>();
-        for (OpenPgpV4Fingerprint fingerprint : metadata.getMetadata().keySet()) {
-            fingerprintsAndDates.put(fingerprint, metadata.getMetadata().get(fingerprint).getDate());
-        }
+        long start = System.nanoTime();
 
-        store.setAnnouncedFingerprintsOf(getJid(), fingerprintsAndDates);
+        Collection<PublicKeysListElement.PubkeyMetadataElement> announcedKeys = metadata.getMetadata().values();
+        if (announcedKeys.size() > MAX_ANNOUNCED_KEYS) {
+            throw new IOException(getJid() + " announces " + announcedKeys.size() + " keys, but only " + MAX_ANNOUNCED_KEYS
+                    + " are supported");
+        }
+        Map<OpenPgpV4Fingerprint, Date> announcedDates = new LinkedHashMap<>();
+        for (PublicKeysListElement.PubkeyMetadataElement key : announcedKeys) {
+            announcedDates.put(key.getV4Fingerprint(), key.getDate());
+        }
+        store.setAnnouncedFingerprintsOf(getJid(), announcedDates);
+
+        // The contact chooses the fingerprints, hence do not remember the ones that are no longer announced.
+        unfetchableKeys.keySet().retainAll(announcedDates.keySet());
+        failedFetches.keySet().retainAll(announcedDates.keySet());
+
+        Set<OpenPgpV4Fingerprint> storedKeys = getFingerprintsOfStoredKeys();
         Map<OpenPgpV4Fingerprint, Date> fetchDates = store.getPublicKeyFetchDates(getJid());
+        Map<OpenPgpV4Fingerprint, Date> newFetchDates = new HashMap<>();
 
         try {
-            for (OpenPgpV4Fingerprint fingerprint : metadata.getMetadata().keySet()) {
-                Date fetchDate = fetchDates.get(fingerprint);
-                if (fetchDate != null && fingerprintsAndDates.get(fingerprint) != null && fetchDate.after(fingerprintsAndDates.get(fingerprint))) {
-                    LOGGER.log(Level.FINE, "Skip key " + Long.toHexString(fingerprint.getKeyId()) + " as we already have the most recent version. " +
-                            "Last announced: " + fingerprintsAndDates.get(fingerprint).toString() + " Last fetched: " + fetchDate.toString());
+            for (Map.Entry<OpenPgpV4Fingerprint, Date> announcedKey : announcedDates.entrySet()) {
+                OpenPgpV4Fingerprint fingerprint = announcedKey.getKey();
+                Date announcedDate = announcedKey.getValue();
+
+                // Do not check which date is later, as those dates are determined by the clock of the contact.
+                if (storedKeys.contains(fingerprint) && isSameDate(announcedDate, fetchDates.get(fingerprint))) {
+                    LOGGER.log(Level.FINE, "Skip key " + Long.toHexString(fingerprint.getKeyId()) + " of " + getJid()
+                            + " as we already have the most recent version. Last announced: " + announcedDate);
+                    unfetchableKeys.remove(fingerprint);
                     continue;
                 }
+
+                FailedFetch failedFetch = failedFetches.get(fingerprint);
+                if (failedFetch != null && isSameDate(announcedDate, failedFetch.announcedDate)
+                        && System.nanoTime() - failedFetch.nanoTime < retryDelayNanos) {
+                    LOGGER.log(Level.FINE, "Skip key " + Long.toHexString(fingerprint.getKeyId()) + " of " + getJid()
+                            + " as it could not be fetched recently.");
+                    continue;
+                }
+
+                if (System.nanoTime() - start > maxUpdateNanos) {
+                    LOGGER.log(Level.FINE, "Stop fetching the keys of " + getJid() + " as it takes too long.");
+                    break;
+                }
+
+                Throwable failure;
                 try {
                     PubkeyElement key = OpenPgpPubSubUtil.fetchPubkey(connection, getJid(), fingerprint);
-                    unfetchableKeys.remove(fingerprint);
-                    fetchDates.put(fingerprint, new Date());
-                    if (key == null) {
-                        LOGGER.log(Level.WARNING, "Public key " + Long.toHexString(fingerprint.getKeyId()) +
-                                " can not be imported: Is null");
-                        unfetchableKeys.put(fingerprint, new NullPointerException("Public key is null."));
-                        continue;
+                    Objects.requireNonNull(key, "Public key is null.");
+                    String encodedKey = key.getDataElement().getB64Data();
+                    if (encodedKey.length() > MAX_KEY_LENGTH) {
+                        throw new IOException("The key is too large");
                     }
-                    PGPPublicKeyRing keyRing = new PGPPublicKeyRing(Base64.decode(key.getDataElement().getB64Data()), new BcKeyFingerprintCalculator());
+                    PGPPublicKeyRing keyRing = new PGPPublicKeyRing(Base64.decode(encodedKey), new BcKeyFingerprintCalculator());
+                    if (!isOneOf(Collections.singleton(fingerprint), keyRing)) {
+                        throw new PGPException("The node of the key contains another one");
+                    }
                     store.importPublicKey(getJid(), keyRing);
-                } catch (PubSubException.NotAPubSubNodeException | PubSubException.NotALeafNodeException |
-                        XMPPException.XMPPErrorException e) {
-                    LOGGER.log(Level.WARNING, "Error fetching public key " + Long.toHexString(fingerprint.getKeyId()), e);
-                    unfetchableKeys.put(fingerprint, e);
-                } catch (PGPException | IOException | RuntimeException e) {
+                    failure = null;
+                } catch (PubSubException.NotAPubSubNodeException | PubSubException.NotALeafNodeException
+                        | XMPPException.XMPPErrorException | PGPException | IOException | MissingUserIdOnKeyException
+                        | RuntimeException e) {
                     // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
-                    LOGGER.log(Level.WARNING, "Public key " + Long.toHexString(fingerprint.getKeyId()) +
-                            " can not be imported.", e);
-                    unfetchableKeys.put(fingerprint, e);
-                } catch (MissingUserIdOnKeyException e) {
-                    LOGGER.log(Level.WARNING, "Public key " + Long.toHexString(fingerprint.getKeyId()) +
-                            " is missing the user-id \"xmpp:" + getJid() + "\". Refuse to import it.", e);
-                    unfetchableKeys.put(fingerprint, e);
+                    failure = e;
+                }
+
+                if (failure == null) {
+                    unfetchableKeys.remove(fingerprint);
+                    failedFetches.remove(fingerprint);
+                    newFetchDates.put(fingerprint, announcedDate);
+                } else {
+                    LOGGER.log(Level.FINE, "Could not fetch or import the key " + Long.toHexString(fingerprint.getKeyId())
+                            + " of " + getJid() + ": " + failure);
+                    unfetchableKeys.put(fingerprint, failure);
+                    failedFetches.put(fingerprint, new FailedFetch(announcedDate));
                 }
             }
         } finally {
             // If fetching a key is aborted, then do not fetch the previous ones again.
+            addFetchDates(newFetchDates);
+        }
+    }
+
+    private Set<OpenPgpV4Fingerprint> getFingerprintsOfStoredKeys() throws IOException {
+        PGPPublicKeyRingCollection keys;
+        try {
+            keys = getAnyPublicKeys();
+        } catch (PGPException e) {
+            throw new IOException("Could not read the keys of " + getJid(), e);
+        }
+
+        Set<OpenPgpV4Fingerprint> fingerprints = new HashSet<>();
+        if (keys != null) {
+            for (PGPPublicKeyRing key : keys) {
+                if (key.getPublicKey().getVersion() == 4) {
+                    fingerprints.add(new OpenPgpV4Fingerprint(key));
+                }
+            }
+        }
+        return fingerprints;
+    }
+
+    /**
+     * Add the dates of the fetched keys to the store. Another update of the keys can run at the same time, therefore the
+     * other dates must not be changed.
+     *
+     * @param newFetchDates the dates to add.
+     * @throws IOException if an I/O error occurs.
+     */
+    private void addFetchDates(Map<OpenPgpV4Fingerprint, Date> newFetchDates) throws IOException {
+        if (newFetchDates.isEmpty()) {
+            return;
+        }
+        synchronized (fetchDatesLock) {
+            Map<OpenPgpV4Fingerprint, Date> fetchDates = store.getPublicKeyFetchDates(getJid());
+            fetchDates.putAll(newFetchDates);
             store.setPublicKeyFetchDates(getJid(), fetchDates);
+        }
+    }
+
+    @SuppressWarnings("JavaUtilDate")
+    private static boolean isSameDate(Date announcedDate, Date otherDate) {
+        return otherDate != null && announcedDate.getTime() == otherDate.getTime();
+    }
+
+    /**
+     * An attempt to fetch a key that was not successful.
+     */
+    private static final class FailedFetch {
+        private final Date announcedDate;
+        private final long nanoTime = System.nanoTime();
+
+        private FailedFetch(Date announcedDate) {
+            this.announcedDate = announcedDate;
         }
     }
 }

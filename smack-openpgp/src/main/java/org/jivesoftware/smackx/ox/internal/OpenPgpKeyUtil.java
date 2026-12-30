@@ -28,8 +28,13 @@ import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKey;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSignature;
+import org.bouncycastle.openpgp.api.OpenPGPCertificate;
 import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPComponentKey;
+import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPComponentSignature;
+import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPSignatureChain;
+import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPUserId;
 import org.jxmpp.jid.BareJid;
+import org.pgpainless.PGPainless;
 import org.pgpainless.bouncycastle.extensions.PGPSignatureExtensionsKt;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
@@ -42,22 +47,78 @@ public final class OpenPgpKeyUtil {
 
     private static final int MAX_SIGNATURE_COMBINATIONS = 1000;
 
+    /**
+     * The clock of a contact may be ahead of ours. Accept signatures which are at most this number of milliseconds in the
+     * future.
+     */
+    private static final long CLOCK_TOLERANCE_MILLIS = 5 * 60 * 1000;
+
     private OpenPgpKeyUtil() {
+    }
+
+    /**
+     * Get the latest creation time of signatures that are accepted. This applies to the signatures of messages, and also to
+     * the ones of a key, since a contact may send its first message right after its key was created. The clock of the contact
+     * may be ahead, hence this date is a few minutes in the future.
+     *
+     * @return the latest accepted creation time.
+     */
+    public static Date getLatestAcceptedDate() {
+        return new Date(System.currentTimeMillis() + CLOCK_TOLERANCE_MILLIS);
     }
 
     /**
      * Evaluate a key. Always use this method instead of {@link KeyRingInfo#KeyRingInfo(PGPKeyRing)}.
      * <p>
-     * Bouncy Castle creates an object for every combination of a signature on the primary key with a signature on a subkey.
-     * Therefore, a key with thousands of signatures, which has a size of less than 200 kB, causes an OutOfMemoryError. This
-     * does not include the certifications of User IDs. Keys without direct key signatures, for example the ones of GnuPG,
-     * usually have no signature on the primary key.
+     * PGPainless 2.0.5 throws a NullPointerException if all signatures of the key were created in the future, see
+     * {@link #isFromFuture(OpenPGPCertificate)}.
      * </p>
      *
      * @param key the key.
      * @return information about the key.
      */
     public static KeyRingInfo getInfo(PGPKeyRing key) {
+        throwIfTooManySignatures(key);
+        return new KeyRingInfo(key);
+    }
+
+    /**
+     * Ensure that a key can be evaluated. This throws a {@link RuntimeException} if the key is malformed.
+     *
+     * @param key the key.
+     */
+    public static void throwIfMalformed(PGPKeyRing key) {
+        if (!isFromFuture(toCertificate(key))) {
+            getInfo(key);
+        }
+    }
+
+    /**
+     * Check if the key has no signature yet, because our clock was set back, or because the clock of the owner is ahead.
+     *
+     * @param certificate the key.
+     * @return <code>true</code> if all signatures were created in the future.
+     */
+    private static boolean isFromFuture(OpenPGPCertificate certificate) {
+        return certificate.getLastModificationDate() == null;
+    }
+
+    private static OpenPGPCertificate toCertificate(PGPKeyRing key) {
+        throwIfTooManySignatures(key);
+        PGPPublicKeyRing publicKeys = key instanceof PGPSecretKeyRing ? ((PGPSecretKeyRing) key).toCertificate()
+                : (PGPPublicKeyRing) key;
+        return PGPainless.getInstance().toCertificate(publicKeys);
+    }
+
+    /**
+     * Bouncy Castle creates an object for every combination of a signature on the primary key with a signature on a subkey.
+     * Therefore, a key with thousands of signatures, which has a size of less than 200 kB, causes an OutOfMemoryError. This
+     * does not include the certifications of User IDs. Keys without direct key signatures, for example the ones of GnuPG,
+     * usually have no signature on the primary key.
+     *
+     * @param key the key.
+     */
+    private static void throwIfTooManySignatures(PGPKeyRing key) {
         long primaryKeySignatures = 0;
         long subkeySignatures = 0;
         for (Iterator<PGPPublicKey> keys = key.getPublicKeys(); keys.hasNext();) {
@@ -74,7 +135,6 @@ public final class OpenPgpKeyUtil {
             throw new IllegalArgumentException("The key has too many signatures: " + primaryKeySignatures
                     + " on the primary key and " + subkeySignatures + " on the subkeys");
         }
-        return new KeyRingInfo(key);
     }
 
     /**
@@ -90,22 +150,36 @@ public final class OpenPgpKeyUtil {
      * @return <code>true</code> if the key has the User ID of the owner.
      */
     public static boolean hasUserIdOf(PGPKeyRing key, BareJid owner) {
-        return isUserIdValid(getInfo(key), "xmpp:" + owner);
+        return isUserIdValid(toCertificate(key), "xmpp:" + owner);
     }
 
-    private static boolean isUserIdValid(KeyRingInfo info, String userId) {
-        PGPSignature certification = info.getLatestUserIdCertification(userId);
-        if (certification == null) {
+    private static boolean isUserIdValid(OpenPGPCertificate certificate, String userId) {
+        // The certification may expire within the clock tolerance, or it may have been created within it.
+        return isUserIdValid(certificate, userId, new Date()) || isUserIdValid(certificate, userId, getLatestAcceptedDate());
+    }
+
+    private static boolean isUserIdValid(OpenPGPCertificate certificate, String userIdString, Date date) {
+        OpenPGPUserId userId = certificate.getUserId(userIdString);
+        if (userId == null) {
             return false;
         }
 
+        // Do not use KeyRingInfo for this, as it can not evaluate the new key of a contact whose clock is ahead.
+        OpenPGPSignatureChain certificationChain = userId.getSignatureChains().fromOrigin(certificate.getPrimaryKey())
+                .getCertificationAt(date);
+        if (certificationChain == null) {
+            return false;
+        }
+
+        PGPSignature certification = certificationChain.getSignature().getSignature();
         long lifetimeInSeconds = certification.getHashedSubPackets().getSignatureExpirationTime();
         Date creation = certification.getCreationTime();
         if (lifetimeInSeconds != 0 && !new Date(creation.getTime() + lifetimeInSeconds * 1000).after(new Date())) {
             return false;
         }
 
-        PGPSignature revocation = info.getUserIdRevocation(userId);
+        OpenPGPComponentSignature revocationSignature = userId.getRevocation(getLatestAcceptedDate());
+        PGPSignature revocation = revocationSignature != null ? revocationSignature.getSignature() : null;
         // A User ID can be certified again, unless the revocation is a hard one. This is every revocation without a reason, or
         // with another reason than that the User ID is superseded, retired or no longer valid.
         return revocation == null
@@ -138,9 +212,17 @@ public final class OpenPgpKeyUtil {
 
     private static PGPPublicKey getPrimaryKeyWithoutInvalidUserIds(PGPKeyRing key) {
         PGPPublicKey primaryKey = key.getPublicKey();
-        KeyRingInfo info = getInfo(key);
-        for (String userId : info.getUserIds()) {
-            if (!isUserIdValid(info, userId)) {
+        OpenPGPCertificate certificate = toCertificate(key);
+        Date now = new Date();
+        // Bouncy Castle may consider a User ID to be the primary one that is not valid yet, because the clock of the owner is
+        // ahead. Hence, only keep such a User ID if there is no other one.
+        boolean hasCurrentUserId = false;
+        for (OpenPGPUserId userId : certificate.getAllUserIds()) {
+            hasCurrentUserId |= isUserIdValid(certificate, userId.getUserId(), now);
+        }
+        for (OpenPGPUserId openPgpUserId : certificate.getAllUserIds()) {
+            String userId = openPgpUserId.getUserId();
+            if (hasCurrentUserId ? !isUserIdValid(certificate, userId, now) : !isUserIdValid(certificate, userId)) {
                 PGPPublicKey changedKey = PGPPublicKey.removeCertification(primaryKey, userId);
                 // This is null if there is nothing to remove.
                 primaryKey = changedKey != null ? changedKey : primaryKey;
@@ -158,6 +240,9 @@ public final class OpenPgpKeyUtil {
      */
     public static List<PGPSecretKey> getUsableSigningKeys(PGPSecretKeyRing key) {
         List<PGPSecretKey> usableKeys = new ArrayList<>();
+        if (isFromFuture(toCertificate(key))) {
+            return usableKeys;
+        }
         key = withoutInvalidUserIds(key);
         KeyRingInfo info = getInfo(key);
         PGPPublicKey primaryKey = key.getPublicKey();

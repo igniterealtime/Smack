@@ -21,8 +21,11 @@ import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -35,6 +38,7 @@ import java.util.TreeSet;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smack.internal.AtomicFileWriter;
 import org.jivesoftware.smack.util.stringencoder.BareJidEncoder;
 
 import org.jivesoftware.smackx.omemo.exceptions.CorruptedOmemoKeyException;
@@ -212,11 +216,19 @@ public abstract class FileBasedOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigP
         File[] keys = preKeyDirectory.listFiles();
 
         for (File f : keys != null ? keys : new File[0]) {
+            int keyId;
+            try {
+                keyId = Integer.parseInt(f.getName());
+            } catch (NumberFormatException e) {
+                // Not a key, but for example a temporary file which is left over from an interrupted write.
+                continue;
+            }
+
             byte[] bytes = readBytes(f);
             if (bytes != null) {
                 try {
                     T_PreKey p = keyUtil().preKeyFromBytes(bytes);
-                    preKeys.put(Integer.parseInt(f.getName()), p);
+                    preKeys.put(keyId, p);
                 } catch (IOException e) {
                     LOGGER.log(Level.WARNING, "Could not deserialize preKey from bytes.", e);
                 }
@@ -253,11 +265,19 @@ public abstract class FileBasedOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigP
         File[] keys = signedPreKeysDirectory.listFiles();
 
         for (File f : keys != null ? keys : new File[0]) {
+            int keyId;
+            try {
+                keyId = Integer.parseInt(f.getName());
+            } catch (NumberFormatException e) {
+                // Not a key, but for example a temporary file which is left over from an interrupted write.
+                continue;
+            }
+
             byte[] bytes = readBytes(f);
             if (bytes != null) {
                 try {
                     T_SigPreKey p = keyUtil().signedPreKeyFromBytes(bytes);
-                    signedPreKeys.put(Integer.parseInt(f.getName()), p);
+                    signedPreKeys.put(keyId, p);
                 } catch (IOException e) {
                     LOGGER.log(Level.WARNING, "Could not deserialize signed preKey.", e);
                 }
@@ -349,7 +369,13 @@ public abstract class FileBasedOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigP
         String[] devices = contactsDirectory.list();
 
         for (String deviceId : devices != null ? devices : new String[0]) {
-            int id = Integer.parseInt(deviceId);
+            int id;
+            try {
+                id = Integer.parseInt(deviceId);
+            } catch (NumberFormatException e) {
+                // Not a device, but for example one of the files with the list of devices.
+                continue;
+            }
             OmemoDevice device = new OmemoDevice(contact, id);
             File session = hierarchy.getContactsSessionPath(userDevice, device);
             if (!session.delete()) {
@@ -433,11 +459,7 @@ public abstract class FileBasedOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigP
             throw new IOException("Could not write long to null-path.");
         }
 
-        FileHierarchy.createFile(target);
-
-        try (DataOutputStream out = new DataOutputStream(new FileOutputStream(target))) {
-            out.writeLong(i);
-        }
+        AtomicFileWriter.writeAtomically(target, out -> new DataOutputStream(out).writeLong(i));
     }
 
     private static Long readLong(File target) throws IOException {
@@ -459,12 +481,7 @@ public abstract class FileBasedOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigP
             throw new IOException("Could not write bytes to null-path.");
         }
 
-        // Create file
-        FileHierarchy.createFile(target);
-
-        try (DataOutputStream out = new DataOutputStream(new FileOutputStream(target))) {
-            out.write(bytes);
-        }
+        AtomicFileWriter.writeAtomically(target, out -> out.write(bytes));
     }
 
     private static byte[] readBytes(File target) throws IOException {
@@ -489,13 +506,12 @@ public abstract class FileBasedOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigP
             throw new IOException("Could not write integers to null-path.");
         }
 
-        FileHierarchy.createFile(target);
-
-        try (DataOutputStream out = new DataOutputStream(new FileOutputStream(target))) {
+        AtomicFileWriter.writeAtomically(target, out -> {
+            DataOutputStream dataOutputStream = new DataOutputStream(out);
             for (int i : integers) {
-                out.writeInt(i);
+                dataOutputStream.writeInt(i);
             }
-        }
+        });
     }
 
     private static Set<Integer> readIntegers(File target) throws IOException {
@@ -598,7 +614,35 @@ public abstract class FileBasedOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigP
 
         FileHierarchy(File basePath) {
             this.basePath = basePath;
-            basePath.mkdirs();
+            createDirectory(basePath);
+            restrictToOwner(new File(basePath, STORE));
+        }
+
+        /**
+         * Previous versions created the store with the default permissions. As it is sufficient that nobody else can access
+         * the topmost directory, there is no need to change the permissions of everything in there.
+         *
+         * @param directory the directory, which may not exist.
+         */
+        private static void restrictToOwner(File directory) {
+            if (!directory.isDirectory()) {
+                return;
+            }
+
+            try {
+                Path path = directory.toPath();
+                if (!path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                    return;
+                }
+
+                Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(path);
+                boolean changed = permissions.retainAll(PosixFilePermissions.fromString("rwx------"));
+                if (changed) {
+                    Files.setPosixFilePermissions(path, permissions);
+                }
+            } catch (IOException e) {
+                LOGGER.log(Level.WARNING, "Could not restrict the access to " + directory, e);
+            }
         }
 
         File getStoreDirectory() {
@@ -680,25 +724,18 @@ public abstract class FileBasedOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigP
             return new File(getContactsDir(userDevice, otherDevice), MESSAGE_COUNTER);
         }
 
-        private static File createFile(File f) throws IOException {
-            File p = f.getParentFile();
-            createDirectory(p);
-            f.createNewFile();
-            return f;
-
-        }
-
         private static File createDirectory(File dir, String subdir) {
             File f = new File(dir, subdir);
             return createDirectory(f);
         }
 
         private static File createDirectory(File f) {
-            if (f.exists() && f.isDirectory()) {
-                return f;
+            try {
+                AtomicFileWriter.createDirectories(f);
+            } catch (IOException e) {
+                // Writing a file into the directory will fail too, and reports the error to the caller.
+                LOGGER.log(Level.FINE, "Could not create directory " + f, e);
             }
-
-            f.mkdirs();
             return f;
         }
     }

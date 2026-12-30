@@ -35,6 +35,8 @@ import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import org.jivesoftware.smack.ConnectionCreationListener;
 import org.jivesoftware.smack.ConnectionListener;
@@ -51,6 +53,7 @@ import org.jivesoftware.smack.filter.PresenceTypeFilter;
 import org.jivesoftware.smack.filter.StanzaExtensionFilter;
 import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
+import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.packet.PresenceBuilder;
 import org.jivesoftware.smack.packet.Stanza;
@@ -119,6 +122,8 @@ import org.jxmpp.util.cache.LruCache;
  * @see <a href="http://www.xmpp.org/extensions/xep-0115.html">XEP-0115: Entity Capabilities</a>
  */
 public final class EntityCapsManager extends Manager {
+
+    private static final Logger LOGGER = Logger.getLogger(EntityCapsManager.class.getName());
 
     public static final String NAMESPACE = CapsExtension.NAMESPACE;
     public static final String ELEMENT = CapsExtension.ELEMENT;
@@ -336,8 +341,8 @@ public final class EntityCapsManager extends Manager {
 
     private final ServiceDiscoveryManager sdm;
 
-    private boolean entityCapsEnabled;
-    private CapsVersionAndHash currentCapsVersion;
+    private volatile boolean entityCapsEnabled;
+    private volatile CapsVersionAndHash currentCapsVersion;
 
     /**
      * The entity node String used by this EntityCapsManager instance.
@@ -352,9 +357,16 @@ public final class EntityCapsManager extends Manager {
     private final Consumer<PresenceBuilder> presenceInterceptor = this::addCapsExtension;
 
     private void addCapsExtension(PresenceBuilder presenceBuilder) {
-        final CapsVersionAndHash capsVersionAndHash = getCapsVersionAndHash();
+        CapsVersionAndHash capsVersionAndHash = getCapsVersionAndHash();
         if (capsVersionAndHash == null) {
-            return;
+            // The first calculation is delayed, to await further changes of the features. Do not send the presence without
+            // our entity caps because of that.
+            try {
+                capsVersionAndHash = calculateLocalEntityCaps();
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Could not calculate entity caps, sending presence without them", e);
+                return;
+            }
         }
         CapsExtension caps = new CapsExtension(entityNode, capsVersionAndHash.version, capsVersionAndHash.hash);
         presenceBuilder.overrideExtension(caps);
@@ -391,9 +403,6 @@ public final class EntityCapsManager extends Manager {
             }
         });
 
-        if (autoEnableEntityCaps)
-            enableEntityCaps();
-
         // Note that this is a *synchronous* stanza listener to avoid unnecessary feature lookups. If this were to be an
         // asynchronous listener, then it would be possible that the entity caps information was not processed when the
         // features of entity are looked up. See SMACK-937.
@@ -419,8 +428,6 @@ public final class EntityCapsManager extends Manager {
             }
         });
 
-        // It's important to do this as last action. Since it changes the
-        // behavior of the SDM in some ways
         sdm.addEntityCapabilitiesChangedListener(new EntityCapabilitiesChangedListener() {
             @Override
             public void onEntityCapabilitiesChanged(DiscoverInfo synthesizedDiscoveryInfo) {
@@ -428,9 +435,15 @@ public final class EntityCapsManager extends Manager {
                     return;
                 }
 
-                updateLocalEntityCaps(synthesizedDiscoveryInfo);
+                DiscoverInfo localDiscoverInfo = updateLocalEntityCaps(synthesizedDiscoveryInfo);
+                addDiscoverInfoByNode(localDiscoverInfo.getNode(), localDiscoverInfo);
             }
         });
+
+        // This must be done after the listener above was added, as the added feature causes the first calculation of our
+        // entity caps version, of which the listener has to be notified.
+        if (autoEnableEntityCaps)
+            enableEntityCaps();
     }
 
     public static synchronized EntityCapsManager getInstanceFor(XMPPConnection connection) {
@@ -451,9 +464,11 @@ public final class EntityCapsManager extends Manager {
             return PresenceTypeFilter.AVAILABLE.accept(p);
         });
 
+        // This must be set before the feature is added, as the resulting change of the capabilities is ignored otherwise.
+        entityCapsEnabled = true;
+
         // Add Entity Capabilities (XEP-0115) feature node.
         sdm.addFeature(NAMESPACE);
-        entityCapsEnabled = true;
     }
 
     public synchronized void disableEntityCaps() {
@@ -533,35 +548,45 @@ public final class EntityCapsManager extends Manager {
     }
 
     /**
-     * Updates the local user Entity Caps information with the data provided
+     * Calculate our entity caps right now. Does not add them to the (persistent) cache, as this is invoked by the thread that
+     * sends a presence. This is left to the calculation that was scheduled when entity caps got enabled.
      *
-     * If we are connected and there was already a presence send, another
-     * presence is send to inform others about your new Entity Caps node string.
-     *
+     * @return our entity caps.
      */
-    private void updateLocalEntityCaps(DiscoverInfo synthesizedDiscoveryInfo) {
+    private CapsVersionAndHash calculateLocalEntityCaps() {
+        DiscoverInfoBuilder discoverInfoBuilder = DiscoverInfo.builder("synthesized-disco-info-result")
+                        .ofType(IQ.Type.result);
+        sdm.addDiscoverInfoTo(discoverInfoBuilder);
+        updateLocalEntityCaps(discoverInfoBuilder.build());
+        return getCapsVersionAndHash();
+    }
+
+    /**
+     * Updates the local user Entity Caps information with the data provided.
+     *
+     * @param synthesizedDiscoveryInfo our current identities, features and extended information.
+     * @return the provided data with the node of the calculated entity caps.
+     */
+    private DiscoverInfo updateLocalEntityCaps(DiscoverInfo synthesizedDiscoveryInfo) {
         XMPPConnection connection = connection();
 
         DiscoverInfoBuilder discoverInfoBuilder = synthesizedDiscoveryInfo.asBuilder("synthesized-disco-info-result");
-        // getLocalNodeVer() will return a result only after currentCapsVersion is set. Therefore
-        // set it first and then call getLocalNodeVer()
-        currentCapsVersion = generateVerificationString(discoverInfoBuilder);
-        final String localNodeVer = getLocalNodeVer();
+        // Do not read currentCapsVersion again below, as it may be changed concurrently.
+        final CapsVersionAndHash capsVersionAndHash = generateVerificationString(discoverInfoBuilder);
+        currentCapsVersion = capsVersionAndHash;
+        final String localNodeVer = entityNode + '#' + capsVersionAndHash.version;
         discoverInfoBuilder.setNode(localNodeVer);
-
-        final DiscoverInfo discoverInfo = discoverInfoBuilder.build();
-        addDiscoverInfoByNode(localNodeVer, discoverInfo);
 
         if (lastLocalCapsVersions.size() > 10) {
             CapsVersionAndHash oldCapsVersion = lastLocalCapsVersions.poll();
             sdm.removeNodeInformationProvider(entityNode + '#' + oldCapsVersion.version);
         }
-        lastLocalCapsVersions.add(currentCapsVersion);
+        lastLocalCapsVersions.add(capsVersionAndHash);
 
         if (connection != null)
-            JID_TO_NODEVER_CACHE.put(connection.getUser(), new NodeVerHash(entityNode, currentCapsVersion));
+            JID_TO_NODEVER_CACHE.put(connection.getUser(), new NodeVerHash(entityNode, capsVersionAndHash));
 
-        final List<Identity> identities = new ArrayList<>(ServiceDiscoveryManager.getInstanceFor(connection).getIdentities());
+        final List<Identity> identities = new ArrayList<>(synthesizedDiscoveryInfo.getIdentities());
         sdm.setNodeInformationProvider(localNodeVer, new AbstractNodeInformationProvider() {
             List<String> features = sdm.getFeatures();
             List<DataForm> packetExtensions = sdm.getExtendedInfo();
@@ -578,6 +603,8 @@ public final class EntityCapsManager extends Manager {
                 return packetExtensions;
             }
         });
+
+        return discoverInfoBuilder.build();
     }
 
     /**

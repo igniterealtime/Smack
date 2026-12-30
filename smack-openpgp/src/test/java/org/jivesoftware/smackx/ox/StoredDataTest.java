@@ -116,11 +116,11 @@ public class StoredDataTest extends SmackTestSuite {
     public void backupTest() throws Exception {
         SecretkeyElement backup = new SecretkeyElement(Base64.encode(read(PGPAINLESS_1_6_9, "backup")));
 
-        PGPSecretKeyRing key = SecretKeyBackupHelper.restoreSecretKeyBackup(backup,
-                new OpenPgpSecretKeyBackupPassphrase("TWNK-KD5Y-MT3T-E1GS-DRDB-KVTW"));
+        PGPSecretKeyRing key = SecretKeyBackupHelper.restoreSecretKeyBackups(backup,
+                new OpenPgpSecretKeyBackupPassphrase("TWNK-KD5Y-MT3T-E1GS-DRDB-KVTW")).iterator().next();
         assertArrayEquals(bobKey.getEncoded(), key.getEncoded());
 
-        assertThrows(InvalidBackupCodeException.class, () -> SecretKeyBackupHelper.restoreSecretKeyBackup(backup,
+        assertThrows(InvalidBackupCodeException.class, () -> SecretKeyBackupHelper.restoreSecretKeyBackups(backup,
                 new OpenPgpSecretKeyBackupPassphrase("TWNK-KD5Y-MT3T-E1GS-DRDB-KVTX")));
     }
 

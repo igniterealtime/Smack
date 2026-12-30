@@ -18,21 +18,29 @@ package org.jivesoftware.smackx.caps;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
+import org.jivesoftware.smack.AbstractXMPPConnection;
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Presence;
+import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
@@ -53,6 +61,7 @@ import org.jivesoftware.smackx.xdata.packet.DataForm;
 
 import org.junit.jupiter.api.Test;
 import org.jxmpp.jid.impl.JidCreate;
+import org.jxmpp.jid.parts.Resourcepart;
 import org.jxmpp.stringprep.XmppStringprepException;
 
 
@@ -75,10 +84,7 @@ public class EntityCapsManagerTest extends SmackTestSuite {
     public void entityCapsCanBeDisabled() throws NotConnectedException, InterruptedException {
         DummyConnection connection = DummyConnection.newConnectedDummyConnection();
         EntityCapsManager entityCapsManager = EntityCapsManager.getInstanceFor(connection);
-        // The version is calculated asynchronously.
-        while (entityCapsManager.getCapsVersionAndHash() == null) {
-            Thread.sleep(5);
-        }
+        awaitCapsVersion(entityCapsManager);
         assertTrue(sentPresenceHasCaps(connection));
 
         // Must not have an effect, as they are enabled by default.
@@ -93,7 +99,8 @@ public class EntityCapsManagerTest extends SmackTestSuite {
     }
 
     /**
-     * If the features change, then Smack sends the last presence again. It must not contain the caps it had at that time.
+     * If the entity caps are disabled, then Smack sends the last presence again. It must not contain the caps it had at that
+     * time. Afterwards there are no caps which could be announced, so new features do not cause a presence.
      *
      * @throws SmackException if Smack detected an exceptional situation.
      * @throws IOException if an I/O error occurred.
@@ -101,54 +108,170 @@ public class EntityCapsManagerTest extends SmackTestSuite {
      * @throws InterruptedException if the thread was interrupted.
      */
     @Test
-    public void presenceSentAgainAfterEntityCapsWereDisabledHasNoCaps()
+    public void presenceIsSentAgainWithoutCapsIfEntityCapsAreDisabled()
                     throws SmackException, IOException, XMPPException, InterruptedException {
-        DummyConnection connection = new DummyConnection() {
-            @Override
-            protected void sendInternal(TopLevelStreamElement element) {
-                super.sendInternal(element);
-                // DummyConnection does not invoke the listeners, but ServiceDiscoveryManager relies on them.
-                firePacketSendingListeners(element);
-            }
-        };
+        TestConnection connection = new TestConnection();
         connection.connect();
         connection.login();
         EntityCapsManager entityCapsManager = EntityCapsManager.getInstanceFor(connection);
-        while (entityCapsManager.getCapsVersionAndHash() == null) {
-            Thread.sleep(5);
-        }
-        assertTrue(sentPresenceHasCaps(connection));
-
-        // The sending listeners are invoked asynchronously. Hence, wait until ServiceDiscoveryManager got the presence, in
-        // which case it sends it again if there is a new feature.
         ServiceDiscoveryManager serviceDiscoveryManager = ServiceDiscoveryManager.getInstanceFor(connection);
-        Presence presence;
-        int feature = 0;
-        do {
-            serviceDiscoveryManager.addFeature("feature-" + feature++);
-            presence = pollSentPresence(connection, 1);
-        } while (presence == null || presence.getStatus() == null);
-        assertTrue(CapsExtension.from(presence) != null);
+
+        Presence presence = sendPresenceAndAwaitThatItIsSentAgain(connection);
+        assertNotNull(CapsExtension.from(presence));
 
         entityCapsManager.disableEntityCaps();
         do {
-            presence = pollSentPresence(connection, 10);
+            presence = connection.pollSentPresence(10);
             assertNotNull(presence);
             // There may still be presences which were sent before.
         } while (CapsExtension.from(presence) != null);
 
-        serviceDiscoveryManager.addFeature("another-feature");
-        presence = pollSentPresence(connection, 10);
+        // There is nothing to announce any more. ServiceDiscoveryManager is notified about the presence without caps
+        // asynchronously, and may therefore still send the presence for the first new features.
+        int feature = 0;
+        do {
+            assertTrue(feature < 10, "Presence sent for every new feature while entity caps are disabled");
+            serviceDiscoveryManager.addFeature("another-feature-" + feature++);
+            presence = connection.pollSentPresence(1);
+            assertTrue(presence == null || CapsExtension.from(presence) == null);
+        } while (presence != null);
+
+        // Enabling them again has to be announced.
+        entityCapsManager.enableEntityCaps();
+        presence = connection.pollSentPresence(10);
         assertNotNull(presence);
-        assertNull(CapsExtension.from(presence));
+        assertNotNull(CapsExtension.from(presence));
     }
 
-    private static Presence pollSentPresence(DummyConnection connection, int timeoutSeconds) {
-        TopLevelStreamElement element;
+    /**
+     * The entity caps must be available without the need for a further change of the features.
+     *
+     * @throws InterruptedException if the thread was interrupted.
+     */
+    @Test
+    public void entityCapsAreCalculatedAfterCreation() throws InterruptedException {
+        TestConnection connection = new TestConnection();
+        EntityCapsManager entityCapsManager = EntityCapsManager.getInstanceFor(connection);
+        assertTrue(entityCapsManager.entityCapsEnabled());
+
+        awaitCapsVersion(entityCapsManager);
+
+        List<String> features = ServiceDiscoveryManager.getInstanceFor(connection).getFeatures();
+        assertTrue(features.contains(EntityCapsManager.NAMESPACE));
+    }
+
+    @Test
+    public void presenceIsOnlySentAgainIfCapabilitiesChange()
+                    throws SmackException, IOException, XMPPException, InterruptedException {
+        TestConnection connection = new TestConnection();
+        connection.connect();
+        connection.login();
+        EntityCapsManager entityCapsManager = EntityCapsManager.getInstanceFor(connection);
+        ServiceDiscoveryManager serviceDiscoveryManager = ServiceDiscoveryManager.getInstanceFor(connection);
+
+        DiscoverInfo.Identity identity = new DiscoverInfo.Identity("client", "Test", "bot");
+        serviceDiscoveryManager.addIdentity(identity);
+        serviceDiscoveryManager.addFeature("present-feature");
+        Presence presence = sendPresenceAndAwaitThatItIsSentAgain(connection);
+        String ver = CapsExtension.from(presence).getVer();
+        int renewEntityCapsRequested = serviceDiscoveryManager.getStats().renewEntityCapsRequested;
+
+        serviceDiscoveryManager.addFeature("present-feature");
+        serviceDiscoveryManager.removeFeature("unknown-feature");
+        serviceDiscoveryManager.addIdentity(new DiscoverInfo.Identity("client", "Test", "bot"));
+        serviceDiscoveryManager.removeIdentity(new DiscoverInfo.Identity("client", "Unknown", "bot"));
+        serviceDiscoveryManager.setIdentity(serviceDiscoveryManager.getIdentity());
+        assertEquals(renewEntityCapsRequested, serviceDiscoveryManager.getStats().renewEntityCapsRequested);
+        assertNull(connection.pollSentPresence(1));
+
+        serviceDiscoveryManager.addFeature("new-feature");
+        presence = connection.pollSentPresence(10);
+        assertNotNull(presence);
+        String newVer = CapsExtension.from(presence).getVer();
+        assertNotEquals(ver, newVer);
+        assertEquals(entityCapsManager.getCapsVersionAndHash().version, newVer);
+        assertNull(connection.pollSentPresence(1));
+
+        assertTrue(serviceDiscoveryManager.removeIdentity(identity));
+        assertNotNull(connection.pollSentPresence(10));
+    }
+
+    /**
+     * The first calculation of the entity caps is delayed. A presence that is sent before it was performed must contain them
+     * nevertheless.
+     *
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws IOException if an I/O error occurred.
+     * @throws XMPPException if an XMPP protocol error was received.
+     * @throws InterruptedException if the thread was interrupted.
+     */
+    @Test
+    public void presenceSentBeforeFirstCalculationHasCaps()
+                    throws SmackException, IOException, XMPPException, InterruptedException {
+        TestConnection connection = new TestConnection();
+        connection.connect();
+        connection.login();
+        assertTrue(EntityCapsManager.getInstanceFor(connection).entityCapsEnabled());
+        ServiceDiscoveryManager serviceDiscoveryManager = ServiceDiscoveryManager.getInstanceFor(connection);
+        CapsExtension caps;
+        // Holding the monitor prevents that the scheduled calculation obtains the features.
+        synchronized (serviceDiscoveryManager) {
+            connection.sendStanza(StanzaBuilder.buildPresence().build());
+            Presence presence = connection.pollSentPresence(10);
+            assertNotNull(presence);
+            caps = CapsExtension.from(presence);
+            assertNotNull(caps);
+        }
+
+        // Others can ask for the features right away.
+        DiscoverInfo request = DiscoverInfo.builder("disco-id")
+                        .ofType(IQ.Type.get)
+                        .setNode(caps.getNode() + '#' + caps.getVer())
+                        .build();
+        connection.receive(request);
+        DiscoverInfo response = connection.sentDiscoverInfos.poll(10, TimeUnit.SECONDS);
+        assertNotNull(response);
+        assertEquals(IQ.Type.result, response.getType());
+        assertTrue(EntityCapsManager.verifyDiscoverInfoVersion(caps.getVer(), caps.getHash(), response));
+    }
+
+    private static void awaitCapsVersion(EntityCapsManager entityCapsManager) throws InterruptedException {
+        // The version is calculated asynchronously.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (entityCapsManager.getCapsVersionAndHash() == null) {
+            assertTrue(System.nanoTime() < deadline, "No entity caps version");
+            Thread.sleep(5);
+        }
+    }
+
+    private static Presence sendPresenceAndAwaitThatItIsSentAgain(TestConnection connection)
+                    throws NotConnectedException, InterruptedException {
+        awaitCapsVersion(EntityCapsManager.getInstanceFor(connection));
+
+        String status = "status-" + System.nanoTime();
+        connection.sendStanza(StanzaBuilder.buildPresence().setStatus(status).build());
+        Presence presence;
         do {
-            element = connection.getSentPacket(timeoutSeconds);
-        } while (element != null && !(element instanceof Presence));
-        return (Presence) element;
+            presence = connection.pollSentPresence(10);
+            assertNotNull(presence);
+            // Skip the presence sent by login().
+        } while (!status.equals(presence.getStatus()));
+
+        // The sending listeners are invoked asynchronously. Hence, wait until ServiceDiscoveryManager got the presence, in
+        // which case it sends it again if there is a new feature.
+        ServiceDiscoveryManager serviceDiscoveryManager = ServiceDiscoveryManager.getInstanceFor(connection);
+        int feature = 0;
+        do {
+            serviceDiscoveryManager.addFeature("feature-" + feature++);
+            presence = connection.pollSentPresence(1);
+        } while (presence == null);
+
+        // Return the last one, if this took so long that the presence was sent for more than one of the features.
+        Presence nextPresence;
+        while ((nextPresence = connection.pollSentPresence(1)) != null) {
+            presence = nextPresence;
+        }
+        return presence;
     }
 
     private static boolean sentPresenceHasCaps(DummyConnection connection)
@@ -375,6 +498,81 @@ public class EntityCapsManagerTest extends SmackTestSuite {
         tmp.delete();
         tmp.mkdir();
         return tmp;
+    }
+
+    /**
+     * Like the real connections, and unlike {@link DummyConnection}, this connection notifies the connection creation
+     * listeners only once, and invokes the sending listeners.
+     */
+    private static final class TestConnection extends AbstractXMPPConnection {
+
+        private final BlockingQueue<Presence> sentPresences = new LinkedBlockingQueue<>();
+
+        private final BlockingQueue<DiscoverInfo> sentDiscoverInfos = new LinkedBlockingQueue<>();
+
+        private TestConnection() {
+            super(DummyConnection.getDummyConfigurationBuilder().build());
+        }
+
+        private void receive(Stanza stanza) {
+            invokeStanzaCollectorsAndNotifyRecvListeners(stanza);
+        }
+
+        private Presence pollSentPresence(int timeoutSeconds) throws InterruptedException {
+            return sentPresences.poll(timeoutSeconds, TimeUnit.SECONDS);
+        }
+
+        @Override
+        protected void sendInternal(TopLevelStreamElement element) {
+            if (element instanceof Presence) {
+                sentPresences.add((Presence) element);
+            } else if (element instanceof DiscoverInfo) {
+                sentDiscoverInfos.add((DiscoverInfo) element);
+            }
+            firePacketSendingListeners(element);
+        }
+
+        @Override
+        protected void sendNonBlockingInternal(TopLevelStreamElement element) {
+            sendInternal(element);
+        }
+
+        @Override
+        protected void connectInternal() {
+            connected = true;
+        }
+
+        @Override
+        protected void loginInternal(String username, String password, Resourcepart resource) {
+            user = JidCreate.entityFullFromOrThrowUnchecked("dummy@example.org/Test");
+            authenticated = true;
+        }
+
+        @Override
+        protected void shutdown() {
+            instantShutdown();
+        }
+
+        @Override
+        public void instantShutdown() {
+            authenticated = false;
+            connected = false;
+        }
+
+        @Override
+        public boolean isSecureConnection() {
+            return false;
+        }
+
+        @Override
+        public boolean isUsingCompression() {
+            return false;
+        }
+
+        @Override
+        public InetAddress getLocalAddress() {
+            return null;
+        }
     }
 
 }

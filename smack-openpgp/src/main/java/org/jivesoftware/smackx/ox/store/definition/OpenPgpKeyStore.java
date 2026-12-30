@@ -122,6 +122,11 @@ public interface OpenPgpKeyStore {
      * Generate a new {@link PGPSecretKeyRing} for {@code owner}.
      * The key will have a user-id containing the users {@link BareJid} (eg. "xmpp:juliet@capulet.lit").
      * This method MUST NOT return null.
+     * <p>
+     * The key is only returned, use {@link #importSecretKey(BareJid, PGPSecretKeyRing)} to add it to the store. The
+     * implementations provided by Smack generate a key which expires after five years, which has no other User IDs, and
+     * which is not protected with a passphrase.
+     * </p>
      *
      * @param owner owner of the key ring.
      * @return key ring
@@ -167,21 +172,24 @@ public interface OpenPgpKeyStore {
     void importPublicKey(BareJid owner, PGPPublicKeyRing publicKeys) throws IOException, PGPException, MissingUserIdOnKeyException;
 
     /**
-     * Return the last date on which keys of {@code contact} were fetched from PubSub.
+     * Return which versions of the keys of {@code contact} were fetched from PubSub and imported. A version is identified by
+     * the date the contact announced for it. As this date is determined by the clock of the contact, it can only be compared
+     * for equality with another announced date, and not with the local time.
      * This method MUST NOT return null.
      *
      * @param contact contact in which we are interested.
-     * @return dates of last key fetching.
+     * @return the announced dates of the keys that were fetched last.
      *
      * @throws IOException IO is dangerous
      */
     Map<OpenPgpV4Fingerprint, Date> getPublicKeyFetchDates(BareJid contact) throws IOException;
 
     /**
-     * Set the last date on which keys of {@code contact} were fetched from PubSub.
+     * Set which versions of the keys of {@code contact} were fetched from PubSub and imported. The dates have to be stored
+     * with their milliseconds, as otherwise they do not equal the announced ones, and the keys are fetched at every update.
      *
      * @param contact contact in which we are interested.
-     * @param dates dates of last key fetching.
+     * @param dates the announced dates of the keys that were fetched last, see {@link #getPublicKeyFetchDates(BareJid)}.
      *
      * @throws IOException IO is dangerous
      */

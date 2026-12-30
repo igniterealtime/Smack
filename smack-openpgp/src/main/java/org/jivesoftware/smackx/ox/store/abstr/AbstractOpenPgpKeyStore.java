@@ -26,9 +26,11 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.internal.KeyRingMerger;
 import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpKeyStore;
 
@@ -99,6 +101,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
      * @param owner owner of the keys
      * @return secret keys
      *
+     * @throws LostSecretKeysException if the keys were lost, so that nothing would be overwritten by storing others
      * @throws IOException IO is dangerous
      * @throws PGPException PGP is brittle
      */
@@ -146,8 +149,8 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
 
     @Override
     public synchronized void setPublicKeyFetchDates(BareJid contact, Map<OpenPgpV4Fingerprint, Date> dates) throws IOException {
-        keyFetchDates.put(contact, dates != null ? new HashMap<>(dates) : null);
         writeKeyFetchDates(contact, dates);
+        keyFetchDates.put(contact, dates != null ? new HashMap<>(dates) : null);
     }
 
     @Override
@@ -182,7 +185,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
         throwIfNotVersion4(secretKeys);
 
         synchronized (getImportLock(owner)) {
-            PGPSecretKeyRing storedKeys = find(getSecretKeysOf(owner), secretKeys);
+            PGPSecretKeyRing storedKeys = find(getSecretKeysForImport(owner), secretKeys);
             if (storedKeys != null) {
                 secretKeys = KeyRingMerger.merge(storedKeys, secretKeys);
             } else if (!OpenPgpKeyUtil.hasUserIdOf(secretKeys, owner)) {
@@ -243,7 +246,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     @Override
     public synchronized void deletePublicKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
         PGPPublicKeyRingCollection publicKeyRings = getPublicKeysOf(owner);
-        if (publicKeyRings.contains(fingerprint.getKeyId())) {
+        if (publicKeyRings != null && publicKeyRings.contains(fingerprint.getKeyId())) {
             publicKeyRings = PGPPublicKeyRingCollection.removePublicKeyRing(publicKeyRings, publicKeyRings.getPublicKeyRing(fingerprint.getKeyId()));
             if (!publicKeyRings.iterator().hasNext()) {
                 publicKeyRings = null;
@@ -255,7 +258,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     @Override
     public synchronized void deleteSecretKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
         PGPSecretKeyRingCollection secretKeyRings = getSecretKeysOf(owner);
-        if (secretKeyRings.contains(fingerprint.getKeyId())) {
+        if (secretKeyRings != null && secretKeyRings.contains(fingerprint.getKeyId())) {
             secretKeyRings = PGPSecretKeyRingCollection.removeSecretKeyRing(secretKeyRings, secretKeyRings.getSecretKeyRing(fingerprint.getKeyId()));
             if (!secretKeyRings.iterator().hasNext()) {
                 secretKeyRings = null;
@@ -311,7 +314,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     }
 
     private synchronized void putSecretKey(BareJid owner, PGPSecretKeyRing secretKeys) throws IOException, PGPException {
-        PGPSecretKeyRingCollection secretKeyRings = getSecretKeysOf(owner);
+        PGPSecretKeyRingCollection secretKeyRings = getSecretKeysForImport(owner);
         PGPSecretKeyRing storedKeys = find(secretKeyRings, secretKeys);
         if (storedKeys != null) {
             secretKeyRings = PGPSecretKeyRingCollection.removeSecretKeyRing(secretKeyRings, storedKeys);
@@ -324,14 +327,34 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
         setSecretKeysOf(owner, secretKeyRings);
     }
 
+    /**
+     * If the secret keys were lost, then this is an error for all other methods, so that no new key is generated and
+     * published by accident. But it must be possible to import a key, for example the one from a backup.
+     *
+     * @param owner owner of the keys.
+     * @return the stored secret keys, or <code>null</code> if there are none.
+     * @throws IOException if the keys could not be read.
+     * @throws PGPException if the keys could not be read.
+     */
+    private PGPSecretKeyRingCollection getSecretKeysForImport(BareJid owner) throws IOException, PGPException {
+        try {
+            return getSecretKeysOf(owner);
+        } catch (LostSecretKeysException e) {
+            LOGGER.log(Level.FINE, "Importing a secret key although the stored ones were lost", e);
+            return null;
+        }
+    }
+
     private void setPublicKeysOf(BareJid owner, PGPPublicKeyRingCollection publicKeys) throws IOException, PGPException {
-        publicKeyRingCollections.put(owner, publicKeys != null ? copyOf(publicKeys) : null);
+        PGPPublicKeyRingCollection cachedKeys = publicKeys != null ? copyOf(publicKeys) : null;
         writePublicKeysOf(owner, publicKeys);
+        publicKeyRingCollections.put(owner, cachedKeys);
     }
 
     private void setSecretKeysOf(BareJid owner, PGPSecretKeyRingCollection secretKeys) throws IOException, PGPException {
-        secretKeyRingCollections.put(owner, secretKeys != null ? copyOf(secretKeys) : null);
+        PGPSecretKeyRingCollection cachedKeys = secretKeys != null ? copyOf(secretKeys) : null;
         writeSecretKeysOf(owner, secretKeys);
+        secretKeyRingCollections.put(owner, cachedKeys);
     }
 
     private static PGPPublicKeyRingCollection copyOf(PGPPublicKeyRingCollection publicKeys)
@@ -373,6 +396,18 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
         int version = keyRing.getPublicKey().getVersion();
         if (version != 4) {
             throw new PGPException("Only OpenPGP keys of version 4 are supported, but the key has version " + version);
+        }
+    }
+
+    /**
+     * Thrown if there should be secret keys, but the place where they are stored is empty.
+     */
+    protected static final class LostSecretKeysException extends IOException {
+
+        private static final long serialVersionUID = 1L;
+
+        public LostSecretKeysException(String message) {
+            super(message);
         }
     }
 }

@@ -40,6 +40,7 @@ import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.NamedElement;
 import org.jivesoftware.smack.packet.Stanza;
+import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.util.CollectionUtil;
 import org.jivesoftware.smack.util.MultiMap;
 
@@ -58,21 +59,26 @@ import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 
 /**
+ * Manages Personal Eventing Protocol (PEP) nodes, see <a href="https://xmpp.org/extensions/xep-0163.html">XEP-0163</a>.
+ * A PepManager provides high level access to PubSub personal events. It also provides an easy way to hook up custom
+ * logic when events are received from another XMPP entity through a {@link PepEventListener}.
  *
- * Manages Personal Event Publishing (XEP-163). A PEPManager provides a high level access to
- * PubSub personal events. It also provides an easy way
- * to hook up custom logic when events are received from another XMPP client through PEPListeners.
- *
+ * <p>
  * Use example:
+ * </p>
  *
  * <pre>
- *   PepManager pepManager = PepManager.getInstanceFor(smackConnection);
- *   pepManager.addPepListener(new PepListener() {
- *       public void eventReceived(EntityBareJid from, EventElement event, Message message) {
- *           LOGGER.debug("Event received: " + event);
- *       }
- *   });
+ * PepManager pepManager = PepManager.getInstanceFor(connection);
+ * pepManager.addPepEventListener(node, MyElement.class, (from, event, id, message) -&gt; {
+ *     LOGGER.info("Received from " + from + ": " + event);
+ * });
  * </pre>
+ *
+ * <p>
+ * This also announces the feature "<i>node</i>+notify", so that servers deliver the events of the node. Override
+ * {@link PepEventListener#onPepEventWithoutPayload(EntityBareJid, String, Message)} to be notified about items without a
+ * payload as well.
+ * </p>
  *
  * @author Jeff Williams
  * @author Florian Schmaus
@@ -157,13 +163,12 @@ public final class PepManager extends Manager {
                             // TODO: Can there be more than one item?
                             List<? extends NamedElement> items = itemsExtension.getItems();
                             for (NamedElement namedElementItem : items) {
-                                Item item = (Item) namedElementItem;
-                                String id = item.getId();
-                                @SuppressWarnings("unchecked")
-                                PayloadItem<ExtensionElement> payloadItem = (PayloadItem<ExtensionElement>) item;
-                                ExtensionElement payload = payloadItem.getPayload();
+                                if (!(namedElementItem instanceof Item)) {
+                                    // The notification may also contain retracted items.
+                                    continue;
+                                }
 
-                                listener.invoke(from, payload, id, message);
+                                listener.invoke(from, (Item) namedElementItem, message);
                             }
                         }
                     }
@@ -186,10 +191,18 @@ public final class PepManager extends Manager {
             this.pepEventListener = pepEventListener;
         }
 
-        private void invoke(EntityBareJid from, ExtensionElement payload, String id, Message carrierMessage) {
+        private void invoke(EntityBareJid from, Item item, Message carrierMessage) {
+            String id = item.getId();
+            if (!(item instanceof PayloadItem)) {
+                pepEventListener.onPepEventWithoutPayload(from, id, carrierMessage);
+                return;
+            }
+
+            // Not every payload is an ExtensionElement, for example SimplePayload is not.
+            XmlElement payload = ((PayloadItem<?>) item).getPayload();
             if (!extensionElementType.isInstance(payload)) {
-                LOGGER.warning("Ignoring " + payload + " from " + carrierMessage + " as it is not of type "
-                                + extensionElementType);
+                LOGGER.fine("Ignoring PEP event of node " + node + " from " + from + " with payload " + payload.getQName()
+                                + ", as it is not of type " + extensionElementType);
                 return;
             }
 

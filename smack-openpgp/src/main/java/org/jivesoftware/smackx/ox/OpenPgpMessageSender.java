@@ -22,7 +22,12 @@ import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
 
+import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore;
 import org.jivesoftware.smackx.pubsub.PubSubException;
+
+import org.bouncycastle.openpgp.PGPException;
+import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
+import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * The sender of a received message.
@@ -45,6 +50,28 @@ final class OpenPgpMessageSender extends OpenPgpContact {
     OpenPgpMessageSender(OpenPgpContact contact) {
         super(contact.jid, contact.store);
         this.contact = contact;
+    }
+
+    // The contact may be a subclass of OpenPgpContact, which is provided by the application.
+
+    @Override
+    public PGPPublicKeyRingCollection getAnyPublicKeys() throws IOException, PGPException {
+        return contact.getAnyPublicKeys();
+    }
+
+    @Override
+    public PGPPublicKeyRingCollection getAnnouncedPublicKeys() throws IOException, PGPException {
+        return contact.getAnnouncedPublicKeys();
+    }
+
+    @Override
+    public PGPPublicKeyRingCollection getTrustedAnnouncedKeys() throws IOException, PGPException {
+        return contact.getTrustedAnnouncedKeys();
+    }
+
+    @Override
+    public OpenPgpTrustStore.Trust getTrust(OpenPgpV4Fingerprint fingerprint) throws IOException {
+        return contact.getTrust(fingerprint);
     }
 
     @Override

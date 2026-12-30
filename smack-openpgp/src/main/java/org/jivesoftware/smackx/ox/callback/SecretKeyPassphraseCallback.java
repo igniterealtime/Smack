@@ -16,13 +16,23 @@
  */
 package org.jivesoftware.smackx.ox.callback;
 
+import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
+
 import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.pgpainless.key.protection.SecretKeyRingProtector;
 import org.pgpainless.util.Passphrase;
 
+/**
+ * Callback for the passphrase of a secret key.
+ *
+ * @deprecated this callback is never called. Use {@link OpenPgpStore#setKeyRingProtector(SecretKeyRingProtector)} to provide
+ * the passphrases of the secret keys.
+ */
+@Deprecated
 public interface SecretKeyPassphraseCallback {
 
     /**
-     * This method gets called in case a passphrase is needed for a secret key.
+     * This method was intended to be called in case a passphrase is needed for a secret key. It is never called.
      *
      * @param fingerprint fingerprint of the key
      * @return passphrase for the key

@@ -1,0 +1,1 @@
+`FileBasedOmemoStore` now replaces its files atomically, so that the old content is kept if writing the new one fails, and only the owner of the store can access it. A symbolic link to a single file of the store is replaced by a file, so use a link to a directory instead.

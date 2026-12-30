@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Set;
 
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.util.StringUtils;
 
 import org.jivesoftware.smackx.ox.callback.SecretKeyPassphraseCallback;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
@@ -79,7 +80,7 @@ public class OpenPgpStoreTest extends SmackTestSuite {
     private final OpenPgpStore openPgpStoreInstance2;
 
     static {
-        storagePath = new File(org.apache.commons.io.FileUtils.getTempDirectory(), "storeTest");
+        storagePath = new File(org.apache.commons.io.FileUtils.getTempDirectory(), "storeTest_" + StringUtils.randomString(10));
     }
 
     @Parameterized.Parameters
@@ -110,10 +111,10 @@ public class OpenPgpStoreTest extends SmackTestSuite {
      */
 
     @Test
+    @SuppressWarnings("deprecation")
     public void t00_store_protectorGetSet() {
         openPgpStoreInstance1.setKeyRingProtector(new UnprotectedKeysProtector());
         assertNotNull(openPgpStoreInstance1.getKeyRingProtector());
-        // TODO: Test method below
         openPgpStoreInstance1.setSecretKeyPassphraseCallback(new SecretKeyPassphraseCallback() {
             @Override
             public Passphrase onPassphraseNeeded(OpenPgpV4Fingerprint fingerprint) {

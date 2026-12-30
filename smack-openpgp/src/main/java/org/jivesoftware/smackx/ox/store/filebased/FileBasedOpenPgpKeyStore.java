@@ -19,11 +19,17 @@ package org.jivesoftware.smackx.ox.store.filebased;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.logging.Level;
 
-import org.jivesoftware.smack.util.CloseableUtil;
+import org.jivesoftware.smack.internal.AtomicFileWriter;
 import org.jivesoftware.smack.util.FileUtils;
 import org.jivesoftware.smack.util.Objects;
 
@@ -47,8 +53,8 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  * <basePath>/
  *     <userjid@server.tld>/
  *         pubring.pkr      // public keys of the user/contact
- *         secring.pkr      // secret keys of the user
- *         keyFetchDates.list  // date of the last time we fetched the users keys
+ *         secring.skr      // secret keys of the user
+ *         keyFetchDates.list  // announced dates of the fetched versions of the users keys
  * }
  * </pre>
  */
@@ -60,9 +66,13 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
     /**
      * Smack 4.5.0 and older stored the dates in "fetchDates.list". But they ignored new versions of known keys, for example
      * a revocation, after they had been fetched. As the dates are not taken over from the old file, all keys are fetched
-     * once again.
+     * once again. Smack 4.5.1 stored the local time of the request in the present file. Those dates do not match the announced
+     * ones, which has the same effect.
      */
     private static final String FETCH_DATES = "keyFetchDates.list";
+
+    private static final Set<PosixFilePermission> OWNER_PERMISSIONS = EnumSet.of(PosixFilePermission.OWNER_READ,
+            PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE);
 
     private final File basePath;
 
@@ -79,13 +89,7 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
             return;
         }
 
-        OutputStream outputStream = null;
-        try {
-            outputStream = FileUtils.prepareFileOutputStream(file);
-            publicKeys.encode(outputStream);
-        } finally {
-            CloseableUtil.maybeClose(outputStream, LOGGER);
-        }
+        AtomicFileWriter.writeAtomically(file, publicKeys::encode);
     }
 
     @Override
@@ -97,13 +101,7 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
             return;
         }
 
-        OutputStream outputStream = null;
-        try {
-            outputStream = FileUtils.prepareFileOutputStream(file);
-            secretKeys.encode(outputStream);
-        } finally {
-            CloseableUtil.maybeClose(outputStream, LOGGER);
-        }
+        AtomicFileWriter.writeAtomically(file, secretKeys::encode);
     }
 
     @Override
@@ -113,12 +111,10 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
         if (!file.exists()) {
             return null;
         }
-        FileInputStream inputStream = FileUtils.prepareFileInputStream(file);
 
-        PGPPublicKeyRingCollection collection = new PGPPublicKeyRingCollection(
-                        PGPUtil.getDecoderStream(inputStream), new BcKeyFingerprintCalculator());
-        inputStream.close();
-        return collection;
+        try (FileInputStream inputStream = FileUtils.prepareFileInputStream(file)) {
+            return new PGPPublicKeyRingCollection(PGPUtil.getDecoderStream(inputStream), new BcKeyFingerprintCalculator());
+        }
     }
 
     @Override
@@ -127,12 +123,42 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
         if (!file.exists()) {
             return null;
         }
-        FileInputStream inputStream = FileUtils.prepareFileInputStream(file);
 
-        PGPSecretKeyRingCollection collection = new PGPSecretKeyRingCollection(
-                        PGPUtil.getDecoderStream(inputStream), new BcKeyFingerprintCalculator());
-        inputStream.close();
-        return collection;
+        denyAccessOfOthers(file.toPath());
+
+        PGPSecretKeyRingCollection secretKeys;
+        try (FileInputStream inputStream = FileUtils.prepareFileInputStream(file)) {
+            secretKeys = new PGPSecretKeyRingCollection(PGPUtil.getDecoderStream(inputStream),
+                            new BcKeyFingerprintCalculator());
+        }
+        if (!secretKeys.iterator().hasNext()) {
+            // Do not treat this as if there were no keys, as then a new key would be generated and published.
+            String message = "There is no secret key in " + file.getAbsolutePath();
+            // Only an empty file can be replaced without losing something.
+            throw file.length() == 0 ? new LostSecretKeysException(message) : new IOException(message);
+        }
+        return secretKeys;
+    }
+
+    /**
+     * Older versions of Smack created the file with the default permissions, so that others may be able to read it.
+     *
+     * @param file the file with the secret keys.
+     */
+    private static void denyAccessOfOthers(Path file) {
+        PosixFileAttributeView view = Files.getFileAttributeView(file, PosixFileAttributeView.class);
+        if (view == null) {
+            return;
+        }
+
+        try {
+            Set<PosixFilePermission> permissions = view.readAttributes().permissions();
+            if (permissions.retainAll(OWNER_PERMISSIONS)) {
+                view.setPermissions(permissions);
+            }
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            LOGGER.log(Level.FINE, "Could not restrict the permissions of " + file, e);
+        }
     }
 
     @Override

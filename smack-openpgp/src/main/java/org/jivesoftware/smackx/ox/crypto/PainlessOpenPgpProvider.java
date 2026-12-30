@@ -24,6 +24,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.logging.Level;
@@ -55,6 +56,7 @@ import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKey;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
+import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.bouncycastle.openpgp.api.MessageEncryptionMechanism;
 import org.bouncycastle.openpgp.api.OpenPGPCertificate;
 import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPComponentKey;
@@ -62,6 +64,7 @@ import org.bouncycastle.openpgp.api.OpenPGPKey;
 import org.bouncycastle.openpgp.api.OpenPGPKeyMaterialProvider.OpenPGPCertificateProvider;
 import org.bouncycastle.util.io.Streams;
 import org.pgpainless.PGPainless;
+import org.pgpainless.algorithm.CompressionAlgorithm;
 import org.pgpainless.algorithm.DocumentSignatureType;
 import org.pgpainless.algorithm.EncryptionPurpose;
 import org.pgpainless.algorithm.HashAlgorithm;
@@ -121,15 +124,17 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         InputStream plainText = element.toInputStream();
         ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
 
-        EncryptionOptions encOpts = createEncryptionOptions(api, self, recipients);
-
+        // Do this first, so that a missing own key is reported as such.
         SigningOptions signOpts = createSigningOptions(api, self);
+
+        EncryptionOptions encOpts = createEncryptionOptions(api, self, recipients);
 
         EncryptionStream cipherStream = api.generateMessage()
                 .onOutputStream(cipherText)
                 .withOptions(ProducerOptions
                         .signAndEncrypt(encOpts, signOpts)
-                        .setAsciiArmor(false));
+                        .setAsciiArmor(false)
+                        .overrideCompressionAlgorithm(CompressionAlgorithm.UNCOMPRESSED));
 
         Streams.pipeAll(plainText, cipherStream);
         plainText.close();
@@ -164,7 +169,8 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                 .onOutputStream(cipherText)
                 .withOptions(ProducerOptions
                         .sign(createSigningOptions(api, self))
-                        .setAsciiArmor(false));
+                        .setAsciiArmor(false)
+                        .overrideCompressionAlgorithm(CompressionAlgorithm.UNCOMPRESSED));
 
         Streams.pipeAll(plainText, cipherStream);
         plainText.close();
@@ -202,6 +208,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                 .withOptions(ProducerOptions
                         .encrypt(encOpts)
                         .setAsciiArmor(false)
+                        .overrideCompressionAlgorithm(CompressionAlgorithm.UNCOMPRESSED)
                 );
 
         Streams.pipeAll(plainText, cipherStream);
@@ -230,19 +237,26 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         PGPainless api = createDecryptionApi();
         ByteArrayOutputStream plainText = new ByteArrayOutputStream();
         InputStream cipherText = element.toInputStream();
+        throwIfNotBinary(cipherText);
 
         PGPPublicKeyRingCollection announcedPublicKeys = sender.getAnnouncedPublicKeys();
         final boolean areKeysUpToDate = announcedPublicKeys == null;
         if (announcedPublicKeys == null) {
             try {
                 sender.updateKeys(connection);
-                announcedPublicKeys = sender.getAnnouncedPublicKeys();
-            } catch (NotALeafNodeException | NotAPubSubNodeException | XMPPErrorException e) {
-                // The sender has no keys, hence the message has no verified signature.
+            } catch (NotALeafNodeException | NotAPubSubNodeException | XMPPErrorException | IOException e) {
+                // The sender has no keys, or announces invalid ones. This does not matter if the message is not signed.
                 LOGGER.log(Level.FINE, "Could not fetch the keys of " + sender.getJid(), e);
-            } catch (InterruptedException | NotConnectedException | NoResponseException e) {
+            } catch (NotConnectedException | NoResponseException e) {
+                if (sender.getAnyPublicKeys() == null) {
+                    throw new PGPException("Abort decryption due to lack of keys", e);
+                }
+                LOGGER.log(Level.FINE, "Could not fetch the keys of " + sender.getJid(), e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 throw new PGPException("Abort decryption due to lack of keys", e);
             }
+            announcedPublicKeys = sender.getAnnouncedPublicKeys();
         }
 
         final PGPPublicKeyRingCollection announcedKeys = announcedPublicKeys;
@@ -272,11 +286,21 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                     return certificates.computeIfAbsent(key, k -> toCertificate(api, k));
                 }
 
-                try {
-                    if (updateKeys) {
-                        updateKeys = false;
+                if (updateKeys) {
+                    updateKeys = false;
+                    try {
                         sender.updateKeys(connection);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        LOGGER.log(Level.FINE, "Interrupted while fetching the keys of " + sender.getJid(), e);
+                    } catch (NotALeafNodeException | NotAPubSubNodeException | NotConnectedException | NoResponseException
+                            | XMPPErrorException | IOException e) {
+                        LOGGER.log(Level.FINE, "Could not fetch the keys of " + sender.getJid(), e);
                     }
+                }
+
+                // Also use the keys in the store if they could not be updated, no matter which signature is the first one.
+                try {
                     if (anyKeys == null) {
                         anyKeys = sender.getAnyPublicKeys();
                     }
@@ -286,20 +310,24 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                         certificates.put(key, OpenPgpKeyUtil.hasUserIdOf(key, sender.getJid()) ? toCertificate(api, key) : null);
                     }
                     return certificates.get(key);
-                } catch (InterruptedException | NotALeafNodeException | NotAPubSubNodeException | NotConnectedException
-                        | NoResponseException | XMPPErrorException | IOException | PGPException e) {
-                    LOGGER.log(Level.WARNING, "Cannot fetch missing key " + keyIdentifier, e);
+                } catch (IOException | PGPException e) {
+                    LOGGER.log(Level.WARNING, "Cannot read the stored keys of " + sender.getJid(), e);
                     return null;
                 }
             }
         };
 
         ConsumerOptions consumerOptions = ConsumerOptions.get(api)
+                .verifyNotAfter(OpenPgpKeyUtil.getLatestAcceptedDate())
                 .setMissingCertificateCallback(certificateProvider)
                 // Otherwise some messages can no longer be read, for example if the own key was revoked in the meantime.
                 .setAllowDecryptionWithMissingKeyFlags();
-        for (PGPSecretKeyRing key : self.getSecretKeys()) {
-            consumerOptions.addDecryptionKey(api.toKey(key), getStore().getKeyRingProtector());
+        // A message that is only signed can be verified without an own key.
+        PGPSecretKeyRingCollection secretKeys = self.getSecretKeys();
+        if (secretKeys != null) {
+            for (PGPSecretKeyRing key : secretKeys) {
+                consumerOptions.addDecryptionKey(api.toKey(key), getStore().getKeyRingProtector());
+            }
         }
 
         DecryptionStream cipherStream = api.processMessage()
@@ -314,6 +342,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         plainText.close();
 
         MessageMetadata info = cipherStream.getMetadata();
+        throwIfSignedOutsideOfEncryption(info);
         throwIfIssuerIsAmbiguous(info);
 
         OpenPgpMessage.State state;
@@ -330,6 +359,58 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         }
 
         return new OpenPgpMessage(plainText.toByteArray(), state, info);
+    }
+
+    /**
+     * PGPainless also processes ASCII armored messages, and messages which use the cleartext signature framework. But
+     * XEP-0373 § 3.1 only allows binary messages, whose first byte is the header of a packet.
+     *
+     * @param message the message.
+     * @throws IOException if the message can not be read.
+     * @throws PGPException if this is not a binary message.
+     */
+    private static void throwIfNotBinary(InputStream message) throws IOException, PGPException {
+        message.mark(1);
+        int firstByte = message.read();
+        message.reset();
+        if (firstByte < 0x80) {
+            throw new PGPException("This is not a binary OpenPGP message");
+        }
+    }
+
+    /**
+     * Everybody who knows the content of an encrypted message is able to put a signature in front of it, but only the
+     * author is able to put one inside of the encryption. PGPainless does not distinguish them.
+     *
+     * @param metadata the metadata of the message.
+     * @throws PGPException if there is a signature outside of the encryption, or if the message is encrypted more than once.
+     */
+    private static void throwIfSignedOutsideOfEncryption(MessageMetadata metadata) throws PGPException {
+        Iterator<MessageMetadata.EncryptedData> encryptionLayers = metadata.getEncryptionLayers();
+        if (!encryptionLayers.hasNext()) {
+            return;
+        }
+
+        int signaturesInside = 0;
+        MessageMetadata.Packet packet = encryptionLayers.next();
+        if (encryptionLayers.hasNext()) {
+            // There could be a signature between the two, which everybody who knows the content is able to create, too.
+            throw new PGPException("The message is encrypted more than once");
+        }
+
+        while (packet instanceof MessageMetadata.Layer) {
+            MessageMetadata.Layer layer = (MessageMetadata.Layer) packet;
+            signaturesInside += layer.getVerifiedOnePassSignatures().size() + layer.getRejectedOnePassSignatures().size()
+                    + layer.getVerifiedPrependedSignatures().size() + layer.getRejectedPrependedSignatures().size();
+            packet = layer.getChild();
+        }
+
+        // This includes signatures that were not verified. Otherwise the result would tell the sender whether the content
+        // was guessed correctly.
+        int signatures = metadata.getVerifiedInlineSignatures().size() + metadata.getRejectedInlineSignatures().size();
+        if (signatures != signaturesInside) {
+            throw new PGPException("The message has a signature outside of the encryption");
+        }
     }
 
     /**

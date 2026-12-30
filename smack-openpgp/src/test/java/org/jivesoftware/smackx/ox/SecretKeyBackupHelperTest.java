@@ -40,6 +40,7 @@ import org.jivesoftware.smackx.ox.util.SecretKeyBackupHelper;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
+import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -51,6 +52,7 @@ import org.jxmpp.jid.impl.JidCreate;
 import org.pgpainless.PGPainless;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
+@SuppressWarnings("deprecation")
 public class SecretKeyBackupHelperTest extends SmackTestSuite {
 
     private static File basePath;
@@ -122,6 +124,35 @@ public class SecretKeyBackupHelperTest extends SmackTestSuite {
 
         assertThrows(InvalidBackupCodeException.class, () -> SecretKeyBackupHelper.restoreSecretKeyBackup(element,
                 new OpenPgpSecretKeyBackupPassphrase(wrongBackupCode)));
+    }
+
+    @Test
+    public void backupWithOtherContentTest() throws IOException, PGPException, InvalidBackupCodeException {
+        PGPSecretKeyRing first = PGPainless.getInstance().generateKey().modernKeyRing("xmpp:alice@example.org")
+                .getPGPSecretKeyRing();
+        PGPSecretKeyRing second = PGPainless.getInstance().generateKey().modernKeyRing("xmpp:alice@example.org")
+                .getPGPSecretKeyRing();
+        byte[] certificate = first.toCertificate().getEncoded();
+        OpenPgpSecretKeyBackupPassphrase backupCode = SecretKeyBackupHelper.generateBackupPassword();
+        for (byte[] content : new byte[][] {
+                OpenPgpPackets.concat(first.getEncoded(), certificate, second.getEncoded()),
+                OpenPgpPackets.concat(certificate, first.getEncoded(), second.getEncoded()),
+                OpenPgpPackets.concat(OpenPgpPackets.armor(first.getEncoded()), OpenPgpPackets.armor(second.getEncoded())),
+        }) {
+            SecretkeyElement element = SecretKeyBackupHelper.createSecretkeyElement(content, backupCode);
+            PGPSecretKeyRingCollection keys = SecretKeyBackupHelper.restoreSecretKeyBackups(element, backupCode);
+            assertEquals(2, keys.size());
+            Assertions.assertArrayEquals(first.getEncoded(), keys.getSecretKeyRing(first.getPublicKey().getKeyID()).getEncoded());
+            Assertions.assertArrayEquals(second.getEncoded(), keys.getSecretKeyRing(second.getPublicKey().getKeyID()).getEncoded());
+        }
+    }
+
+    @Test
+    public void backupWithInvalidBase64Test() {
+        SecretkeyElement element = new SecretkeyElement("!!!".getBytes(StandardCharsets.UTF_8));
+        OpenPgpSecretKeyBackupPassphrase backupCode = SecretKeyBackupHelper.generateBackupPassword();
+
+        assertThrows(IOException.class, () -> SecretKeyBackupHelper.restoreSecretKeyBackup(element, backupCode));
     }
 
     @AfterAll

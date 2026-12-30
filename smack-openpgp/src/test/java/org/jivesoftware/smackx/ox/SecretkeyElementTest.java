@@ -19,16 +19,22 @@ package org.jivesoftware.smackx.ox;
 import static org.jivesoftware.smack.test.util.XmlAssertUtil.assertXmlSimilar;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
+import java.io.IOException;
 import java.nio.charset.Charset;
 
+import org.jivesoftware.smack.parsing.SmackParsingException;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.test.util.SmackTestUtil;
 import org.jivesoftware.smack.test.util.TestUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
+import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
 import org.jivesoftware.smackx.ox.provider.SecretkeyElementProvider;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 public class SecretkeyElementTest extends SmackTestSuite {
 
@@ -48,5 +54,18 @@ public class SecretkeyElementTest extends SmackTestSuite {
         SecretkeyElement parsed = SecretkeyElementProvider.TEST_INSTANCE.parse(parser);
 
         assertArrayEquals(element.getB64Data(), parsed.getB64Data());
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void contentIsEscapedTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, SmackParsingException {
+        byte[] content = "<foo/> & 'bar'".getBytes(Charset.forName("UTF-8"));
+        SecretkeyElement element = new SecretkeyElement(content);
+
+        XmlPullParser parser = SmackTestUtil.getParserFor(element.toXML().toString(), parserKind);
+        SecretkeyElement parsed = SecretkeyElementProvider.TEST_INSTANCE.parse(parser);
+
+        assertArrayEquals(content, parsed.getB64Data());
     }
 }

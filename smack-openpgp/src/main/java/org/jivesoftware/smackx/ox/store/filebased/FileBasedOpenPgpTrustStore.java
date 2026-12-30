@@ -17,17 +17,15 @@
 package org.jivesoftware.smackx.ox.store.filebased;
 
 import java.io.BufferedReader;
-import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.io.OutputStreamWriter;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smack.internal.AtomicFileWriter;
 import org.jivesoftware.smack.util.CloseableUtil;
 import org.jivesoftware.smack.util.FileUtils;
 
@@ -101,20 +99,10 @@ public class FileBasedOpenPgpTrustStore extends AbstractOpenPgpTrustStore {
 
         if (trust == null || trust == Trust.undecided) {
             FileUtils.maybeDeleteFileOrThrow(file);
+            return;
         }
 
-        FileUtils.maybeCreateFileWithParentDirectories(file);
-
-        BufferedWriter writer = null;
-        try {
-            OutputStream outputStream = FileUtils.prepareFileOutputStream(file);
-            OutputStreamWriter osw = new OutputStreamWriter(outputStream, Util.UTF8);
-            writer = new BufferedWriter(osw);
-
-            writer.write(trust.toString());
-        } finally {
-            CloseableUtil.maybeClose(writer, LOGGER);
-        }
+        AtomicFileWriter.writeAtomically(file, outputStream -> outputStream.write(trust.toString().getBytes(Util.UTF8)));
     }
 
     private File getTrustPath(BareJid owner, OpenPgpV4Fingerprint fingerprint) {

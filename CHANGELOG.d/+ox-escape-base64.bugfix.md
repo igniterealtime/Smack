@@ -1,0 +1,1 @@
+The text of the OpenPGP for XMPP (XEP-0373) elements `<openpgp/>`, `<pubkey/>` and `<secretkey/>` is now escaped when the element is serialised. Restoring a secret key backup which is not valid Base64 now throws an `IOException` instead of a `NullPointerException`.

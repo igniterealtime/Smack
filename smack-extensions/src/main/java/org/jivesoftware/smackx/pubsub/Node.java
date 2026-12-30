@@ -110,7 +110,7 @@ public abstract class Node {
     public void sendConfigurationForm(FillableConfigureForm configureForm) throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException {
         PubSub packet = createPubsubPacket(IQ.Type.set, new FormNode(FormNodeType.CONFIGURE_OWNER,
                         getId(), configureForm.getDataFormToSubmit()));
-        pubSubManager.getConnection().sendIqRequestAndWaitForResponse(packet);
+        pubSubManager.sendNodeRequest(getId(), packet);
     }
 
     /**
@@ -585,7 +585,7 @@ public abstract class Node {
     }
 
     protected PubSub sendPubsubPacket(PubSub packet) throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException {
-        return pubSubManager.sendPubsubPacket(packet);
+        return PubSubManager.toPubSub(pubSubManager.sendNodeRequest(getId(), packet));
     }
 
 

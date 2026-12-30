@@ -20,7 +20,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Set;
 
-import org.jivesoftware.smack.packet.ExtensionElement;
+import org.jivesoftware.smack.packet.XmlElement;
+import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.XmlStringBuilder;
 
 import org.jxmpp.jid.Jid;
@@ -35,12 +36,16 @@ public class SigncryptElement extends EncryptedOpenPgpContentElement {
 
     public static final String ELEMENT = "signcrypt";
 
-    public SigncryptElement(Set<? extends Jid> to, String rpad, Date timestamp, List<ExtensionElement> payload) {
-        super(to, rpad, timestamp, payload);
+    public SigncryptElement(Set<? extends Jid> to, String rpad, Date timestamp, List<? extends XmlElement> payload) {
+        super(requireRecipients(to), rpad, timestamp, payload);
     }
 
-    public SigncryptElement(Set<? extends Jid> to, List<ExtensionElement> payload) {
-        super(to, payload);
+    public SigncryptElement(Set<? extends Jid> to, List<? extends XmlElement> payload) {
+        super(requireRecipients(to), payload);
+    }
+
+    private static Set<? extends Jid> requireRecipients(Set<? extends Jid> to) {
+        return Objects.requireNonNullNorEmpty(to, "The <signcrypt/> element must have at least one recipient.");
     }
 
     @Override

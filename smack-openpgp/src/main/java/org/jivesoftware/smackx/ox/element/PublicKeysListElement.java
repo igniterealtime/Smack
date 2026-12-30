@@ -79,9 +79,20 @@ public final class PublicKeysListElement implements ExtensionElement {
             // Empty
         }
 
+        /**
+         * Add the metadata of a key. If there is already metadata of a key with the same fingerprint, then the one with
+         * the newest date is kept.
+         *
+         * @param key the metadata of the key.
+         * @return a reference to this builder.
+         */
+        @SuppressWarnings("JavaUtilDate")
         public Builder addMetadata(PubkeyMetadataElement key) {
             Objects.requireNonNull(key);
-            metadata.put(key.getV4Fingerprint(), key);
+            PubkeyMetadataElement existing = metadata.get(key.getV4Fingerprint());
+            if (existing == null || key.getDate().after(existing.getDate())) {
+                metadata.put(key.getV4Fingerprint(), key);
+            }
             return this;
         }
 
@@ -102,10 +113,6 @@ public final class PublicKeysListElement implements ExtensionElement {
         public PubkeyMetadataElement(OpenPgpV4Fingerprint v4_fingerprint, Date date) {
             this.v4_fingerprint = Objects.requireNonNull(v4_fingerprint);
             this.date = Objects.requireNonNull(date);
-
-            if (v4_fingerprint.length() != 40) {
-                throw new IllegalArgumentException("OpenPGP v4 fingerprint must be 40 characters long.");
-            }
         }
 
         public OpenPgpV4Fingerprint getV4Fingerprint() {

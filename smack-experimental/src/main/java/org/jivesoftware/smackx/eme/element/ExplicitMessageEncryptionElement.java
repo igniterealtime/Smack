@@ -84,8 +84,14 @@ public class ExplicitMessageEncryptionElement implements ExtensionElement {
 
     private ExplicitMessageEncryptionProtocol protocolCache;
 
+    /**
+     * Create an element for one of the protocols known to XEP-0380. It does not include the name of the protocol, as the
+     * XEP recommends for those.
+     *
+     * @param protocol the encryption protocol.
+     */
     public ExplicitMessageEncryptionElement(ExplicitMessageEncryptionProtocol protocol) {
-        this(protocol.getNamespace(), protocol.getName());
+        this(protocol.getNamespace());
     }
 
     public ExplicitMessageEncryptionElement(String encryptionNamespace) {
@@ -122,7 +128,9 @@ public class ExplicitMessageEncryptionElement implements ExtensionElement {
     }
 
     /**
-     * Get the optional name of the encryption method.
+     * Get the optional name of the encryption method. It is usually only included if the protocol is not known to
+     * XEP-0380. Hence, prefer {@link ExplicitMessageEncryptionProtocol#getName()} of {@link #getProtocol()}, if the latter
+     * does not return <code>null</code>.
      *
      * @return the name of the encryption method or <code>null</code>.
      */

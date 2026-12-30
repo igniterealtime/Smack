@@ -1,0 +1,1 @@
+An announced OpenPGP key of a contact is now only used if it is the one with the announced fingerprint. Previously, a contact that announced a subkey besides its key could not be sent any encrypted messages.

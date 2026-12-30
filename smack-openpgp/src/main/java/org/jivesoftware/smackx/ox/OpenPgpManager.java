@@ -17,15 +17,17 @@
 package org.jivesoftware.smackx.ox;
 
 import static org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil.PEP_NODE_PUBLIC_KEYS;
-import static org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil.PEP_NODE_PUBLIC_KEYS_NOTIFY;
 import static org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil.publishPublicKey;
 
 import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -38,12 +40,17 @@ import org.jivesoftware.smack.Manager;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
-import org.jivesoftware.smack.chat2.Chat;
-import org.jivesoftware.smack.chat2.ChatManager;
+import org.jivesoftware.smack.filter.AndFilter;
+import org.jivesoftware.smack.filter.MessageTypeFilter;
+import org.jivesoftware.smack.filter.StanzaExtensionFilter;
+import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.StanzaError;
+import org.jivesoftware.smack.roster.Roster;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
+import org.jivesoftware.smackx.caps.EntityCapsManager;
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.ox.callback.backup.AskForBackupCodeCallback;
 import org.jivesoftware.smackx.ox.callback.backup.SecretKeyBackupSelectionCallback;
@@ -67,8 +74,8 @@ import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore;
 import org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil;
 import org.jivesoftware.smackx.ox.util.SecretKeyBackupHelper;
+import org.jivesoftware.smackx.ox_im.OXInstantMessagingManager;
 import org.jivesoftware.smackx.pep.PepEventListener;
-import org.jivesoftware.smackx.pep.PepListener;
 import org.jivesoftware.smackx.pep.PepManager;
 import org.jivesoftware.smackx.pubsub.LeafNode;
 import org.jivesoftware.smackx.pubsub.PubSubException;
@@ -78,8 +85,10 @@ import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
+import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
+import org.jxmpp.jid.EntityFullJid;
 import org.jxmpp.jid.Jid;
 import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
@@ -107,7 +116,7 @@ import org.pgpainless.key.protection.SecretKeyRingProtector;
  * <pre>
  * {@code
  * OpenPgpStore store = new FileBasedOpenPgpStore(storePath);
- * OpenPgpProvider provider = new PainlessOpenPgpProvider(connection, store);
+ * OpenPgpProvider provider = new PainlessOpenPgpProvider(store);
  * openPgpManager.setOpenPgpProvider(provider);
  * }
  * </pre>
@@ -125,14 +134,34 @@ import org.pgpainless.key.protection.SecretKeyRingProtector;
  * or try to restore a secret key backup from your private PubSub node by doing
  * {@link #restoreSecretKeyServerBackup(AskForBackupCodeCallback)}.<br>
  * <br>
- * In any case you should still do an {@link #announceSupportAndPublish()} afterwards.
- * <br>
+ * In any case you should still do an {@link #announceSupportAndPublish()} afterwards. Note that this method generates and
+ * publishes a fresh key if there is none. If this is not desired, for example because there should already be a key, then
+ * check first that {@link #getOurFingerprint()} does not return <code>null</code>.<br>
  * <br>
  * Contacts are represented by {@link OpenPgpContact}s in the context of OpenPGP for XMPP. You can get those by using
  * {@link #getOpenPgpContact(EntityBareJid)}. The main function of {@link OpenPgpContact}s is to bundle information
  * about the OpenPGP capabilities of a contact in one spot. The pendant to the {@link OpenPgpContact} is the
  * {@link OpenPgpSelf}, which encapsulates your own OpenPGP identity. Both classes can be used to acquire information
  * about the OpenPGP keys of a user.
+ *
+ * <h2>Updating the keys of contacts</h2>
+ *
+ * After {@link #announceSupportAndPublish()} was called, a change of the keys of a contact causes an event, and the changed
+ * keys are fetched automatically. Those events are only sent by the servers of contacts whose presence we are subscribed to,
+ * and only if entity capabilities are enabled, which is the default, see
+ * {@link EntityCapsManager#disableEntityCaps()}. In all other cases, use {@link OpenPgpContact#updateKeys(XMPPConnection)}
+ * to fetch the keys of a contact. The keys are also updated if a message is received that is signed with an unknown key, but
+ * <em>not</em> before a message is sent.
+ *
+ * <h2>Received messages</h2>
+ *
+ * Messages of the type normal or chat which contain an {@link OpenPgpElement} are decrypted and verified automatically. A
+ * signed message is ignored, unless it is signed by a key of the sender and we are one of its signed recipients. The trust
+ * state of the key does not matter, see {@link OpenPgpContact#distrust(OpenPgpV4Fingerprint)}. Everything else, for example
+ * messages of a group chat, carbon copies, and messages of an archive, is not processed. Use
+ * {@link #decryptOpenPgpElement(OpenPgpElement, OpenPgpContact)} in this case, or
+ * {@link OXInstantMessagingManager#decryptAndVerify(OpenPgpElement, OpenPgpContact)}, which also checks the signature and
+ * the recipients.
  *
  * <h2>Elements</h2>
  *
@@ -150,6 +179,9 @@ public final class OpenPgpManager extends Manager {
 
     private static final Logger LOGGER = Logger.getLogger(OpenPgpManager.class.getName());
 
+    private static final StanzaFilter INCOMING_MESSAGE_FILTER = new AndFilter(MessageTypeFilter.NORMAL_OR_CHAT,
+                    new StanzaExtensionFilter(OpenPgpElement.ELEMENT, OpenPgpElement.NAMESPACE));
+
     /**
      * Map of instances.
      */
@@ -158,21 +190,20 @@ public final class OpenPgpManager extends Manager {
     /**
      * {@link OpenPgpProvider} responsible for processing keys, encrypting and decrypting messages and so on.
      */
-    private OpenPgpProvider provider;
+    private volatile OpenPgpProvider provider;
 
     private final PepManager pepManager;
 
     /**
      * Used to pass the messages of a contact to the listeners in the order they were received.
      */
-    private final AsyncButOrdered<OpenPgpContact> asyncButOrdered = new AsyncButOrdered<>();
+    private final AsyncButOrdered<BareJid> asyncButOrdered = new AsyncButOrdered<>();
 
     private final Set<SigncryptElementReceivedListener> signcryptElementReceivedListeners = new CopyOnWriteArraySet<>();
     private final Set<SignElementReceivedListener> signElementReceivedListeners = new CopyOnWriteArraySet<>();
     private final Set<CryptElementReceivedListener> cryptElementReceivedListeners = new CopyOnWriteArraySet<>();
 
-    @SuppressWarnings("UnnecessaryLambda")
-    private final PepEventListener<PublicKeysListElement> pepPublicKeyListElementListener = (from, listElement, id, message) -> processPublicKeysListElement(from, listElement);;
+    private final PepEventListener<PublicKeysListElement> pepPublicKeyListElementListener = new PublicKeysListener();
 
     /**
      * Private constructor to avoid instantiation without putting the object into {@code INSTANCES}.
@@ -181,7 +212,8 @@ public final class OpenPgpManager extends Manager {
      */
     private OpenPgpManager(XMPPConnection connection) {
         super(connection);
-        ChatManager.getInstanceFor(connection).addIncomingListener(this::incomingChatMessageListener);
+        // Do not use ChatManager for this, as it ignores messages without a body. XEP-0373 does not require one.
+        connection.addSyncStanzaListener(stanza -> incomingMessageListener((Message) stanza), INCOMING_MESSAGE_FILTER);
         pepManager = PepManager.getInstanceFor(connection);
     }
 
@@ -229,7 +261,7 @@ public final class OpenPgpManager extends Manager {
     /**
      * Get our OpenPGP self.
      *
-     * @return self TODO javadoc me please
+     * @return our own OpenPGP identity.
      * @throws SmackException.NotLoggedInException if we are not logged in
      */
     public OpenPgpSelf getOpenPgpSelf() throws SmackException.NotLoggedInException {
@@ -240,7 +272,11 @@ public final class OpenPgpManager extends Manager {
     /**
      * Generate a fresh OpenPGP key pair, given we don't have one already.
      * Publish the public key to the Public Key Node and update the Public Key Metadata Node with our keys fingerprint.
-     * Lastly register a {@link PepListener} which listens for updates to Public Key Metadata Nodes.
+     * If the published version of our key differs from the one in the store, for example because another client changed it,
+     * then both are merged first. Nothing is published if our contacts already have access to this version of the key.
+     * Lastly register a {@link PepEventListener} which listens for updates to Public Key Metadata Nodes. The servers only
+     * send them for contacts whose presence we are subscribed to, and only if entity capabilities are enabled. Use
+     * {@link OpenPgpContact#updateKeys(XMPPConnection)} to update the keys of other contacts.
      *
      * @throws NoSuchAlgorithmException if we are missing an algorithm to generate a fresh key pair.
      * @throws NoSuchProviderException if we are missing a suitable {@link java.security.Provider}.
@@ -272,22 +308,41 @@ public final class OpenPgpManager extends Manager {
         // Create <pubkey/> element
         PubkeyElement pubkeyElement;
         try {
+            OpenPgpV4Fingerprint mergedFingerprint;
+            do {
+                mergedFingerprint = primaryFingerprint;
+                importPublicPartOfSecretKey(getJidOrThrow(), mergedFingerprint);
+                importPublishedPublicKey(getJidOrThrow(), mergedFingerprint);
+                // The key may have been revoked by another client. Then another one of our keys is used, if there is one.
+                primaryFingerprint = getOurFingerprint();
+            } while (!mergedFingerprint.equals(primaryFingerprint));
+
+            if (!getOpenPgpSelf().hasUsableSigningKey()) {
+                // Publish it nevertheless, as the contacts have to get to know that it is revoked.
+                LOGGER.warning("The OpenPGP key " + primaryFingerprint + " can not be used to sign");
+            }
+
             pubkeyElement = createPubkeyElement(getJidOrThrow(), primaryFingerprint, new Date());
-        } catch (MissingOpenPgpKeyException e) {
-            throw new AssertionError("Cannot publish our public key, since it is missing (MUST NOT happen!)");
+        } catch (MissingOpenPgpKeyException | MissingUserIdOnKeyException e) {
+            throw new PGPException("Cannot publish our public key", e);
         }
 
         // publish it
         publishPublicKey(pepManager, pubkeyElement, primaryFingerprint);
 
-        // Subscribe to public key changes
+        // Subscribe to public key changes. This also announces the required feature.
         pepManager.addPepEventListener(PEP_NODE_PUBLIC_KEYS, PublicKeysListElement.class, pepPublicKeyListElementListener);
-        ServiceDiscoveryManager.getInstanceFor(connection())
-                .addFeature(PEP_NODE_PUBLIC_KEYS_NOTIFY);
     }
 
     /**
-     * Generate a fresh OpenPGP key pair and import it.
+     * Generate a fresh OpenPGP key pair and import it. The key is marked as trusted. If we already have a key, then this
+     * adds another one.
+     * <p>
+     * See {@link #generateKeyRing(BareJid)} for the properties of the key. In particular, it expires after five years. In
+     * order to extend this, change the secret key with {@link org.pgpainless.PGPainless#modifyKeyRing(PGPSecretKeyRing)},
+     * import the result with {@link OpenPgpStore#importSecretKey(BareJid, PGPSecretKeyRing)}, and publish it with
+     * {@link #announceSupportAndPublish()}.
+     * </p>
      *
      * @param ourJid our {@link BareJid}.
      * @return {@link OpenPgpV4Fingerprint} of the generated key.
@@ -314,6 +369,21 @@ public final class OpenPgpManager extends Manager {
         return fingerprint;
     }
 
+    /**
+     * Generate a fresh OpenPGP key pair, but do not import it. This invokes {@link OpenPgpStore#generateKeyRing(BareJid)}.
+     * <p>
+     * Unless the store does something else, the key has a single User ID, which contains our JID, it expires after five
+     * years, and it is not protected with a passphrase. Generate the key with PGPainless and import it into the store, if you
+     * need a key with other properties.
+     * </p>
+     *
+     * @param ourJid our {@link BareJid}.
+     * @return the generated key.
+     * @throws PGPException PGP is brittle.
+     * @throws NoSuchAlgorithmException if the JVM doesn't support one of the used algorithms.
+     * @throws NoSuchProviderException if we are missing a cryptographic provider.
+     * @throws InvalidAlgorithmParameterException if the used algorithm parameters are invalid.
+     */
     public PGPSecretKeyRing generateKeyRing(BareJid ourJid)
             throws PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException {
         throwIfNoProviderSet();
@@ -328,6 +398,79 @@ public final class OpenPgpManager extends Manager {
         } catch (MissingUserIdOnKeyException e) {
             // This should never throw, since we set our jid literally one line above this comment.
             throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * Import the public part of our secret key. It is missing, or lacks the latest changes, if only the secret key was
+     * imported.
+     *
+     * @param ourJid our {@link BareJid}.
+     * @param fingerprint the fingerprint of our key.
+     * @throws IOException IO is dangerous.
+     * @throws PGPException PGP is brittle.
+     * @throws MissingUserIdOnKeyException if the key has no valid User ID with our JID.
+     */
+    private void importPublicPartOfSecretKey(BareJid ourJid, OpenPgpV4Fingerprint fingerprint)
+            throws IOException, PGPException, MissingUserIdOnKeyException {
+        OpenPgpStore store = provider.getStore();
+        PGPSecretKeyRing secretKeys = store.getSecretKeyRing(ourJid, fingerprint);
+        if (secretKeys != null) {
+            store.importPublicKey(ourJid, secretKeys.toCertificate());
+        }
+    }
+
+    /**
+     * Merge the published version of our key with the one in the store. Otherwise we would not know, for example, that our
+     * key was revoked by another client.
+     *
+     * @param ourJid our {@link BareJid}.
+     * @param fingerprint the fingerprint of our key.
+     * @throws InterruptedException if the thread gets interrupted.
+     * @throws PubSubException.NotALeafNodeException if the node of the key is not a {@link LeafNode}.
+     * @throws SmackException.NotConnectedException if we are not connected.
+     * @throws SmackException.NoResponseException if the server doesn't respond.
+     * @throws XMPPException.XMPPErrorException if the server returned an error, unless the key is not yet published.
+     * @throws IOException if the key can not be stored.
+     */
+    private void importPublishedPublicKey(BareJid ourJid, OpenPgpV4Fingerprint fingerprint)
+            throws InterruptedException, PubSubException.NotALeafNodeException, SmackException.NotConnectedException,
+            SmackException.NoResponseException, XMPPException.XMPPErrorException, IOException {
+        PubkeyElement publishedKey;
+        try {
+            publishedKey = OpenPgpPubSubUtil.fetchPubkey(connection(), ourJid, fingerprint);
+        } catch (PubSubException.NotAPubSubNodeException e) {
+            LOGGER.log(Level.FINE, "Our key " + fingerprint + " is not yet published", e);
+            return;
+        } catch (XMPPException.XMPPErrorException e) {
+            if (e.getStanzaError().getCondition() != StanzaError.Condition.item_not_found) {
+                // There may be a published version, but we do not know it.
+                throw e;
+            }
+            LOGGER.log(Level.FINE, "Our key " + fingerprint + " is not yet published", e);
+            return;
+        }
+        if (publishedKey == null) {
+            return;
+        }
+
+        PGPPublicKeyRing publicKeys;
+        try {
+            publicKeys = new PGPPublicKeyRing(Base64.decode(publishedKey.getDataElement().getB64Data()),
+                    new BcKeyFingerprintCalculator());
+            if (!fingerprint.equals(new OpenPgpV4Fingerprint(publicKeys))) {
+                LOGGER.log(Level.FINE, "The node of our key " + fingerprint + " contains another key");
+                return;
+            }
+        } catch (IOException | RuntimeException e) {
+            LOGGER.log(Level.FINE, "Our published key " + fingerprint + " is malformed", e);
+            return;
+        }
+
+        try {
+            provider.getStore().importPublicKey(ourJid, publicKeys);
+        } catch (PGPException | MissingUserIdOnKeyException | RuntimeException e) {
+            LOGGER.log(Level.FINE, "Our published key " + fingerprint + " can not be imported", e);
         }
     }
 
@@ -415,7 +558,8 @@ public final class OpenPgpManager extends Manager {
      * @throws IOException IO is dangerous.
      * @throws SmackException.FeatureNotSupportedException if the server doesn't support the PubSub whitelist access model.
      * @throws PGPException PGP is brittle
-     * @throws MissingOpenPgpKeyException in case we have no OpenPGP key pair to back up.
+     * @throws MissingOpenPgpKeyException in case we have no OpenPGP key pair to back up, or none was selected. An existing
+     * backup is not changed in this case.
      */
     public OpenPgpSecretKeyBackupPassphrase backupSecretKeyToServer(SecretKeyBackupSelectionCallback selectKeyCallback)
             throws InterruptedException, PubSubException.NotALeafNodeException,
@@ -445,7 +589,8 @@ public final class OpenPgpManager extends Manager {
      * @throws IOException IO is dangerous.
      * @throws SmackException.FeatureNotSupportedException if the server doesn't support the PubSub whitelist access model.
      * @throws PGPException PGP is brittle
-     * @throws MissingOpenPgpKeyException in case we have no OpenPGP key pair to back up.
+     * @throws MissingOpenPgpKeyException in case we have no OpenPGP key pair to back up, or none was selected. An existing
+     * backup is not changed in this case.
      */
     public void backupSecretKeyToServer(SecretKeyBackupSelectionCallback selectKeyCallback,
                                         OpenPgpSecretKeyBackupPassphrase passphrase)
@@ -460,12 +605,20 @@ public final class OpenPgpManager extends Manager {
 
         PGPSecretKeyRingCollection secretKeyRings = provider.getStore().getSecretKeysOf(ownJid);
 
+        if (secretKeyRings == null || !secretKeyRings.iterator().hasNext()) {
+            throw new MissingOpenPgpKeyException(ownJid);
+        }
+
         Set<OpenPgpV4Fingerprint> availableKeyPairs = new HashSet<>();
         for (PGPSecretKeyRing ring : secretKeyRings) {
             availableKeyPairs.add(new OpenPgpV4Fingerprint(ring));
         }
 
         Set<OpenPgpV4Fingerprint> selectedKeyPairs = selectKeyCallback.selectKeysToBackup(availableKeyPairs);
+        if (selectedKeyPairs == null || selectedKeyPairs.isEmpty()) {
+            // Do not replace an existing backup with an empty one.
+            throw new MissingOpenPgpKeyException(ownJid);
+        }
 
         SecretkeyElement secretKey = SecretKeyBackupHelper.createSecretkeyElement(provider, ownJid, selectedKeyPairs, passphrase);
 
@@ -489,10 +642,12 @@ public final class OpenPgpManager extends Manager {
     }
 
     /**
-     * Fetch a secret key backup from the server and try to restore a selected secret key from it.
+     * Fetch a secret key backup from the server and restore all secret keys from it. The restored keys are marked as trusted.
+     * A key that can not be imported is skipped, as long as there is another one.
      *
      * @param codeCallback callback for prompting the user to provide the secret backup code.
-     * @return fingerprint of the restored secret key
+     * @return fingerprint of the restored secret key that is used to sign, or of the first restored one, if a key that is not
+     * part of the backup is used to sign.
      *
      * @throws InterruptedException if the thread gets interrupted.
      * @throws PubSubException.NotALeafNodeException if the private node is not a {@link LeafNode}.
@@ -502,7 +657,7 @@ public final class OpenPgpManager extends Manager {
      * @throws InvalidBackupCodeException if the user-provided backup code is invalid.
      * @throws SmackException.NotLoggedInException if we are not logged in
      * @throws IOException IO is dangerous
-     * @throws MissingUserIdOnKeyException if the key that is to be imported is missing a user-id with our jid
+     * @throws MissingUserIdOnKeyException if the keys that are to be imported are missing a user-id with our jid
      * @throws NoBackupFoundException if no secret key backup has been found
      * @throws PGPException in case the restored secret key is damaged.
      */
@@ -520,32 +675,125 @@ public final class OpenPgpManager extends Manager {
 
         OpenPgpSecretKeyBackupPassphrase backupCode = codeCallback.askForBackupCode();
 
-        PGPSecretKeyRing secretKeys = SecretKeyBackupHelper.restoreSecretKeyBackup(backup, backupCode);
-        provider.getStore().importSecretKey(getJidOrThrow(), secretKeys);
-        provider.getStore().importPublicKey(getJidOrThrow(), secretKeys.toCertificate());
+        List<OpenPgpV4Fingerprint> restoredKeys = new ArrayList<>();
+        Iterator<PGPSecretKeyRing> iterator = SecretKeyBackupHelper.restoreSecretKeyBackups(backup, backupCode).iterator();
+        while (iterator.hasNext()) {
+            PGPSecretKeyRing secretKeys = iterator.next();
+            try {
+                provider.getStore().importSecretKey(getJidOrThrow(), secretKeys);
+                provider.getStore().importPublicKey(getJidOrThrow(), secretKeys.toCertificate());
+            } catch (MissingUserIdOnKeyException | PGPException e) {
+                if (restoredKeys.isEmpty() && !iterator.hasNext()) {
+                    throw e;
+                }
+                LOGGER.log(Level.WARNING, "Could not restore the key " + Long.toHexString(secretKeys.getPublicKey().getKeyID())
+                        + " from the backup", e);
+                continue;
+            }
 
-        // Only create the fingerprint once the key was imported, as the import checks the version of the key.
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
-        getOpenPgpSelf().trust(fingerprint);
+            // Only create the fingerprint once the key was imported, as the import checks the version of the key.
+            OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
+            getOpenPgpSelf().trust(fingerprint);
+            restoredKeys.add(fingerprint);
+        }
 
-        return fingerprint;
+        OpenPgpV4Fingerprint signingKey = getOurFingerprint();
+        return restoredKeys.contains(signingKey) ? signingKey : restoredKeys.get(0);
     }
 
     /*
     Private stuff.
      */
 
-    private void processPublicKeysListElement(BareJid contact, PublicKeysListElement listElement) {
-        OpenPgpContact openPgpContact = getOpenPgpContact(contact.asEntityBareJidIfPossible());
-        try {
-            openPgpContact.updateKeys(connection(), listElement);
-        } catch (Exception e) {
-            LOGGER.log(Level.WARNING, "Could not update contacts keys", e);
+    /**
+     * Updates the keys of a contact if the contact, or another client of our account, changes the list of its public keys.
+     */
+    private final class PublicKeysListener implements PepEventListener<PublicKeysListElement> {
+
+        @Override
+        public void onPepEvent(EntityBareJid from, PublicKeysListElement listElement, String id, Message carrierMessage) {
+            processPublicKeysListEvent(from, listElement);
+        }
+
+        @Override
+        public void onPepEventWithoutPayload(EntityBareJid from, String id, Message carrierMessage) {
+            processPublicKeysListEvent(from, null);
         }
     }
 
     /**
+     * Process an event of the node with the list of public keys.
+     *
+     * @param from the owner of the node.
+     * @param listElement the list of public keys, or <code>null</code> if it was not part of the event and has to be fetched.
+     */
+    private void processPublicKeysListEvent(EntityBareJid from, PublicKeysListElement listElement) {
+        final OpenPgpProvider provider = this.provider;
+        if (provider == null) {
+            LOGGER.fine("Ignoring key list event of " + from + ", since no OpenPgpProvider is set");
+            return;
+        }
+
+        OpenPgpStore store = provider.getStore();
+        try {
+            if (!shouldProcessKeyListEventOf(from, store)) {
+                LOGGER.fine("Ignoring key list event of " + from + ", since it is not one of our contacts");
+                return;
+            }
+
+            OpenPgpContact contact = store.getOpenPgpContact(from);
+            if (listElement != null) {
+                contact.updateKeys(connection(), listElement);
+            } else {
+                contact.updateKeys(connection());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOGGER.log(Level.FINE, "Interrupted while updating the keys of " + from, e);
+        } catch (SmackException.NotConnectedException | SmackException.NoResponseException
+                | XMPPException.XMPPErrorException | PubSubException.NotALeafNodeException
+                | PubSubException.NotAPubSubNodeException | IOException | PGPException e) {
+            LOGGER.log(Level.FINE, "Could not update the keys of " + from, e);
+        } catch (RuntimeException e) {
+            // The store and its contacts may be implemented by the application. PepManager would not notify the remaining
+            // listeners.
+            LOGGER.log(Level.WARNING, "Could not update the keys of " + from, e);
+        }
+    }
+
+    /**
+     * Check if an event is from our own account or from a contact. Usually only those send events to us, see
+     * XEP-0163 § 4.1, but every server is able to do so. Processing an event stores the list and requests all keys in it.
+     *
+     * @param from the sender of the event.
+     * @param store the store with the already known keys.
+     * @return <code>true</code> if the event should be processed.
+     * @throws IOException if the store can not be read.
+     * @throws PGPException if the keys in the store can not be read.
+     */
+    private boolean shouldProcessKeyListEventOf(BareJid from, OpenPgpStore store) throws IOException, PGPException {
+        XMPPConnection connection = connection();
+        EntityFullJid ourJid = connection.getUser();
+        if (ourJid != null && from.equals(ourJid.asBareJid())) {
+            return true;
+        }
+
+        // The events arrive right after the initial presence was sent, when the roster may not have been processed yet. And
+        // the application may not load the roster at all.
+        Roster roster = Roster.getInstanceFor(connection);
+        if (!roster.isLoaded() || roster.iAmSubscribedTo(from)) {
+            return true;
+        }
+
+        return store.getPublicKeysOf(from) != null || !store.getAnnouncedFingerprintsOf(from).isEmpty();
+    }
+
+    /**
      * Decrypt and or verify an {@link OpenPgpElement} and return the decrypted {@link OpenPgpMessage}.
+     * <p>
+     * This method also returns messages which are not signed by the sender, or are addressed to someone else. It is up to the
+     * caller to check {@link MessageMetadata#isVerifiedSigned()} and {@link OpenPgpContentElement#getTo()}.
+     * </p>
      *
      * @param element {@link OpenPgpElement} containing the message.
      * @param sender {@link OpenPgpContact} who sent the message.
@@ -562,21 +810,13 @@ public final class OpenPgpManager extends Manager {
     }
 
     /**
-     * Verify a signed message as required by XEP-0373 § 3.2.
+     * Check the recipients of a signed message as required by XEP-0373 § 3.2.
      *
      * @param message the message which contained the OpenPGP element.
-     * @param metadata the metadata of the OpenPGP message.
      * @param contentElement the signed content element.
      * @return the reason why the message must not be accepted, or <code>null</code> if it can be accepted.
      */
-    private String getReasonToRejectSignedMessage(Message message, MessageMetadata metadata,
-                    OpenPgpContentElement contentElement) {
-        // Only the keys of the sender are used to verify the signature, and those keys are required to have a User ID
-        // with the address of the sender. Note that getHasSignature() is also true if the message was signed by someone else.
-        if (!metadata.isVerifiedSigned()) {
-            return "It is not signed by a key of the sender";
-        }
-
+    private String getReasonToRejectSignedMessage(Message message, OpenPgpContentElement contentElement) {
         // Otherwise the recipient of a message could forward it to someone else, who would believe to be the intended
         // recipient (Surreptitious Forwarding).
         Jid outerTo = message.getTo();
@@ -591,15 +831,18 @@ public final class OpenPgpManager extends Manager {
                 }
             }
         }
-        return "Its signed recipients " + contentElement.getTo() + " do not contain " + outerTo;
+        return "Its signed recipients do not contain " + outerTo;
     }
 
-    private void incomingChatMessageListener(final EntityBareJid from, final Message message, Chat chat) {
-        OpenPgpElement element = message.getExtension(OpenPgpElement.class);
-        if (element == null) {
-            // Message does not contain an OpenPgpElement -> discard
+    private void incomingMessageListener(final Message message) {
+        final EntityBareJid from = message.getFrom() != null ? message.getFrom().asEntityBareJidIfPossible() : null;
+        if (from == null) {
+            // Only users have OpenPGP keys.
             return;
         }
+        OpenPgpElement element = message.getExtension(OpenPgpElement.class);
+        // The application may replace the provider while messages are waiting.
+        final OpenPgpProvider provider = this.provider;
         if (provider == null) {
             LOGGER.warning("Ignoring OpenPGP message from " + from + ", since no OpenPgpProvider is set");
             return;
@@ -607,37 +850,51 @@ public final class OpenPgpManager extends Manager {
 
         // Determine our JID now, and not once it is the turn of this message. Otherwise all messages that are waiting would
         // get lost if the connection is lost.
-        final OpenPgpSelf self;
-        try {
-            self = getOpenPgpSelf();
-        } catch (SmackException.NotLoggedInException e) {
-            LOGGER.log(Level.WARNING, "Cannot determine our JID, since we are not logged in.", e);
+        // Do not require that we are logged in. If a stream is resumed, then the server sends the missed messages right away,
+        // and they may be processed before the login is finished.
+        final Jid ourJid = connection().getUser();
+        if (ourJid == null) {
+            LOGGER.warning("Ignoring OpenPGP message from " + from + ", since our JID is not known");
             return;
         }
+        final OpenPgpSelf self = new OpenPgpSelf(ourJid.asBareJid(), provider.getStore());
 
-        OpenPgpContact contact = getOpenPgpContact(from);
+        OpenPgpContact contact = provider.getStore().getOpenPgpContact(from);
         OpenPgpContact sender = new OpenPgpMessageSender(contact);
-        asyncButOrdered.performAsyncButOrdered(contact,
-                () -> processOpenPgpElement(self, contact, sender, message, element));
+        asyncButOrdered.performAsyncButOrdered(from,
+                () -> processOpenPgpElement(provider, self, contact, sender, message, element));
     }
 
-    private void processOpenPgpElement(OpenPgpSelf self, OpenPgpContact contact, OpenPgpContact sender, Message message,
-                    OpenPgpElement element) {
+    private void processOpenPgpElement(OpenPgpProvider provider, OpenPgpSelf self, OpenPgpContact contact,
+                    OpenPgpContact sender, Message message, OpenPgpElement element) {
         final OpenPgpMessage decrypted;
         final OpenPgpContentElement contentElement;
         try {
             decrypted = provider.decryptAndOrVerify(connection(), element, self, sender);
+
+            // Only the keys of the sender are used to verify the signature, and those keys are required to have a User ID
+            // with the address of the sender. Note that isSigned() is also true if the message was signed by someone else.
+            // Check this first, so that the content is only parsed if it is from the sender.
+            if (decrypted.getState() != OpenPgpMessage.State.crypt && !decrypted.getMetadata().isVerifiedSigned()) {
+                LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid()
+                                + ": It is not signed by a key of the sender");
+                return;
+            }
+
             contentElement = decrypted.getOpenPgpContentElement();
         } catch (PGPException | IOException e) {
-            LOGGER.log(Level.WARNING, "Could not decrypt incoming OpenPGP encrypted message", e);
+            // Everybody can send such messages, hence do not fill the log with stack traces.
+            LOGGER.log(Level.FINE, "Could not decrypt OpenPGP message", e);
+            LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid() + ": It can not be decrypted");
             return;
         } catch (XmlPullParserException e) {
-            LOGGER.log(Level.WARNING, "Invalid XML content of incoming OpenPGP encrypted message", e);
+            LOGGER.log(Level.FINE, "Invalid content of OpenPGP message", e);
+            LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid() + ": Its content is invalid");
             return;
         }
 
         if (contentElement instanceof SigncryptElement || contentElement instanceof SignElement) {
-            String reason = getReasonToRejectSignedMessage(message, decrypted.getMetadata(), contentElement);
+            String reason = getReasonToRejectSignedMessage(message, contentElement);
             if (reason != null) {
                 LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid() + ": " + reason);
                 return;
@@ -646,29 +903,38 @@ public final class OpenPgpManager extends Manager {
 
         if (contentElement instanceof SigncryptElement) {
             for (SigncryptElementReceivedListener l : signcryptElementReceivedListeners) {
-                l.signcryptElementReceived(contact, message, (SigncryptElement) contentElement,
-                        decrypted.getMetadata());
+                notifyListener(() -> l.signcryptElementReceived(contact, message, (SigncryptElement) contentElement,
+                        decrypted.getMetadata()));
             }
             return;
         }
 
         if (contentElement instanceof SignElement) {
             for (SignElementReceivedListener l : signElementReceivedListeners) {
-                l.signElementReceived(contact, message, (SignElement) contentElement, decrypted.getMetadata());
+                notifyListener(() -> l.signElementReceived(contact, message, (SignElement) contentElement,
+                        decrypted.getMetadata()));
             }
             return;
         }
 
         if (contentElement instanceof CryptElement) {
             for (CryptElementReceivedListener l : cryptElementReceivedListeners) {
-                l.cryptElementReceived(contact, message, (CryptElement) contentElement,
-                        decrypted.getMetadata());
+                notifyListener(() -> l.cryptElementReceived(contact, message, (CryptElement) contentElement,
+                        decrypted.getMetadata()));
             }
             return;
         }
 
         else {
             throw new AssertionError("Invalid element received: " + contentElement.getClass().getName());
+        }
+    }
+
+    private static void notifyListener(Runnable invocation) {
+        try {
+            invocation.run();
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "A listener for OpenPGP messages threw an exception", e);
         }
     }
 
@@ -715,6 +981,9 @@ public final class OpenPgpManager extends Manager {
      * Instead its purpose is to allow easy extension of XEP-0373 for custom OpenPGP profiles such as
      * OpenPGP for XMPP: Instant Messaging.
      *
+     * A listener that references the connection prevents that the connection is garbage collected. Use
+     * {@link #unregisterSigncryptElementReceivedListener(SigncryptElementReceivedListener)} once it is no longer required.
+     *
      * @param listener listener that gets registered
      */
     public void registerSigncryptReceivedListener(SigncryptElementReceivedListener listener) {
@@ -727,7 +996,7 @@ public final class OpenPgpManager extends Manager {
      *
      * @param listener listener that gets unregistered
      */
-    void unregisterSigncryptElementReceivedListener(SigncryptElementReceivedListener listener) {
+    public void unregisterSigncryptElementReceivedListener(SigncryptElementReceivedListener listener) {
         signcryptElementReceivedListeners.remove(listener);
     }
 

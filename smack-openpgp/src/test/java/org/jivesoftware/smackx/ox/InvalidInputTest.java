@@ -208,11 +208,16 @@ public class InvalidInputTest extends SmackTestSuite {
         List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, "Hello World!"));
         OpenPgpProvider provider = new PainlessOpenPgpProvider(aliceStore);
 
-        assertThrows(PGPException.class, () -> provider.signAndEncrypt(signcryptElement(), alice, recipients));
-        assertThrows(PGPException.class, () -> provider.sign(new SignElement(Collections.singleton(BOB), new Date(),
-                payload), alice));
-        assertThrows(PGPException.class, () -> provider.encrypt(new CryptElement(Collections.singleton(BOB), payload),
-                alice, recipients));
+        List<PGPException> exceptions = Arrays.asList(
+                assertThrows(PGPException.class, () -> provider.signAndEncrypt(signcryptElement(), alice, recipients)),
+                assertThrows(PGPException.class, () -> provider.sign(new SignElement(Collections.singleton(BOB), new Date(),
+                        payload), alice)),
+                assertThrows(PGPException.class, () -> provider.encrypt(new CryptElement(Collections.singleton(BOB), payload),
+                        alice, recipients)));
+        for (PGPException exception : exceptions) {
+            assertTrue(exception.getMessage().startsWith("There is no "), exception.getMessage());
+            assertTrue(exception.getMessage().contains(ALICE), exception.getMessage());
+        }
     }
 
     @Test

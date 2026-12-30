@@ -20,8 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -38,20 +40,33 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
 import org.jivesoftware.smack.DummyConnection;
-import org.jivesoftware.smack.chat2.ChatManager;
+import org.jivesoftware.smack.SmackException;
+import org.jivesoftware.smack.SmackException.NotLoggedInException;
+import org.jivesoftware.smack.XMPPConnection;
+import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
+import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.provider.ExtensionElementProvider;
+import org.jivesoftware.smack.provider.ProviderManager;
 import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.util.ParserUtils;
+import org.jivesoftware.smack.util.XmlStringBuilder;
 import org.jivesoftware.smack.util.stringencoder.Base64;
+import org.jivesoftware.smack.xml.XmlPullParser;
+import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
@@ -60,13 +75,17 @@ import org.jivesoftware.smackx.ox.OpenPgpSelf;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
+import org.jivesoftware.smackx.ox.listener.SigncryptElementReceivedListener;
+import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
 import org.bouncycastle.openpgp.PGPException;
+import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.jxmpp.JxmppContext;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
@@ -120,6 +139,86 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     }
 
     /**
+     * The providers of the application must not get the content of unverified messages.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     * @throws NotLoggedInException if the connection is not authenticated.
+     * @throws XmlPullParserException if the content is invalid.
+     */
+    @Test
+    public void contentIsParsedAfterSignatureIsChecked()
+                    throws InterruptedException, IOException, PGPException, NotLoggedInException, XmlPullParserException {
+        AtomicInteger parsedElements = new AtomicInteger();
+        ExtensionElement probe = new ExtensionElement() {
+            @Override
+            public String getElementName() {
+                return "probe";
+            }
+
+            @Override
+            public String getNamespace() {
+                return "urn:smack:test:probe";
+            }
+
+            @Override
+            public XmlStringBuilder toXML(XmlEnvironment enclosingNamespace) {
+                return new XmlStringBuilder(this).closeEmptyElement();
+            }
+        };
+        ProviderManager.addExtensionProvider(probe.getElementName(), probe.getNamespace(),
+                        new ExtensionElementProvider<ExtensionElement>() {
+                            @Override
+                            public ExtensionElement parse(XmlPullParser parser, int initialDepth,
+                                            XmlEnvironment xmlEnvironment, JxmppContext jxmppContext)
+                                            throws IOException, XmlPullParserException {
+                                parsedElements.incrementAndGet();
+                                ParserUtils.forwardToEndTagOfDepth(parser, initialDepth);
+                                return probe;
+                            }
+                        });
+        try {
+            Message forged = message(alice, mallory, bob.jid, bob.jid, probe);
+            assertIsIgnored(forged);
+            assertEquals(0, parsedElements.get());
+
+            OpenPgpMessage message = bob.openPgpManager.decryptOpenPgpElement(OpenPgpElement.fromStanza(forged),
+                            bob.openPgpManager.getOpenPgpContact(alice.jid));
+            assertEquals(OpenPgpMessage.State.signcrypt, message.getState());
+            assertEquals(0, parsedElements.get());
+
+            assertInstanceOf(SigncryptElement.class, message.getOpenPgpContentElement());
+            assertEquals(1, parsedElements.get());
+        } finally {
+            ProviderManager.removeExtensionProvider(probe.getElementName(), probe.getNamespace());
+        }
+    }
+
+    @Test
+    public void decryptAndVerifyChecksSignerAndRecipient()
+                    throws IOException, NotLoggedInException, PGPException, XmlPullParserException {
+        BareJid carol = JidCreate.entityBareFrom("carol@example.org");
+
+        OpenPgpMessage message = decryptAndVerify(alice, messageFromAlice(alice, bob.jid, bob.jid));
+        assertEquals(BODY, getBody((SigncryptElement) message.getOpenPgpContentElement()));
+        assertThrows(PGPException.class, () -> decryptAndVerify(alice, messageFromAlice(mallory, bob.jid, bob.jid)));
+        assertThrows(PGPException.class, () -> decryptAndVerify(alice, messageFromAlice(alice, carol, bob.jid)));
+
+        // Another client of Bob sent this message.
+        Message ownMessage = message(bob, bob, carol, carol, BODY);
+        message = decryptAndVerify(bob, ownMessage);
+        assertEquals(BODY, getBody((SigncryptElement) message.getOpenPgpContentElement()));
+        assertThrows(PGPException.class, () -> decryptAndVerify(bob, messageFromAlice(alice, bob.jid, bob.jid)));
+    }
+
+    private OpenPgpMessage decryptAndVerify(User sender, Message message)
+                    throws IOException, NotLoggedInException, PGPException, XmlPullParserException {
+        return OXInstantMessagingManager.getInstanceFor(bob.connection).decryptAndVerify(
+                        OpenPgpElement.fromStanza(message), bob.openPgpManager.getOpenPgpContact(sender.jid));
+    }
+
+    /**
      * Alice sent the message to Carol, who forwards it to Bob.
      *
      * @throws Exception if an exception occurs.
@@ -127,6 +226,44 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     @Test
     public void messageForSomeoneElseIsIgnored() throws Exception {
         assertIsIgnored(messageFromAlice(alice, JidCreate.entityBareFrom("carol@example.org"), bob.jid));
+    }
+
+    /**
+     * XEP-0374 § 3.2 only recommends to add a body with a note for clients which do not support OpenPGP.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void messageWithoutBodyIsAccepted() throws InterruptedException, IOException, PGPException {
+        for (Message.Type type : new Message.Type[] { Message.Type.normal, Message.Type.chat }) {
+            for (Jid from : new Jid[] { alice.connection.getUser(), alice.jid }) {
+                bob.connection.processStanza(messageFromAliceWithoutBody(type, from, BODY));
+                assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+            }
+        }
+    }
+
+    @Test
+    public void messageOfOtherTypeIsIgnored() throws InterruptedException, IOException, PGPException {
+        Jid from = alice.connection.getUser();
+        for (Message.Type type : new Message.Type[] { Message.Type.error, Message.Type.groupchat, Message.Type.headline }) {
+            bob.connection.processStanza(messageFromAliceWithoutBody(type, from, "Ignored"));
+        }
+        bob.connection.processStanza(messageFromAliceWithoutBody(Message.Type.chat, from, BODY));
+
+        assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+    }
+
+    private Message messageFromAliceWithoutBody(Message.Type type, Jid from, String text)
+                    throws IOException, PGPException {
+        return StanzaBuilder.buildMessage()
+                        .ofType(type)
+                        .from(from)
+                        .to(bob.jid)
+                        .addExtension(OpenPgpElement.fromStanza(message(alice, alice, bob.jid, bob.jid, text)))
+                        .build();
     }
 
     /**
@@ -184,9 +321,8 @@ public class OxMessageVerificationTest extends SmackTestSuite {
                             }
                         });
 
-        // This listener is invoked after the one of OpenPgpManager.
         CountDownLatch allWaiting = new CountDownLatch(3);
-        ChatManager.getInstanceFor(bob.connection).addIncomingListener((from, message, chat) -> allWaiting.countDown());
+        waitForOpenPgpManager(allWaiting);
 
         for (int i = 0; i < 3; i++) {
             bob.connection.processStanza(message(alice, alice, bob.jid, bob.jid, "Message " + i));
@@ -198,6 +334,160 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         connectionLost.countDown();
         assertEquals("Message 1", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
         assertEquals("Message 2", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+    }
+
+    /**
+     * After a stream was resumed, the server immediately sends the messages again that got lost. The thread that performs the
+     * login may not have noticed the resumption yet.
+     *
+     * @throws SmackException if the test fails.
+     * @throws XMPPException if the test fails.
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void messageIsReceivedBeforeLoginIsFinished()
+                    throws SmackException, XMPPException, InterruptedException, IOException, PGPException {
+        // The user is already known, like the one of the resumed stream.
+        DummyConnection connection = new DummyConnection("bob", "password", "example.org");
+        connection.connect();
+        assertFalse(connection.isAuthenticated());
+        assertEquals(bob.jid, connection.getUser().asEntityBareJid());
+
+        OpenPgpManager.getInstanceFor(connection).setOpenPgpProvider(bob.openPgpManager.getOpenPgpProvider());
+        OXInstantMessagingManager.getInstanceFor(connection).addOxMessageListener(
+                        (contact, originalMessage, signcryptElement, metadata) -> receivedByBob.add(signcryptElement));
+
+        connection.processStanza(messageFromAlice(alice, bob.jid, bob.jid));
+        assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+    }
+
+    /**
+     * The application removes the provider while a message waits for its turn.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void waitingMessageIsReceivedIfProviderIsRemoved() throws InterruptedException, IOException, PGPException {
+        CountDownLatch providerRemoved = new CountDownLatch(1);
+        OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
+                        (contact, originalMessage, signcryptElement, metadata) -> {
+                            try {
+                                providerRemoved.await();
+                            } catch (InterruptedException e) {
+                                throw new AssertionError(e);
+                            }
+                        });
+
+        CountDownLatch isWaiting = new CountDownLatch(2);
+        waitForOpenPgpManager(isWaiting);
+        for (int i = 0; i < 2; i++) {
+            bob.connection.processStanza(message(alice, alice, bob.jid, bob.jid, "Message " + i));
+        }
+        assertEquals("Message 0", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+        assertTrue(isWaiting.await(30, TimeUnit.SECONDS));
+
+        bob.openPgpManager.setOpenPgpProvider(null);
+        providerRemoved.countDown();
+        assertEquals("Message 1", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+    }
+
+    @Test
+    public void listenerIsUnregistered() throws InterruptedException, IOException, PGPException {
+        List<SigncryptElement> received = new CopyOnWriteArrayList<>();
+        SigncryptElementReceivedListener listener = (contact, originalMessage, signcryptElement, metadata) ->
+                        received.add(signcryptElement);
+        bob.openPgpManager.registerSigncryptReceivedListener(listener);
+        bob.openPgpManager.unregisterSigncryptElementReceivedListener(listener);
+
+        bob.connection.processStanza(messageFromAlice(alice, bob.jid, bob.jid));
+        bob.connection.processStanza(messageFromAlice(alice, bob.jid, bob.jid));
+        for (int i = 0; i < 2; i++) {
+            assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+        }
+        // The first message was completely processed before the second one.
+        assertTrue(received.isEmpty());
+    }
+
+    @Test
+    public void throwingListenerDoesNotStopTheOthers() throws InterruptedException, IOException, PGPException {
+        List<Integer> invocations = new CopyOnWriteArrayList<>();
+        CountDownLatch allInvoked = new CountDownLatch(4);
+        for (int i = 0; i < 2; i++) {
+            int listener = i;
+            OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
+                            (contact, originalMessage, signcryptElement, metadata) -> {
+                                invocations.add(listener);
+                                allInvoked.countDown();
+                                throw new IllegalStateException("Thrown by the test");
+                            });
+        }
+        for (int i = 2; i < 4; i++) {
+            int listener = i;
+            bob.openPgpManager.registerSigncryptReceivedListener(
+                            (contact, originalMessage, signcryptElement, metadata) -> {
+                                invocations.add(listener);
+                                allInvoked.countDown();
+                                throw new IllegalStateException("Thrown by the test");
+                            });
+        }
+
+        Message message = messageFromAlice(alice, bob.jid, bob.jid);
+        bob.connection.processStanza(message);
+        assertTrue(allInvoked.await(30, TimeUnit.SECONDS), () -> "Only invoked " + invocations);
+    }
+
+    /**
+     * The application verifies the messages of Mallory with keys that are not in the store.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void contactOfApplicationIsUsed() throws InterruptedException, IOException, PGPException {
+        Message message = message(mallory, mallory, bob.jid, bob.jid, BODY);
+        assertIsIgnored(message);
+
+        PGPPublicKeyRingCollection keys = mallory.self.getAnnouncedPublicKeys();
+        for (boolean areAnnounced : new boolean[] { true, false }) {
+            bob.setContacts((jid, store) -> new OpenPgpContact(jid, store) {
+                @Override
+                public PGPPublicKeyRingCollection getAnnouncedPublicKeys() {
+                    return areAnnounced ? keys : null;
+                }
+
+                @Override
+                public PGPPublicKeyRingCollection getAnyPublicKeys() {
+                    return keys;
+                }
+
+                @Override
+                public void updateKeys(XMPPConnection connection) {
+                }
+            });
+            bob.connection.processStanza(message);
+            assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+        }
+    }
+
+    @Test
+    public void messagesAreReceivedInOrderIfContactsAreNotCached() throws InterruptedException, IOException, PGPException {
+        bob.setContacts(OpenPgpContact::new);
+
+        List<Message> messages = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            messages.add(message(alice, alice, bob.jid, bob.jid, "Message " + i));
+        }
+        for (Message message : messages) {
+            bob.connection.processStanza(message);
+        }
+        for (int i = 0; i < messages.size(); i++) {
+            assertEquals("Message " + i, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+        }
     }
 
     /**
@@ -225,6 +515,16 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         assertFalse(message.getMetadata().isVerifiedSigned());
     }
 
+    /**
+     * Count down once a message was processed by the listener of the OpenPgpManager of Bob.
+     *
+     * @param messages the number of messages.
+     */
+    private void waitForOpenPgpManager(CountDownLatch messages) {
+        // This listener is invoked after the one of OpenPgpManager.
+        bob.connection.addSyncStanzaListener(stanza -> messages.countDown(), StanzaTypeFilter.MESSAGE);
+    }
+
     private static String getBody(SigncryptElement signcryptElement) {
         return signcryptElement.<Message.Body>getExtension(Message.Body.ELEMENT, Message.Body.NAMESPACE).getMessage();
     }
@@ -238,10 +538,8 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     public void malformedMessageIsReported() throws Exception {
         // A key is a valid sequence of OpenPGP packets, but not a valid OpenPGP message.
         byte[] key = alice.self.getAnnouncedPublicKeys().iterator().next().getEncoded();
-        LogRecord warning = assertIsIgnored(messageFromAlice(key));
 
-        assertEquals("Could not decrypt incoming OpenPGP encrypted message", warning.getMessage());
-        assertInstanceOf(PGPException.class, warning.getThrown());
+        assertIsNotDecrypted(messageFromAlice(key), PGPException.class);
     }
 
     /**
@@ -253,25 +551,59 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     public void truncatedMessageIsReported() throws Exception {
         OpenPgpElement element = OpenPgpElement.fromStanza(messageFromAlice(alice, bob.jid, bob.jid));
         byte[] message = Base64.decode(element.getEncryptedBase64MessageContent());
-        LogRecord warning = assertIsIgnored(messageFromAlice(Arrays.copyOf(message, message.length - 30)));
 
-        assertEquals("Could not decrypt incoming OpenPGP encrypted message", warning.getMessage());
-        assertInstanceOf(IOException.class, warning.getThrown());
+        assertIsNotDecrypted(messageFromAlice(Arrays.copyOf(message, message.length - 30)), IOException.class);
     }
 
-    private LogRecord assertIsIgnored(Message message) throws Exception {
-        final LogRecord warning;
-        try (LogRecordCounter warnings = LogRecordCounter.attachTo(OpenPgpManager.class, Level.WARNING)) {
+    /**
+     * The sender chooses the number of signatures, hence this must not cause any further warnings.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void unknownSignaturesDoNotCauseWarnings() throws InterruptedException, IOException, PGPException {
+        try (LogRecordCounter warnings = LogRecordCounter.attachTo(PainlessOpenPgpProvider.class, Level.WARNING)) {
+            assertIsIgnored(messageFromAlice(mallory, bob.jid, bob.jid));
+            assertEquals(0, warnings.getCount());
+        }
+    }
+
+    /**
+     * There must be a single warning per message, as everybody can send such messages. The reason is logged at a lower level.
+     *
+     * @param message the message.
+     * @param reason the type of the exception.
+     * @throws InterruptedException if the thread is interrupted.
+     */
+    private void assertIsNotDecrypted(Message message, Class<? extends Exception> reason) throws InterruptedException {
+        List<LogRecord> records = assertIsIgnored(message);
+
+        assertInstanceOf(reason, records.get(0).getThrown());
+        assertEquals("Ignoring OpenPGP message from alice@example.org: It can not be decrypted",
+                        records.get(1).getMessage());
+    }
+
+    private List<LogRecord> assertIsIgnored(Message message) throws InterruptedException {
+        List<LogRecord> records;
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(OpenPgpManager.class, Level.FINE)) {
             bob.connection.processStanza(message);
 
             // The message is processed asynchronously, and the listeners would be invoked instead of logging a warning.
-            while (warnings.getCount() == 0) {
+            do {
                 assertNull(receivedByBob.poll(20, TimeUnit.MILLISECONDS));
-            }
-            warning = warnings.getRecords().get(0);
+                records = counter.getRecords();
+            } while (records.isEmpty() || !Level.WARNING.equals(records.get(records.size() - 1).getLevel()));
         }
         assertTrue(receivedByBob.isEmpty());
-        return warning;
+
+        // This is the only warning, and it has no stack trace.
+        for (LogRecord record : records.subList(0, records.size() - 1)) {
+            assertEquals(Level.FINE, record.getLevel());
+        }
+        assertNull(records.get(records.size() - 1).getThrown());
+        return records;
     }
 
     private Message messageFromAlice(byte[] openPgpMessage) {
@@ -284,12 +616,18 @@ public class OxMessageVerificationTest extends SmackTestSuite {
                         .build();
     }
 
-    private Message messageFromAlice(User signer, Jid signedTo, Jid outerTo) throws Exception {
+    private Message messageFromAlice(User signer, Jid signedTo, Jid outerTo) throws IOException, PGPException {
         return message(alice, signer, signedTo, outerTo, BODY);
     }
 
-    private Message message(User sender, User signer, Jid signedTo, Jid outerTo, String body) throws Exception {
-        List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, body));
+    private Message message(User sender, User signer, Jid signedTo, Jid outerTo, String body)
+                    throws IOException, PGPException {
+        return message(sender, signer, signedTo, outerTo, new Message.Body(null, body));
+    }
+
+    private Message message(User sender, User signer, Jid signedTo, Jid outerTo, ExtensionElement... payloadElements)
+                    throws IOException, PGPException {
+        List<ExtensionElement> payload = Arrays.asList(payloadElements);
         SigncryptElement signcryptElement = new SigncryptElement(Collections.singleton(signedTo), payload);
         Set<OpenPgpContact> recipients = Collections.singleton(signer.openPgpManager.getOpenPgpContact(bob.jid));
 
@@ -322,6 +660,16 @@ public class OxMessageVerificationTest extends SmackTestSuite {
             openPgpManager.generateAndImportKeyPair(jid);
             self = openPgpManager.getOpenPgpSelf();
             announceKeyOf(self);
+        }
+
+        private void setContacts(BiFunction<BareJid, OpenPgpStore, OpenPgpContact> contactFactory) {
+            File storeDirectory = directory.resolve(jid.getLocalpart().toString()).toFile();
+            openPgpManager.setOpenPgpProvider(new PainlessOpenPgpProvider(new FileBasedOpenPgpStore(storeDirectory) {
+                @Override
+                public synchronized OpenPgpContact getOpenPgpContact(BareJid contactsJid) {
+                    return contactFactory.apply(contactsJid, this);
+                }
+            }));
         }
 
         private void learnKeysOf(User user) throws Exception {

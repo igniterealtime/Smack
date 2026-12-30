@@ -18,11 +18,10 @@ package org.jivesoftware.smackx.ox.crypto;
 
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 
-import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.encryption_signing.EncryptionResult;
 
 /**
- * Bundle together an {@link OpenPgpElement} and {@link MessageMetadata}.
+ * Bundle together an {@link OpenPgpElement} and {@link EncryptionResult}.
  */
 public class OpenPgpElementAndMetadata {
 
@@ -43,7 +42,7 @@ public class OpenPgpElementAndMetadata {
     /**
      * Return the {@link OpenPgpElement}.
      *
-     * @return element TODO javadoc me please
+     * @return the element.
      */
     public OpenPgpElement getElement() {
         return element;
@@ -52,7 +51,7 @@ public class OpenPgpElementAndMetadata {
     /**
      * Return an {@link EncryptionResult} containing metadata about the {@link OpenPgpElement}s encryption/signatures.
      *
-     * @return metadata TODO javadoc me please
+     * @return the metadata.
      */
     public EncryptionResult getMetadata() {
         return metadata;

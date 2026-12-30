@@ -1,0 +1,1 @@
+A faulty listener for OpenPGP messages no longer prevents the other listeners from being notified, and replacing the `OpenPgpProvider` no longer causes the loss of messages that are waiting to be processed.

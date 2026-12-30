@@ -38,15 +38,18 @@ public abstract class AbstractOpenPgpMetadataStore implements OpenPgpMetadataSto
         Map<OpenPgpV4Fingerprint, Date> fingerprints = announcedFingerprints.get(contact);
         if (fingerprints == null) {
             fingerprints = readAnnouncedFingerprintsOf(contact);
-            announcedFingerprints.put(contact, fingerprints);
+            // Do not remember everybody without announced keys.
+            if (!fingerprints.isEmpty()) {
+                announcedFingerprints.put(contact, fingerprints);
+            }
         }
         return new HashMap<>(fingerprints);
     }
 
     @Override
     public synchronized void setAnnouncedFingerprintsOf(BareJid contact, Map<OpenPgpV4Fingerprint, Date> data) throws IOException {
-        announcedFingerprints.put(contact, data != null ? new HashMap<>(data) : null);
         writeAnnouncedFingerprintsOf(contact, data);
+        announcedFingerprints.put(contact, data != null ? new HashMap<>(data) : null);
     }
 
     /**

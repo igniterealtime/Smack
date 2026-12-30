@@ -78,6 +78,10 @@ public abstract class AbstractOpenPgpTrustStore implements OpenPgpTrustStore {
 
     @Override
     public synchronized void setTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint, Trust trust) throws IOException {
+        if (trust == null) {
+            trust = Trust.undecided;
+        }
+
         Map<OpenPgpV4Fingerprint, Trust> trustMap = trustCache.get(owner);
         if (trustMap == null) {
             trustMap = new HashMap<>();
@@ -88,7 +92,7 @@ public abstract class AbstractOpenPgpTrustStore implements OpenPgpTrustStore {
             return;
         }
 
-        trustMap.put(fingerprint, trust);
         writeTrust(owner, fingerprint, trust);
+        trustMap.put(fingerprint, trust);
     }
 }

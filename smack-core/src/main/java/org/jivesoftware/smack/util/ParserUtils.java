@@ -86,7 +86,10 @@ public class ParserUtils {
                     throws XmlPullParserException, IOException {
         XmlPullParser.Event event = parser.getEventType();
         while (!(event == XmlPullParser.Event.END_ELEMENT && parser.getDepth() == depth)) {
-            assert event != XmlPullParser.Event.END_DOCUMENT;
+            if (event == XmlPullParser.Event.END_DOCUMENT) {
+                // Some parsers, for example KXmlParser, return this event again for every further call of next().
+                throw new XmlPullParserException("Document ended before the end tag of depth " + depth);
+            }
             event = parser.next();
         }
     }

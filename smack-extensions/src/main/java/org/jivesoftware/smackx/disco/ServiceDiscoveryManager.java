@@ -246,7 +246,9 @@ public final class ServiceDiscoveryManager extends Manager {
      * @param identity TODO javadoc me please
      */
     public synchronized void setIdentity(Identity identity) {
-        this.identity = Objects.requireNonNull(identity, "Identity can not be null");
+        Objects.requireNonNull(identity, "Identity can not be null");
+        if (identity.equals(this.identity)) return;
+        this.identity = identity;
         // Notify others of a state change of SDM. In order to keep the state consistent, this
         // method is synchronized
         renewEntityCapsVersion();
@@ -279,7 +281,8 @@ public final class ServiceDiscoveryManager extends Manager {
      * @param identity TODO javadoc me please
      */
     public synchronized void addIdentity(DiscoverInfo.Identity identity) {
-        identities.add(identity);
+        boolean added = identities.add(identity);
+        if (!added) return;
         // Notify others of a state change of SDM. In order to keep the state consistent, this
         // method is synchronized
         renewEntityCapsVersion();
@@ -294,7 +297,8 @@ public final class ServiceDiscoveryManager extends Manager {
      */
     public synchronized boolean removeIdentity(DiscoverInfo.Identity identity) {
         if (identity.equals(this.identity)) return false;
-        identities.remove(identity);
+        boolean removed = identities.remove(identity);
+        if (!removed) return true;
         // Notify others of a state change of SDM. In order to keep the state consistent, this
         // method is synchronized
         renewEntityCapsVersion();
@@ -416,12 +420,16 @@ public final class ServiceDiscoveryManager extends Manager {
      * Since no stanza is actually sent to the server it is safe to perform this operation
      * before logging to the server. In fact, you may want to configure the supported features
      * before logging to the server so that the information is already available if it is required
-     * upon login.
+     * upon login.<p>
+     *
+     * If the feature is not already registered, and a presence was already sent, then the presence is sent again to
+     * announce the changed entity capabilities.
      *
      * @param feature the feature to register as supported.
      */
     public synchronized void addFeature(String feature) {
-        features.add(feature);
+        boolean added = features.add(feature);
+        if (!added) return;
         // Notify others of a state change of SDM. In order to keep the state consistent, this
         // method is synchronized
         renewEntityCapsVersion();
@@ -436,7 +444,8 @@ public final class ServiceDiscoveryManager extends Manager {
      * @param feature the feature to remove from the supported features.
      */
     public synchronized void removeFeature(String feature) {
-        features.remove(feature);
+        boolean removed = features.remove(feature);
+        if (!removed) return;
         // Notify others of a state change of SDM. In order to keep the state consistent, this
         // method is synchronized
         renewEntityCapsVersion();
@@ -1199,7 +1208,10 @@ public final class ServiceDiscoveryManager extends Manager {
             // We only send a presence packet if there was already one send
             // to respect ConnectionConfiguration.isSendPresence()
             final Presence presenceSend = this.presenceSend;
-            if (connection.isAuthenticated() && presenceSend != null) {
+            // If entity caps are disabled, then there is nothing to announce. But if the last sent presence still has a <c/>
+            // node, then send it again without one to withdraw our entity caps.
+            if (connection.isAuthenticated() && presenceSend != null
+                            && (includesFeature(CapsExtension.NAMESPACE) || CapsExtension.from(presenceSend) != null)) {
                 // Remove the <c/> node of the last sent presence. Otherwise an outdated one would be sent if entity caps got
                 // disabled in the meantime.
                 Presence presence = presenceSend.asBuilder(connection)

@@ -20,7 +20,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Set;
 
-import org.jivesoftware.smack.packet.ExtensionElement;
+import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.util.XmlStringBuilder;
 
 import org.jxmpp.jid.Jid;
@@ -33,7 +33,7 @@ import org.jxmpp.jid.Jid;
  */
 public class SignElement extends OpenPgpContentElement {
 
-    public SignElement(Set<Jid> to, Date timestamp, List<ExtensionElement> payload) {
+    public SignElement(Set<Jid> to, Date timestamp, List<? extends XmlElement> payload) {
         super(to, timestamp, payload);
     }
 

@@ -18,6 +18,7 @@ package org.jivesoftware.smackx.ox.provider;
 
 import java.io.IOException;
 import java.text.ParseException;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.jivesoftware.smack.packet.XmlEnvironment;
@@ -35,7 +36,7 @@ import org.jxmpp.JxmppContext;
  */
 public class SignElementProvider extends OpenPgpContentElementProvider<SignElement> {
 
-    private static final Logger LOGGER = Logger.getLogger(SigncryptElementProvider.class.getName());
+    private static final Logger LOGGER = Logger.getLogger(SignElementProvider.class.getName());
     public static final SignElementProvider INSTANCE = new SignElementProvider();
 
     @Override
@@ -44,7 +45,7 @@ public class SignElementProvider extends OpenPgpContentElementProvider<SignEleme
         OpenPgpContentElementData data = parseOpenPgpContentElementData(parser, initialDepth);
 
         if (StringUtils.isNotEmpty(data.rpad)) {
-            LOGGER.warning("Ignoring rpad in XEP-0373 <sign/> element");
+            LOGGER.log(Level.FINE, "Ignoring rpad in XEP-0373 <sign/> element");
         }
 
         return new SignElement(data.to, data.timestamp, data.payload);

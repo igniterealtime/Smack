@@ -1,0 +1,1 @@
+`PubSubManager` no longer returns a cached node after a request for the node failed because it does not exist, for example because another client deleted it. Therefore, `PubSubManager.getOrCreateLeafNode()` creates the node again, instead of returning one that can not be used until a new connection is created. To remove a listener, use the `Node` object it was added to.

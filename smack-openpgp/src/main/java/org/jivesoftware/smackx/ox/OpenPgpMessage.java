@@ -96,6 +96,10 @@ public class OpenPgpMessage {
      * Return the decrypted {@link OpenPgpContentElement} of this message.
      * To determine, whether the element is a {@link SignElement}, {@link CryptElement} or {@link SigncryptElement},
      * please consult {@link #getState()}.
+     * <p>
+     * The first invocation parses the content, for which the registered extension element providers are used. Hence first
+     * check {@link #getMetadata()} if the message has to be signed by the sender.
+     * </p>
      *
      * @return {@link OpenPgpContentElement}
      * @throws XmlPullParserException if the parser encounters an error, or if the element does not match the state.
@@ -134,20 +138,23 @@ public class OpenPgpMessage {
     /**
      * Return the state of the message. This value determines, whether the message was a {@link SignElement},
      * {@link CryptElement} or {@link SigncryptElement}.
+     * <p>
+     * The state only depends on whether the message is signed and encrypted. {@link #getOpenPgpContentElement()} checks if the
+     * content matches the state.
+     * </p>
      *
-     * @return state of the content element.
-     * @throws IOException if the parser encounters an error.
-     * @throws XmlPullParserException if the parser encounters and error.
+     * @return state of the message.
+     * @throws IOException never, only declared for compatibility.
+     * @throws XmlPullParserException never, only declared for compatibility.
      */
     public State getState() throws IOException, XmlPullParserException {
-        ensureOpenPgpContentElementSet();
         return state;
     }
 
     /**
      * Return metadata about the encrypted message.
      *
-     * @return metadata TODO javadoc me please
+     * @return the metadata, for example about the signatures.
      */
     public MessageMetadata getMetadata() {
         return metadata;

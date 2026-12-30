@@ -33,6 +33,7 @@ import org.jivesoftware.smackx.ox.exception.MissingOpenPgpKeyException;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
+import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.bouncycastle.openpgp.api.MessageEncryptionMechanism;
 import org.bouncycastle.util.io.Streams;
 import org.jxmpp.jid.BareJid;
@@ -47,6 +48,7 @@ import org.pgpainless.exception.MissingDecryptionMethodException;
 import org.pgpainless.exception.ModificationDetectionException;
 import org.pgpainless.exception.UnacceptableAlgorithmException;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.pgpainless.key.parsing.KeyRingReader;
 import org.pgpainless.util.Passphrase;
 
 /**
@@ -140,20 +142,41 @@ public class SecretKeyBackupHelper {
     }
 
     /**
-     * Decrypt a secret key backup and return the {@link PGPSecretKeyRing} contained in it.
-     * TODO: Return a PGPSecretKeyRingCollection instead?
+     * Decrypt a secret key backup and return the first {@link PGPSecretKeyRing} contained in it.
      *
      * @param backup encrypted {@link SecretkeyElement} containing the backup
      * @param backupCode passphrase for decrypting the {@link SecretkeyElement}.
-     * @return the TODO javadoc me please
+     * @return the first secret key of the backup.
      * @throws InvalidBackupCodeException in case the provided backup code is invalid.
-     * @throws IOException IO is dangerous.
+     * @throws IOException IO is dangerous, or the backup is not valid Base64.
      * @throws PGPException PGP is brittle.
+     * @deprecated use {@link #restoreSecretKeyBackups(SecretkeyElement, OpenPgpSecretKeyBackupPassphrase)} instead, since a
+     * backup can contain multiple keys.
      */
+    @Deprecated
     public static PGPSecretKeyRing restoreSecretKeyBackup(SecretkeyElement backup, OpenPgpSecretKeyBackupPassphrase backupCode)
+            throws InvalidBackupCodeException, IOException, PGPException {
+        return restoreSecretKeyBackups(backup, backupCode).iterator().next();
+    }
+
+    /**
+     * Decrypt a secret key backup and return all secret keys contained in it.
+     *
+     * @param backup encrypted {@link SecretkeyElement} containing the backup
+     * @param backupCode passphrase for decrypting the {@link SecretkeyElement}.
+     * @return the secret keys of the backup, which are never empty.
+     * @throws InvalidBackupCodeException in case the provided backup code is invalid.
+     * @throws IOException if the backup can not be read, or if it does not contain a key.
+     * @throws PGPException PGP is brittle.
+     * @since 4.5.2
+     */
+    public static PGPSecretKeyRingCollection restoreSecretKeyBackups(SecretkeyElement backup, OpenPgpSecretKeyBackupPassphrase backupCode)
             throws InvalidBackupCodeException, IOException, PGPException {
         PGPainless api = PGPainless.getInstance();
         byte[] encrypted = Base64.decode(backup.getB64Data());
+        if (encrypted == null) {
+            throw new IOException("The backup is not valid Base64");
+        }
         InputStream encryptedIn = new ByteArrayInputStream(encrypted);
         ByteArrayOutputStream plaintextOut = new ByteArrayOutputStream();
 
@@ -174,6 +197,12 @@ public class SecretKeyBackupHelper {
         }
 
         byte[] decrypted = plaintextOut.toByteArray();
-        return api.readKey().parseKey(decrypted).getPGPSecretKeyRing();
+        // The constructor of PGPSecretKeyRingCollection throws if there is anything else than secret keys, and it only reads the
+        // first ASCII armored block.
+        PGPSecretKeyRingCollection secretKeys = KeyRingReader.readSecretKeyRingCollection(new ByteArrayInputStream(decrypted));
+        if (!secretKeys.iterator().hasNext()) {
+            throw new IOException("The backup does not contain a secret key");
+        }
+        return secretKeys;
     }
 }

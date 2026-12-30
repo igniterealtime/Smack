@@ -1,0 +1,1 @@
+Limit the keys that are fetched from an OpenPGP contact. Contacts can announce up to 32 keys with up to 1 MiB of Base64 data each, otherwise `OpenPgpContact.updateKeys()` throws an `IOException`, or ignores the key. It stops fetching keys after 60 seconds, and no longer logs a warning for every key that cannot be fetched.
