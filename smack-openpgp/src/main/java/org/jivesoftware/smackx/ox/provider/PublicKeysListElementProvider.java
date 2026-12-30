@@ -19,10 +19,13 @@ package org.jivesoftware.smackx.ox.provider;
 import java.io.IOException;
 import java.text.ParseException;
 import java.util.Date;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.provider.ExtensionElementProvider;
 import org.jivesoftware.smack.util.ParserUtils;
+import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
@@ -31,7 +34,13 @@ import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jxmpp.JxmppContext;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
+/**
+ * {@link ExtensionElementProvider} implementation for the {@link PublicKeysListElement}. Malformed entries of the list
+ * are ignored, as they should not prevent the use of the other keys.
+ */
 public final class PublicKeysListElementProvider extends ExtensionElementProvider<PublicKeysListElement> {
+
+    private static final Logger LOGGER = Logger.getLogger(PublicKeysListElementProvider.class.getName());
 
     public static final PublicKeysListElementProvider TEST_INSTANCE = new PublicKeysListElementProvider();
 
@@ -42,35 +51,57 @@ public final class PublicKeysListElementProvider extends ExtensionElementProvide
         PublicKeysListElement.Builder builder = PublicKeysListElement.builder();
 
         while (true) {
-
-            XmlPullParser.TagEvent tag = parser.nextTag();
-            String name;
-
-            switch (tag) {
-                case START_ELEMENT:
-                    name = parser.getName();
-                    if (PublicKeysListElement.PubkeyMetadataElement.ELEMENT.equals(name)) {
-                        String finger = parser.getAttributeValue(null,
-                                PublicKeysListElement.PubkeyMetadataElement.ATTR_V4_FINGERPRINT);
-                        String dt = parser.getAttributeValue(null,
-                                PublicKeysListElement.PubkeyMetadataElement.ATTR_DATE);
-                        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(finger);
-                        Date date = ParserUtils.getDateFromXep82String(dt);
-                        builder.addMetadata(new PublicKeysListElement.PubkeyMetadataElement(fingerprint, date));
+            XmlPullParser.Event event = parser.next();
+            if (event == XmlPullParser.Event.START_ELEMENT) {
+                int childDepth = parser.getDepth();
+                if (PublicKeysListElement.PubkeyMetadataElement.ELEMENT.equals(parser.getName())
+                                && PublicKeysListElement.NAMESPACE.equals(parser.getNamespace())) {
+                    PublicKeysListElement.PubkeyMetadataElement metadata = parseMetadata(parser);
+                    if (metadata != null) {
+                        builder.addMetadata(metadata);
                     }
-                    break;
-
-                case END_ELEMENT:
-                    name = parser.getName();
-                    if (name.equals(PublicKeysListElement.ELEMENT)) {
-                        return builder.build();
-                    }
-                    break;
-
-                default:
-                    // Catch all for incomplete switch (MissingCasesInEnumSwitch) statement.
-                    break;
+                }
+                ParserUtils.forwardToEndTagOfDepth(parser, childDepth);
+            } else if (event == XmlPullParser.Event.END_ELEMENT && parser.getDepth() == initialDepth) {
+                return builder.build();
             }
+        }
+    }
+
+    private static PublicKeysListElement.PubkeyMetadataElement parseMetadata(XmlPullParser parser) {
+        String fingerprintString = parser.getAttributeValue(null,
+                        PublicKeysListElement.PubkeyMetadataElement.ATTR_V4_FINGERPRINT);
+        String dateString = parser.getAttributeValue(null, PublicKeysListElement.PubkeyMetadataElement.ATTR_DATE);
+
+        Date date = parseDateOrNull(dateString);
+        if (date == null || StringUtils.isNullOrEmpty(fingerprintString)) {
+            LOGGER.log(Level.FINE, "Ignoring entry of the public key list with the fingerprint '" + fingerprintString
+                            + "' and the date '" + dateString + "'");
+            return null;
+        }
+
+        final OpenPgpV4Fingerprint fingerprint;
+        try {
+            fingerprint = new OpenPgpV4Fingerprint(fingerprintString);
+        } catch (IllegalArgumentException e) {
+            LOGGER.log(Level.FINE, "Ignoring entry of the public key list with an invalid fingerprint", e);
+            return null;
+        }
+
+        return new PublicKeysListElement.PubkeyMetadataElement(fingerprint, date);
+    }
+
+    static Date parseDateOrNull(String dateString) {
+        if (StringUtils.isNullOrEmpty(dateString)) {
+            return null;
+        }
+
+        try {
+            return ParserUtils.getDateFromXep82String(dateString);
+        } catch (ParseException | RuntimeException e) {
+            // jXMPP also throws unchecked exceptions, depending on the string.
+            LOGGER.log(Level.FINE, "Ignoring invalid date", e);
+            return null;
         }
     }
 }

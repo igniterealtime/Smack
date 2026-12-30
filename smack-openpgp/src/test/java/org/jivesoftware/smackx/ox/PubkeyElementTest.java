@@ -18,6 +18,7 @@ package org.jivesoftware.smackx.ox;
 
 import static org.jivesoftware.smack.test.util.XmlAssertUtil.assertXmlSimilar;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.io.IOException;
 import java.text.ParseException;
@@ -79,6 +80,21 @@ public class PubkeyElementTest extends SmackTestSuite {
         PubkeyElement parsed = PubkeyElementProvider.INSTANCE.parse(parser);
 
         assertEquals("QUFB", parsed.getDataElement().getB64Data());
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void invalidDateIsIgnoredTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, SmackParsingException {
+        for (String date : new String[] { "yesterday", "" }) {
+            String pubkeyElement = "<pubkey xmlns='urn:xmpp:openpgp:0' date='" + date + "'><data>QUFB</data></pubkey>";
+
+            XmlPullParser parser = SmackTestUtil.getParserFor(pubkeyElement, parserKind);
+            PubkeyElement parsed = PubkeyElementProvider.INSTANCE.parse(parser);
+
+            assertNull(parsed.getDate());
+            assertEquals("QUFB", parsed.getDataElement().getB64Data());
+        }
     }
 
     @ParameterizedTest

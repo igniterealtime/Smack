@@ -41,7 +41,8 @@ public class PubkeyElementProvider extends ExtensionElementProvider<PubkeyElemen
     public PubkeyElement parse(XmlPullParser parser, int initialDepth, XmlEnvironment xmlEnvironment, JxmppContext jxmppContext)
                     throws XmlPullParserException, IOException, ParseException {
         String dateString = parser.getAttributeValue(null, PubkeyElement.ATTR_DATE);
-        Date date = ParserUtils.getDateFromOptionalXep82String(dateString);
+        // The attribute was removed in version 0.5.0 of XEP-0373, hence an invalid date is not a reason to reject the key.
+        Date date = PublicKeysListElementProvider.parseDateOrNull(dateString);
         PubkeyElement.PubkeyDataElement pubkeyDataElement = null;
         while (true) {
             XmlPullParser.Event event = parser.next();
