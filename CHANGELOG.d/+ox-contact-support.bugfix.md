@@ -1,0 +1,1 @@
+`OXInstantMessagingManager.contactSupportsOxInstantMessaging()` now asks the available resources of the contact, instead of the server of the contact, which made it return `false` for every ordinary user.

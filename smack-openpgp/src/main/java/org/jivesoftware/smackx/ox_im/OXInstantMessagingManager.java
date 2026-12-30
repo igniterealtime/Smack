@@ -35,7 +35,9 @@ import org.jivesoftware.smack.chat2.ChatManager;
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.MessageBuilder;
+import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.packet.XmlElement;
+import org.jivesoftware.smack.roster.Roster;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
@@ -164,31 +166,70 @@ public final class OXInstantMessagingManager extends Manager {
 
     /**
      * Determine, whether a contact announces support for XEP-0374: OpenPGP for XMPP: Instant Messaging.
+     * <p>
+     * This is the case if one of the available resources of the contact does. If there is no available resource, for example
+     * because the contact is offline or does not share its presence with us, then the JID of the contact itself is asked. For
+     * users this means that their server responds, which does not know if the clients of the user support it. Hence
+     * <code>false</code> does not mean that it is impossible to send encrypted messages to the contact. XEP-0374 § 2.1
+     * recommends to give the user an option to do so no matter if the contact announces support.
+     * </p>
+     * <p>
+     * This method sends a request to every resource whose features are not yet known, until one of them supports OX-IM. Use
+     * {@link ServiceDiscoveryManager#supportsFeature(Jid, CharSequence)} with {@link #NAMESPACE_0} to ask a single resource.
+     * </p>
      *
      * @param jid {@link BareJid} of the contact in question.
      * @return true if contact announces support, otherwise false.
      *
-     * @throws XMPPException.XMPPErrorException in case of an XMPP protocol error
+     * @throws XMPPException.XMPPErrorException if there is no available resource, and the contact responds with an error
      * @throws SmackException.NotConnectedException if we are not connected
      * @throws InterruptedException if the thread gets interrupted
-     * @throws SmackException.NoResponseException if the server doesn't respond
+     * @throws SmackException.NoResponseException if there is no response from one of the resources, and none of the others
+     * announces support
      */
     public boolean contactSupportsOxInstantMessaging(BareJid jid)
             throws XMPPException.XMPPErrorException, SmackException.NotConnectedException, InterruptedException,
             SmackException.NoResponseException {
-        return ServiceDiscoveryManager.getInstanceFor(connection()).supportsFeature(jid, NAMESPACE_0);
+        ServiceDiscoveryManager serviceDiscoveryManager = ServiceDiscoveryManager.getInstanceFor(connection());
+
+        List<Presence> presences = Roster.getInstanceFor(connection()).getAvailablePresences(jid);
+        if (presences.isEmpty()) {
+            return serviceDiscoveryManager.supportsFeature(jid, NAMESPACE_0);
+        }
+
+        SmackException.NoResponseException noResponseException = null;
+        for (Presence presence : presences) {
+            Jid resource = presence.getFrom();
+            // A single client must not hide that the others support it.
+            try {
+                if (serviceDiscoveryManager.supportsFeature(resource, NAMESPACE_0)) {
+                    return true;
+                }
+            } catch (XMPPException.XMPPErrorException e) {
+                LOGGER.log(Level.FINE, resource + " refuses to tell its features", e);
+            } catch (SmackException.NoResponseException e) {
+                noResponseException = e;
+            }
+        }
+
+        if (noResponseException != null) {
+            throw noResponseException;
+        }
+        return false;
     }
 
     /**
-     * Determine, whether a contact announces support for XEP-0374: OpenPGP for XMPP: Instant Messaging.
+     * Determine, whether a contact announces support for XEP-0374: OpenPGP for XMPP: Instant Messaging. See
+     * {@link #contactSupportsOxInstantMessaging(BareJid)}.
      *
      * @param contact {@link OpenPgpContact} in question.
      * @return true if contact announces support, otherwise false.
      *
-     * @throws XMPPException.XMPPErrorException in case of an XMPP protocol error
+     * @throws XMPPException.XMPPErrorException if there is no available resource, and the contact responds with an error
      * @throws SmackException.NotConnectedException if we are not connected
      * @throws InterruptedException if the thread is interrupted
-     * @throws SmackException.NoResponseException if the server doesn't respond
+     * @throws SmackException.NoResponseException if there is no response from one of the resources, and none of the others
+     * announces support
      */
     public boolean contactSupportsOxInstantMessaging(OpenPgpContact contact)
             throws XMPPException.XMPPErrorException, SmackException.NotConnectedException, InterruptedException,
