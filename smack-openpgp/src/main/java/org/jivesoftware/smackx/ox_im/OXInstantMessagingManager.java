@@ -33,6 +33,7 @@ import org.jivesoftware.smack.chat2.ChatManager;
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.MessageBuilder;
+import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
@@ -257,7 +258,7 @@ public final class OXInstantMessagingManager extends Manager {
      * @throws PGPException in case something goes wrong during encryption
      * @throws IOException IO is dangerous (we need to read keys)
      */
-    public EncryptionResult addOxMessage(MessageBuilder messageBuilder, OpenPgpContact contact, List<ExtensionElement> payload)
+    public EncryptionResult addOxMessage(MessageBuilder messageBuilder, OpenPgpContact contact, List<? extends XmlElement> payload)
             throws SmackException.NotLoggedInException, PGPException, IOException {
         return addOxMessage(messageBuilder, Collections.singleton(contact), payload);
     }
@@ -275,7 +276,7 @@ public final class OXInstantMessagingManager extends Manager {
      * @throws PGPException in case something goes wrong during encryption
      * @throws IOException IO is dangerous (we need to read keys)
      */
-    public EncryptionResult addOxMessage(MessageBuilder messageBuilder, Set<OpenPgpContact> recipients, List<ExtensionElement> payload)
+    public EncryptionResult addOxMessage(MessageBuilder messageBuilder, Set<OpenPgpContact> recipients, List<? extends XmlElement> payload)
             throws SmackException.NotLoggedInException, IOException, PGPException {
 
         OpenPgpElementAndMetadata openPgpElementAndMetadata = signAndEncrypt(recipients, payload);
@@ -303,7 +304,7 @@ public final class OXInstantMessagingManager extends Manager {
      * @throws IOException IO is dangerous (we need to read keys)
      * @throws PGPException in case encryption goes wrong
      */
-    public OpenPgpElementAndMetadata signAndEncrypt(Set<OpenPgpContact> contacts, List<ExtensionElement> payload)
+    public OpenPgpElementAndMetadata signAndEncrypt(Set<OpenPgpContact> contacts, List<? extends XmlElement> payload)
             throws SmackException.NotLoggedInException, IOException, PGPException {
 
         Set<Jid> jids = new HashSet<>();

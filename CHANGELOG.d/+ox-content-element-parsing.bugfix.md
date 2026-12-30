@@ -1,0 +1,1 @@
+Received OpenPGP for XMPP (XEP-0373) messages are no longer lost or truncated if their payload contains elements unknown to Smack, chat states, whitespace between the elements, or a `<body/>` in the `jabber:server` namespace. Elements like chat states can now also be put into the payload of sent messages.

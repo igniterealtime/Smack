@@ -30,7 +30,6 @@ import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.util.MultiMap;
 import org.jivesoftware.smack.util.Objects;
-import org.jivesoftware.smack.util.PacketUtil;
 import org.jivesoftware.smack.util.XmlStringBuilder;
 
 import org.jxmpp.jid.Jid;
@@ -54,11 +53,11 @@ public abstract class OpenPgpContentElement implements ExtensionElement {
 
     private String timestampString;
 
-    protected OpenPgpContentElement(Set<? extends Jid> to, Date timestamp, List<ExtensionElement> payload) {
+    protected OpenPgpContentElement(Set<? extends Jid> to, Date timestamp, List<? extends XmlElement> payload) {
         this.to = to;
         this.timestamp = Objects.requireNonNull(timestamp);
         this.payload = new MultiMap<>();
-        for (ExtensionElement e : payload) {
+        for (XmlElement e : payload) {
             this.payload.put(e.getQName(), e);
         }
     }
@@ -111,14 +110,21 @@ public abstract class OpenPgpContentElement implements ExtensionElement {
     /**
      * Returns the first extension of this stanza that has the given namespace.
      * <p>
-     * When possible, use {@link #getExtension(String, String)} instead.
+     * When possible, use {@link #getExtension(String, String)} instead. Elements which do not implement
+     * {@link ExtensionElement}, for example chat states, are not returned by this method, use {@link #getExtensions()}
+     * to retrieve those.
      * </p>
      *
      * @param namespace the namespace of the extension that is desired.
      * @return the stanza extension with the given namespace.
      */
     public ExtensionElement getExtension(String namespace) {
-        return PacketUtil.extensionElementFrom(getExtensions(), null, namespace);
+        for (XmlElement element : getExtensions()) {
+            if (element instanceof ExtensionElement && element.getNamespace().equals(namespace)) {
+                return (ExtensionElement) element;
+            }
+        }
+        return null;
     }
 
     /**
@@ -126,6 +132,10 @@ public abstract class OpenPgpContentElement implements ExtensionElement {
      * namespace, or <code>null</code> if it doesn't exist. If the provided elementName is null,
      * only the namespace is matched. Extensions are
      * are arbitrary XML elements in standard XMPP stanzas.
+     * <p>
+     * Elements which do not implement {@link ExtensionElement}, for example chat states, are not returned by this
+     * method, use {@link #getExtensions(String, String)} to retrieve those.
+     * </p>
      *
      * @param elementName the XML element name of the extension. (May be null)
      * @param namespace the XML element namespace of the extension.
@@ -142,7 +152,7 @@ public abstract class OpenPgpContentElement implements ExtensionElement {
         synchronized (payload) {
             packetExtension = payload.getFirst(key);
         }
-        if (packetExtension == null) {
+        if (!(packetExtension instanceof ExtensionElement)) {
             return null;
         }
         return (PE) packetExtension;

@@ -26,19 +26,24 @@ import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-import org.jivesoftware.smack.packet.ExtensionElement;
+import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.StreamOpen;
+import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.parsing.SmackParsingException;
+import org.jivesoftware.smack.provider.BodyElementProvider;
 import org.jivesoftware.smack.provider.ExtensionElementProvider;
 import org.jivesoftware.smack.provider.ProviderManager;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.util.ParserUtils;
+import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.ox.element.CryptElement;
 import org.jivesoftware.smackx.ox.element.EncryptedOpenPgpContentElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpContentElement;
+import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 
@@ -55,6 +60,8 @@ public abstract class OpenPgpContentElementProvider<O extends OpenPgpContentElem
 
     private static final Logger LOGGER = Logger.getLogger(OpenPgpContentElementProvider.class.getName());
 
+    private static final BodyElementProvider BODY_ELEMENT_PROVIDER = new BodyElementProvider();
+
     public static OpenPgpContentElement parseOpenPgpContentElement(String element)
             throws XmlPullParserException, IOException {
         XmlPullParser parser = PacketParserUtils.getParserFor(element);
@@ -64,6 +71,10 @@ public abstract class OpenPgpContentElementProvider<O extends OpenPgpContentElem
     public static OpenPgpContentElement parseOpenPgpContentElement(XmlPullParser parser)
             throws  XmlPullParserException {
         try {
+            if (!OpenPgpElement.NAMESPACE.equals(parser.getNamespace())) {
+                throw new XmlPullParserException("Expected an element in the namespace " + OpenPgpElement.NAMESPACE
+                        + ", but got " + parser.getNamespace());
+            }
             switch (parser.getName()) {
                 case SigncryptElement.ELEMENT:
                     return SigncryptElementProvider.INSTANCE.parse(parser);
@@ -74,8 +85,8 @@ public abstract class OpenPgpContentElementProvider<O extends OpenPgpContentElem
                 default: throw new XmlPullParserException("Expected <crypt/>, <sign/> or <signcrypt/> element, " +
                         "but got neither of them.");
             }
-        } catch (Exception e) {
-            throw new XmlPullParserException(e.getMessage());
+        } catch (IOException | SmackParsingException | RuntimeException e) {
+            throw new XmlPullParserException(e);
         }
     }
 
@@ -88,22 +99,21 @@ public abstract class OpenPgpContentElementProvider<O extends OpenPgpContentElem
         Set<Jid> to = new HashSet<>();
         Date timestamp = null;
         String rpad = null;
-        List<ExtensionElement> payload = new ArrayList<>();
+        List<XmlElement> payload = new ArrayList<>();
 
-        outerloop: while (true) {
-            XmlPullParser.Event tag = parser.next();
-            String name = parser.getName();
-            switch (tag) {
-                case START_ELEMENT:
-                    switch (name) {
-
+        while (true) {
+            XmlPullParser.Event event = parser.next();
+            if (event == XmlPullParser.Event.START_ELEMENT) {
+                int childDepth = parser.getDepth();
+                if (OpenPgpElement.NAMESPACE.equals(parser.getNamespace())) {
+                    switch (parser.getName()) {
                         case OpenPgpContentElement.ELEM_TIME:
-                            String stamp = parser.getAttributeValue("", OpenPgpContentElement.ATTR_STAMP);
+                            String stamp = getRequiredAttribute(parser, OpenPgpContentElement.ATTR_STAMP);
                             timestamp = ParserUtils.getDateFromXep82String(stamp);
                             break;
 
                         case OpenPgpContentElement.ELEM_TO:
-                            String jid = parser.getAttributeValue("", OpenPgpContentElement.ATTR_JID);
+                            String jid = getRequiredAttribute(parser, OpenPgpContentElement.ATTR_JID);
                             to.add(JidCreate.bareFrom(jid));
                             break;
 
@@ -112,59 +122,66 @@ public abstract class OpenPgpContentElementProvider<O extends OpenPgpContentElem
                             break;
 
                         case OpenPgpContentElement.ELEM_PAYLOAD:
-                            innerloop: while (true) {
-                                XmlPullParser.Event ptag = parser.next();
-                                String pname = parser.getName();
-                                String pns = parser.getNamespace();
-                                switch (ptag) {
-                                    case START_ELEMENT:
-                                        var provider = ProviderManager.getExtensionProvider(pname, pns);
-                                        if (provider == null) {
-                                            // Not logged at a higher level, as the sender chooses the number of
-                                            // those elements.
-                                            LOGGER.log(Level.FINE, "No provider found for " + pname + " " + pns);
-                                            continue innerloop;
-                                        }
-                                        payload.add(provider.parse(parser));
-                                        break;
-
-                                    case END_ELEMENT:
-                                        break innerloop;
-
-                                    default:
-                                        // Catch all for incomplete switch (MissingCasesInEnumSwitch) statement.
-                                        break;
-                                }
-                            }
+                            parsePayload(parser, childDepth, payload);
                             break;
                     }
-                    break;
-
-                case END_ELEMENT:
-                    switch (name) {
-                        case CryptElement.ELEMENT:
-                        case SigncryptElement.ELEMENT:
-                        case SignElement.ELEMENT:
-                            break outerloop;
-                    }
-                    break;
-
-                default:
-                    // Catch all for incomplete switch (MissingCasesInEnumSwitch) statement.
-                    break;
+                }
+                ParserUtils.forwardToEndTagOfDepth(parser, childDepth);
+            } else if (event == XmlPullParser.Event.END_ELEMENT && parser.getDepth() == initialDepth) {
+                break;
             }
         }
 
         return new OpenPgpContentElementData(to, timestamp, rpad, payload);
     }
 
+    private static void parsePayload(XmlPullParser parser, int payloadDepth, List<XmlElement> payload)
+            throws XmlPullParserException, IOException, SmackParsingException {
+        while (true) {
+            XmlPullParser.Event event = parser.next();
+            if (event == XmlPullParser.Event.START_ELEMENT) {
+                String name = parser.getName();
+                String namespace = parser.getNamespace();
+
+                // Not every provider returns an ExtensionElement, even if the return type of getExtensionProvider()
+                // claims so.
+                final ExtensionElementProvider<?> provider;
+                if (Message.Body.ELEMENT.equals(name) && StreamOpen.SERVER_NAMESPACE.equals(namespace)) {
+                    // XEP-0374 § 2.2: Recipients must accept the body in both namespaces.
+                    provider = BODY_ELEMENT_PROVIDER;
+                } else {
+                    provider = ProviderManager.getExtensionProvider(name, namespace);
+                }
+
+                if (provider != null) {
+                    payload.add(provider.parse(parser));
+                } else {
+                    // Not logged at a higher level, as the sender chooses the number of those elements.
+                    LOGGER.log(Level.FINE, "No provider found for " + name + " " + namespace);
+                    ParserUtils.forwardToEndTagOfDepth(parser, payloadDepth + 1);
+                }
+            } else if (event == XmlPullParser.Event.END_ELEMENT && parser.getDepth() == payloadDepth) {
+                return;
+            }
+        }
+    }
+
+    private static String getRequiredAttribute(XmlPullParser parser, String attributeName)
+            throws SmackParsingException.RequiredAttributeMissingException {
+        String value = parser.getAttributeValue("", attributeName);
+        if (StringUtils.isNullOrEmpty(value)) {
+            throw new SmackParsingException.RequiredAttributeMissingException(attributeName);
+        }
+        return value;
+    }
+
     protected static final class OpenPgpContentElementData {
         final Set<Jid> to;
         final Date timestamp;
         final String rpad;
-        final List<ExtensionElement> payload;
+        final List<XmlElement> payload;
 
-        private OpenPgpContentElementData(Set<Jid> to, Date timestamp, String rpad, List<ExtensionElement> payload) {
+        private OpenPgpContentElementData(Set<Jid> to, Date timestamp, String rpad, List<XmlElement> payload) {
             this.to = to;
             this.timestamp = timestamp;
             this.rpad = rpad;
