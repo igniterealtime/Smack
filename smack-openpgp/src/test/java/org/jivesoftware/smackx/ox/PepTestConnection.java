@@ -54,6 +54,11 @@ final class PepTestConnection extends DummyConnection {
      */
     final Map<String, String> errors = new HashMap<>();
 
+    /**
+     * Is run before the items of a node are returned, may be <code>null</code>.
+     */
+    Runnable beforeItems;
+
     private final Map<String, String> accessModels = new HashMap<>();
 
     private final List<String> requests = new ArrayList<>();
@@ -147,6 +152,9 @@ final class PepTestConnection extends DummyConnection {
             return "";
         } else if (xml.contains("<items ")) {
             requests.add("items " + node);
+            if (beforeItems != null) {
+                beforeItems.run();
+            }
             if (errors.containsKey(node)) {
                 return errors.get(node);
             }

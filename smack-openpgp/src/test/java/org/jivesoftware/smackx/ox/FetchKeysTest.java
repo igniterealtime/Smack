@@ -16,19 +16,27 @@
  */
 package org.jivesoftware.smackx.ox;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
+import java.text.ParseException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPException;
@@ -45,10 +53,15 @@ import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
+import org.jxmpp.util.XmppDateTime;
+import org.pgpainless.PGPainless;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
+import org.pgpainless.key.protection.SecretKeyRingProtector;
 
 /**
  * Tests which keys of a contact are fetched.
@@ -93,6 +106,35 @@ public class FetchKeysTest extends SmackTestSuite {
         assertEquals(Collections.singleton(fingerprint), alice.getUnfetchableKeys().keySet());
     }
 
+    /**
+     * The first key can not be used, but this must not affect the second one.
+     *
+     * @throws SmackException if the test fails.
+     * @throws XMPPException if the test fails.
+     * @throws InterruptedException if the test fails.
+     * @throws IOException if the test fails.
+     * @throws PGPException if the test fails.
+     */
+    @Test
+    public void nodeWithoutKeyTest() throws SmackException, XMPPException, InterruptedException, IOException,
+                    PGPException {
+        OpenPgpV4Fingerprint otherFingerprint = new OpenPgpV4Fingerprint("0000000000000000000000000000000000000001");
+        for (String content : new String[] { "", "<data/>", "<data>!!!</data>" }) {
+            announce(DATE, otherFingerprint, fingerprint);
+            connection.nodes.put(PepTestConnection.PUBLIC_KEYS + ":" + otherFingerprint,
+                            "<item id='1'><pubkey xmlns='urn:xmpp:openpgp:0'>" + content + "</pubkey></item>");
+            publish(fingerprint, key.toCertificate());
+
+            alice = new OpenPgpContact(ALICE, store);
+            alice.updateKeys(connection);
+
+            assertKeyRequests(otherFingerprint, fingerprint);
+            assertEquals(Collections.singleton(otherFingerprint), alice.getUnfetchableKeys().keySet());
+            assertEquals(1, alice.getAnnouncedPublicKeys().size());
+            store.deletePublicKeyRing(ALICE, fingerprint);
+        }
+    }
+
     @Test
     public void announcedSubkeyTest() throws IOException, PGPException, MissingUserIdOnKeyException {
         store.importPublicKey(ALICE, key.toCertificate());
@@ -107,6 +149,180 @@ public class FetchKeysTest extends SmackTestSuite {
         store.setAnnouncedFingerprintsOf(ALICE, announcedFingerprints);
         assertEquals(1, alice.getAnnouncedPublicKeys().size());
         assertTrue(alice.getAnnouncedPublicKeys().contains(fingerprint.getKeyId()));
+    }
+
+    /**
+     * The date is determined by the clock of the contact, which may be behind or ahead of the local one.
+     *
+     * @param date the date of the first version.
+     * @param newDate the date of the second version.
+     * @throws SmackException if the test fails.
+     * @throws XMPPException if the test fails.
+     * @throws InterruptedException if the test fails.
+     * @throws IOException if the test fails.
+     * @throws PGPException if the test fails.
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "2020-01-01T00:00:00.000Z, 2020-01-01T00:00:00.001Z",
+        "2100-01-01T00:00:00.000Z, 2100-01-01T00:00:01.000+01:00",
+        // For example, because the clock was corrected.
+        "2020-01-02T00:00:00.000Z, 2020-01-01T00:00:00.000Z",
+    })
+    public void newVersionIsFetchedOnceTest(String date, String newDate) throws SmackException, XMPPException,
+                    InterruptedException, IOException, PGPException {
+        announce(date, fingerprint);
+        publish(fingerprint, key.toCertificate());
+        alice.updateKeys(connection);
+        assertKeyRequests(fingerprint);
+        assertEquals(1, alice.getAnnouncedPublicKeys().size());
+
+        alice.updateKeys(connection);
+        assertKeyRequests();
+
+        // The dates also have to be the same after they were read from the file.
+        store = new FileBasedOpenPgpStore(directory.toFile());
+        alice = store.getOpenPgpContact(ALICE);
+        alice.updateKeys(connection);
+        assertKeyRequests();
+
+        PGPSecretKeyRing revokedKey = PGPainless.modifyKeyRing(key).revoke(SecretKeyRingProtector.unprotectedKeys()).done();
+        announce(newDate, fingerprint);
+        publish(fingerprint, revokedKey.toCertificate());
+        alice.updateKeys(connection);
+        assertKeyRequests(fingerprint);
+        assertArrayEquals(revokedKey.toCertificate().getEncoded(), store.getPublicKeysOf(ALICE).getEncoded());
+
+        alice.updateKeys(connection);
+        assertKeyRequests();
+    }
+
+    /**
+     * Smack 4.5.1 stored the local time of the request, also if the key could not be imported.
+     *
+     * @throws SmackException if the test fails.
+     * @throws XMPPException if the test fails.
+     * @throws InterruptedException if the test fails.
+     * @throws IOException if the test fails.
+     * @throws PGPException if the test fails.
+     * @throws ParseException if the test fails.
+     */
+    @Test
+    public void localFetchDateIsIgnoredTest() throws SmackException, XMPPException, InterruptedException, IOException,
+                    PGPException, ParseException {
+        announce(DATE, fingerprint);
+        publish(fingerprint, key.toCertificate());
+        for (Date fetchDate : new Date[] { new Date(), XmppDateTime.parseDate(DATE) }) {
+            store.setPublicKeyFetchDates(ALICE, Collections.singletonMap(fingerprint, fetchDate));
+            alice.updateKeys(connection);
+            assertKeyRequests(fingerprint);
+            assertEquals(1, alice.getAnnouncedPublicKeys().size());
+            store.deletePublicKeyRing(ALICE, fingerprint);
+        }
+    }
+
+    @Test
+    public void failedKeyIsRequestedAgainTest() throws SmackException, XMPPException, InterruptedException, IOException,
+                    PGPException {
+        String node = PepTestConnection.PUBLIC_KEYS + ":" + fingerprint;
+        String dates = "2026-01-0%dT00:00:00.000Z";
+        int day = 1;
+        for (boolean isRetryAfterDelay : new boolean[] { false, true }) {
+            // The key is malformed, the node is empty, and the server returns an error.
+            for (int i = 0; i < 3; i++) {
+                alice.retryDelayNanos = Long.MAX_VALUE;
+                announce(String.format(dates, day), fingerprint);
+                if (i == 0) {
+                    publish(fingerprint, new byte[] { 1, 2, 3 });
+                } else {
+                    connection.nodes.put(node, "");
+                }
+                if (i == 2) {
+                    connection.errors.put(node, "remote-server-timeout");
+                }
+
+                alice.updateKeys(connection);
+                assertKeyRequests(fingerprint);
+                assertEquals(Collections.singleton(fingerprint), alice.getUnfetchableKeys().keySet());
+                assertTrue(store.getPublicKeyFetchDates(ALICE).isEmpty());
+
+                connection.errors.clear();
+                publish(fingerprint, key.toCertificate());
+                alice.updateKeys(connection);
+                assertKeyRequests();
+                assertEquals(Collections.singleton(fingerprint), alice.getUnfetchableKeys().keySet());
+
+                if (isRetryAfterDelay) {
+                    alice.retryDelayNanos = 0;
+                } else {
+                    day++;
+                    announce(String.format(dates, day), fingerprint);
+                }
+                alice.updateKeys(connection);
+                assertKeyRequests(fingerprint);
+                assertTrue(alice.getUnfetchableKeys().isEmpty());
+                assertEquals(1, alice.getAnnouncedPublicKeys().size());
+
+                store.deletePublicKeyRing(ALICE, fingerprint);
+                store.setPublicKeyFetchDates(ALICE, null);
+            }
+        }
+    }
+
+    @Test
+    public void withdrawnKeyIsNoLongerUnfetchableTest() throws SmackException, XMPPException, InterruptedException,
+                    IOException {
+        announce(DATE, fingerprint);
+        alice.updateKeys(connection);
+        assertEquals(Collections.singleton(fingerprint), alice.getUnfetchableKeys().keySet());
+
+        announce(DATE);
+        alice.updateKeys(connection);
+        assertTrue(alice.getUnfetchableKeys().isEmpty());
+    }
+
+    /**
+     * The keys of a contact can be updated because of a message and a PubSub event at the same time.
+     *
+     * @throws SmackException if the test fails.
+     * @throws XMPPException if the test fails.
+     * @throws InterruptedException if the test fails.
+     * @throws IOException if the test fails.
+     */
+    @Test
+    public void fetchDatesOfOtherUpdateAreKeptTest() throws SmackException, XMPPException, InterruptedException,
+                    IOException {
+        OpenPgpV4Fingerprint otherFingerprint = new OpenPgpV4Fingerprint("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
+        announce(DATE, fingerprint);
+        publish(fingerprint, key.toCertificate());
+        connection.beforeItems = () -> {
+            try {
+                store.setPublicKeyFetchDates(ALICE, Collections.singletonMap(otherFingerprint, new Date(0)));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        };
+
+        alice.updateKeys(connection);
+
+        Set<OpenPgpV4Fingerprint> expected = new HashSet<>(Arrays.asList(fingerprint, otherFingerprint));
+        assertEquals(expected, store.getPublicKeyFetchDates(ALICE).keySet());
+    }
+
+    /**
+     * Assert which keys were requested since this method was called the last time.
+     *
+     * @param fingerprints the fingerprints of the keys.
+     */
+    private void assertKeyRequests(OpenPgpV4Fingerprint... fingerprints) {
+        List<String> expected = new ArrayList<>();
+        expected.add("items " + PepTestConnection.PUBLIC_KEYS);
+        for (OpenPgpV4Fingerprint fingerprint : fingerprints) {
+            expected.add("items " + PepTestConnection.PUBLIC_KEYS + ":" + fingerprint);
+        }
+        List<String> requests = connection.takeRequests();
+        requests.removeIf(request -> !request.startsWith("items "));
+        assertEquals(expected, requests);
     }
 
     private void announce(String date, OpenPgpV4Fingerprint... fingerprints) {

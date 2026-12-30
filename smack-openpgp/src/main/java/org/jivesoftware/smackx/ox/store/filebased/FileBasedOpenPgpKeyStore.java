@@ -53,7 +53,7 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  *     <userjid@server.tld>/
  *         pubring.pkr      // public keys of the user/contact
  *         secring.skr      // secret keys of the user
- *         keyFetchDates.list  // date of the last time we fetched the users keys
+ *         keyFetchDates.list  // announced dates of the fetched versions of the users keys
  * }
  * </pre>
  */
@@ -65,7 +65,8 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
     /**
      * Smack 4.5.0 and older stored the dates in "fetchDates.list". But they ignored new versions of known keys, for example
      * a revocation, after they had been fetched. As the dates are not taken over from the old file, all keys are fetched
-     * once again.
+     * once again. Smack 4.5.1 stored the local time of the request in the present file. Those dates do not match the announced
+     * ones, which has the same effect.
      */
     private static final String FETCH_DATES = "keyFetchDates.list";
 
