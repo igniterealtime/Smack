@@ -18,6 +18,7 @@ package org.jivesoftware.smackx.pubsub.provider;
 
 import java.io.IOException;
 
+import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.parsing.SmackParsingException;
 import org.jivesoftware.smack.provider.ExtensionElementProvider;
@@ -57,14 +58,16 @@ public class ItemProvider extends ExtensionElementProvider<Item>  {
                 String payloadElemName = parser.getName();
                 String payloadNS = parser.getNamespace();
 
-                var extensionProvider = ProviderManager.getExtensionProvider(payloadElemName, payloadNS);
+                // Not every registered provider returns an ExtensionElement, some just return an XmlElement.
+                ExtensionElementProvider<? extends XmlElement> extensionProvider = ProviderManager.getExtensionProvider(payloadElemName, payloadNS);
                 if (extensionProvider == null) {
                     // TODO: Should we use StandardExtensionElement in this case? And probably remove SimplePayload all together.
                     CharSequence payloadText = PacketParserUtils.parseElement(parser, true);
                     return new PayloadItem<>(itemNamespace, id, node, new SimplePayload(payloadText.toString()));
                 }
                 else {
-                    return new PayloadItem<>(itemNamespace, id, node, extensionProvider.parse(parser));
+                    XmlElement payload = extensionProvider.parse(parser);
+                    return new PayloadItem<>(itemNamespace, id, node, payload);
                 }
             case END_ELEMENT:
                 return new Item(itemNamespace, id, node);
