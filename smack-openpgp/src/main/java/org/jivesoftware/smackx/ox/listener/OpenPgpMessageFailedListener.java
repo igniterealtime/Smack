@@ -123,8 +123,8 @@ public interface OpenPgpMessageFailedListener {
         CONTENT_DOES_NOT_MATCH_STATE,
 
         /**
-         * The message is signed by the sender, but the recipient of the stanza is not among the signed recipients. For example,
-         * someone may have forwarded a message to us that was sent to someone else.
+         * The message is signed by the sender, but our own bare JID is not among the signed recipients, or the recipient of the
+         * stanza is not. For example, someone may have forwarded a message to us that was sent to someone else.
          */
         NOT_ADDRESSED_TO_US,
 

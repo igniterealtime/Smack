@@ -262,10 +262,18 @@ public class OpenPgpProviderInjectionTest extends SmackTestSuite {
         OpenPgpMessage messageForCarol = verified(OpenPgpMessage.State.signcrypt, signcrypt(CAROL, "Hello World!"));
         assertIsIgnored(BOB, messageForCarol, Reason.NOT_ADDRESSED_TO_US, false);
         assertIsIgnored(null, messageForCarol, Reason.NOT_ADDRESSED_TO_US, false);
+        // The recipient of the stanza is not protected.
+        assertIsIgnored(CAROL, messageForCarol, Reason.NOT_ADDRESSED_TO_US, false);
 
         OpenPgpMessage message = verified(OpenPgpMessage.State.signcrypt, signcrypt(BOB, "Hello World!"));
         assertIsReceived(null, message);
         assertIsReceived(connection.getUser(), message);
+        assertIsIgnored(CAROL, message, Reason.NOT_ADDRESSED_TO_US, false);
+
+        OpenPgpMessage messageForBoth = verified(OpenPgpMessage.State.signcrypt,
+                        signcrypt(BOB, "Hello World!").replace("<time ", "<to jid='" + CAROL + "'/><time "));
+        assertIsReceived(BOB, messageForBoth);
+        assertIsReceived(CAROL, messageForBoth);
     }
 
     @Test

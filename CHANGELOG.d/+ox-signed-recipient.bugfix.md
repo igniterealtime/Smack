@@ -1,0 +1,1 @@
+Only accept a signed OpenPGP message if our own JID is among its signed recipients. Previously it was sufficient that the recipient of the stanza was among them. Hence messages that are sent to an alias of the account are only accepted if the sender also signs the address of the account.

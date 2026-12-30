@@ -28,17 +28,20 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
+import org.jivesoftware.smackx.ox.element.OpenPgpContentElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.jxmpp.jid.impl.JidCreate;
 
 /**
  * Tests {@link OpenPgpMessage} and {@link OpenPgpSignatureInfo}.
@@ -68,6 +71,19 @@ public class OpenPgpMessageTest extends SmackTestSuite {
         assertTrue(message.isVerified());
         assertTrue(message.getOpenPgpContentElement() instanceof SignElement);
         assertSame(message.getOpenPgpContentElement(), message.getOpenPgpContentElement());
+    }
+
+    @Test
+    public void bareJidsOfRecipientsAreComparedTest() throws XmlPullParserException, IOException {
+        for (String recipient : Arrays.asList("bob@example.org", "bob@example.org/resource")) {
+            byte[] content = SIGN.replace("bob@example.org", recipient).getBytes(StandardCharsets.UTF_8);
+            OpenPgpContentElement contentElement = new OpenPgpMessage(content, OpenPgpMessage.State.sign,
+                            Collections.emptyList()).getOpenPgpContentElement();
+            assertTrue(contentElement.isAddressedTo(JidCreate.from("bob@example.org")));
+            assertTrue(contentElement.isAddressedTo(JidCreate.from("bob@example.org/other")));
+            assertFalse(contentElement.isAddressedTo(JidCreate.from("carol@example.org")));
+            assertFalse(contentElement.isAddressedTo(JidCreate.from("example.org")));
+        }
     }
 
     @Test

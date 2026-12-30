@@ -32,6 +32,7 @@ import org.jivesoftware.smack.util.MultiMap;
 import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.XmlStringBuilder;
 
+import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.Jid;
 import org.jxmpp.util.XmppDateTime;
 
@@ -69,6 +70,23 @@ public abstract class OpenPgpContentElement implements ExtensionElement {
      */
     public final Set<? extends Jid> getTo() {
         return to;
+    }
+
+    /**
+     * Check if a user is one of the recipients. Only the bare JIDs are compared.
+     *
+     * @param jid the JID of the user.
+     * @return <code>true</code> if {@link #getTo()} contains the user.
+     * @since 4.6
+     */
+    public final boolean isAddressedTo(Jid jid) {
+        BareJid bareJid = jid.asBareJid();
+        for (Jid recipient : getTo()) {
+            if (recipient.asBareJid().equals(bareJid)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

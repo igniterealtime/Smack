@@ -391,21 +391,12 @@ public final class OXInstantMessagingManager extends Manager {
         }
 
         BareJid ourJid = openPgpManager.getJidOrThrow();
-        Set<? extends Jid> recipients = decrypted.getOpenPgpContentElement().getTo();
-        if (!sender.equals(ourJid) && !containsBareJid(recipients, ourJid)) {
+        OpenPgpContentElement contentElement = decrypted.getOpenPgpContentElement();
+        if (!sender.equals(ourJid) && !contentElement.isAddressedTo(ourJid)) {
             throw new OpenPgpException("The signed recipients of the message do not contain " + ourJid);
         }
 
         return decrypted;
-    }
-
-    private static boolean containsBareJid(Set<? extends Jid> jids, BareJid bareJid) {
-        for (Jid jid : jids) {
-            if (jid.asBareJid().equals(bareJid)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**

@@ -813,7 +813,7 @@ public final class OpenPgpManager extends Manager {
      * Decrypt and or verify an {@link OpenPgpElement} and return the decrypted {@link OpenPgpMessage}.
      * <p>
      * This method also returns messages which are not signed by the sender, or are addressed to someone else. It is up to the
-     * caller to check {@link OpenPgpMessage#isVerified()} and {@link OpenPgpContentElement#getTo()}.
+     * caller to check {@link OpenPgpMessage#isVerified()} and {@link OpenPgpContentElement#isAddressedTo(Jid)}.
      * </p>
      *
      * @param element {@link OpenPgpElement} containing the message.
@@ -946,6 +946,10 @@ public final class OpenPgpManager extends Manager {
     /**
      * Check the recipients of a signed message as required by XEP-0373 § 3.2. Otherwise the recipient of a message could forward
      * it to someone else, who would believe to be the intended recipient (Surreptitious Forwarding).
+     * <p>
+     * The recipient of the stanza is not sufficient, as it is not protected. Hence our own JID also has to be among the signed
+     * recipients.
+     * </p>
      *
      * @param message the message which contained the OpenPGP element.
      * @param ownJid our JID at the time the message was received.
@@ -953,17 +957,9 @@ public final class OpenPgpManager extends Manager {
      * @return <code>true</code> if the message can be accepted.
      */
     private static boolean isAddressedToUs(Message message, BareJid ownJid, OpenPgpContentElement contentElement) {
+        // A stanza without 'to' is addressed to our account, see RFC 6120 § 8.1.1.1.
         Jid outerTo = message.getTo();
-        if (outerTo == null) {
-            // A stanza without 'to' is addressed to our account, see RFC 6120 § 8.1.1.1.
-            outerTo = ownJid;
-        }
-        for (Jid to : contentElement.getTo()) {
-            if (to.asBareJid().equals(outerTo.asBareJid())) {
-                return true;
-            }
-        }
-        return false;
+        return contentElement.isAddressedTo(ownJid) && (outerTo == null || contentElement.isAddressedTo(outerTo));
     }
 
     private void reportFailure(EntityBareJid sender, Message message, Reason reason, OpenPgpMessage openPgpMessage,
