@@ -19,6 +19,7 @@ package org.jivesoftware.smackx.ox;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -37,9 +38,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.logging.Level;
 
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 
@@ -307,6 +310,105 @@ public class FetchKeysTest extends SmackTestSuite {
 
         Set<OpenPgpV4Fingerprint> expected = new HashSet<>(Arrays.asList(fingerprint, otherFingerprint));
         assertEquals(expected, store.getPublicKeyFetchDates(ALICE).keySet());
+    }
+
+    @Test
+    public void tooManyKeysTest() throws SmackException, XMPPException, InterruptedException, IOException {
+        announce(DATE, createFingerprints(32));
+        alice.updateKeys(connection);
+        assertEquals(33, connection.takeRequests().stream().filter(request -> request.startsWith("info ")).count());
+        assertEquals(32, store.getAnnouncedFingerprintsOf(ALICE).size());
+
+        // Neither fetch those keys, nor forget the ones that were announced before.
+        announce(DATE, createFingerprints(33));
+        assertThrows(IOException.class, () -> alice.updateKeys(connection));
+        assertKeyRequests();
+        assertEquals(32, store.getAnnouncedFingerprintsOf(ALICE).size());
+        assertEquals(32, alice.getUnfetchableKeys().size());
+    }
+
+    private static OpenPgpV4Fingerprint[] createFingerprints(int number) {
+        OpenPgpV4Fingerprint[] fingerprints = new OpenPgpV4Fingerprint[number];
+        for (int i = 0; i < number; i++) {
+            fingerprints[i] = new OpenPgpV4Fingerprint(String.format("%040X", i));
+        }
+        return fingerprints;
+    }
+
+    @Test
+    public void sizeOfKeyIsLimitedTest() throws SmackException, XMPPException, InterruptedException, IOException,
+                    PGPException {
+        byte[] certificate = key.toCertificate().getEncoded();
+        int maximumSize = 1024 * 1024 / 4 * 3;
+        announce("2026-01-01T00:00:00Z", fingerprint);
+        // Whatever follows the key is ignored.
+        publish(fingerprint, Arrays.copyOf(certificate, maximumSize + 1));
+        alice.updateKeys(connection);
+        assertEquals(Collections.singleton(fingerprint), alice.getUnfetchableKeys().keySet());
+        assertNull(store.getPublicKeysOf(ALICE));
+
+        announce("2026-01-02T00:00:00Z", fingerprint);
+        publish(fingerprint, Arrays.copyOf(certificate, maximumSize));
+        alice.updateKeys(connection);
+        assertTrue(alice.getUnfetchableKeys().isEmpty());
+        assertArrayEquals(certificate, store.getPublicKeysOf(ALICE).getEncoded());
+    }
+
+    @Test
+    public void durationOfUpdateIsLimitedTest() throws SmackException, XMPPException, InterruptedException, IOException,
+                    PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException {
+        PGPSecretKeyRing otherKey = store.generateKeyRing(ALICE);
+        OpenPgpV4Fingerprint otherFingerprint = new OpenPgpV4Fingerprint(otherKey);
+        announce(DATE, fingerprint, otherFingerprint);
+        publish(fingerprint, key.toCertificate());
+        publish(otherFingerprint, otherKey.toCertificate());
+
+        long maxUpdateNanos = alice.maxUpdateNanos;
+        connection.beforeItems = () -> alice.maxUpdateNanos = 0;
+        alice.updateKeys(connection);
+        assertNull(store.getPublicKeysOf(ALICE));
+
+        connection.takeRequests();
+        connection.beforeItems = () -> {
+            // The first request is the one for the list, and the second one is the one for the first key.
+            alice.maxUpdateNanos = alice.maxUpdateNanos == 0 ? maxUpdateNanos : 0;
+        };
+        alice.updateKeys(connection);
+        assertEquals(1, store.getPublicKeysOf(ALICE).size());
+
+        // The next update continues with the remaining key.
+        connection.takeRequests();
+        connection.beforeItems = null;
+        alice.maxUpdateNanos = maxUpdateNanos;
+        OpenPgpV4Fingerprint remainingFingerprint = store.getPublicKeyRing(ALICE, fingerprint) == null ? fingerprint : otherFingerprint;
+        alice.updateKeys(connection);
+        assertKeyRequests(remainingFingerprint);
+        assertEquals(2, store.getPublicKeysOf(ALICE).size());
+    }
+
+    /**
+     * The contact determines how many keys can not be fetched, and how often this happens.
+     *
+     * @throws SmackException if the test fails.
+     * @throws XMPPException if the test fails.
+     * @throws InterruptedException if the test fails.
+     * @throws IOException if the test fails.
+     */
+    @Test
+    public void unfetchableKeysAreNotLoggedAsWarningTest() throws SmackException, XMPPException, InterruptedException,
+                    IOException {
+        OpenPgpV4Fingerprint[] fingerprints = createFingerprints(4);
+        announce(DATE, fingerprints);
+        publish(fingerprints[1], new byte[] { 1, 2, 3 });
+        publish(fingerprints[2], key.toCertificate());
+        connection.nodes.put(PepTestConnection.PUBLIC_KEYS + ":" + fingerprints[3], "");
+        connection.errors.put(PepTestConnection.PUBLIC_KEYS + ":" + fingerprints[3], "forbidden");
+
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(OpenPgpContact.class, Level.INFO)) {
+            alice.updateKeys(connection);
+            assertEquals(4, alice.getUnfetchableKeys().size());
+            assertEquals(0, counter.getCount());
+        }
     }
 
     /**
