@@ -15,6 +15,6 @@
  * limitations under the License.
  */
 /**
- * Internal OpenPgpContentElement listeners for XEP-0373: OpenPGP for XMPP.
+ * Listeners for XEP-0373: OpenPGP for XMPP.
  */
 package org.jivesoftware.smackx.ox.listener;

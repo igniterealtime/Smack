@@ -24,6 +24,7 @@ import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+import org.jivesoftware.smackx.ox.listener.OpenPgpMessageFailedListener;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 
 import org.jxmpp.jid.BareJid;
@@ -78,8 +79,9 @@ public interface OpenPgpProvider {
      * Nobody has checked the {@link OpenPgpDecryptionRequest#getElement() element} before. In particular, it may not be valid
      * Base64. Only binary OpenPGP messages are valid, but not ones with an ASCII armor. Everything that can be caused by a sender
      * has to result in an {@link OpenPgpException}, or in a message without a verified signature. {@link OpenPgpManager} treats
-     * an unchecked exception, and <code>null</code>, as a defect of the provider. Likewise, do not log what is caused by a
-     * sender, except with a low level.
+     * an unchecked exception, and <code>null</code>, as a defect of the provider, see
+     * {@link OpenPgpMessageFailedListener.Reason#PROVIDER_ERROR}. Likewise, do not log what is caused by a sender, except with a
+     * low level.
      * </p>
      *
      * @param request the message that should be decrypted and/or verified.

@@ -1,0 +1,1 @@
+Add `OpenPgpMessageFailedListener`, which is notified about received OpenPGP messages that are not accepted, together with the reason. Use `OpenPgpManager.addOpenPgpMessageFailedListener()` to register it. Once there is such a listener, those messages are no longer logged. Without one, there is now also a warning for valid messages that nobody listens for.

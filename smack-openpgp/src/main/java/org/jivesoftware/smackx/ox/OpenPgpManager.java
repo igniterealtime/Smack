@@ -69,6 +69,8 @@ import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.exception.NoBackupFoundException;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.listener.CryptElementReceivedListener;
+import org.jivesoftware.smackx.ox.listener.OpenPgpMessageFailedListener;
+import org.jivesoftware.smackx.ox.listener.OpenPgpMessageFailedListener.Reason;
 import org.jivesoftware.smackx.ox.listener.SignElementReceivedListener;
 import org.jivesoftware.smackx.ox.listener.SigncryptElementReceivedListener;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
@@ -121,6 +123,11 @@ import org.pgpainless.key.protection.SecretKeyRingProtector;
  * }
  * </pre>
  *
+ * An application may also use its own {@link OpenPgpProvider}, which does not need to have a store. Sending and receiving messages
+ * works without one. But the methods that manage keys, for example {@link #announceSupportAndPublish()} and
+ * {@link #getOpenPgpContact(EntityBareJid)}, then throw an {@link IllegalStateException}. The following applies to providers with a
+ * store.<br>
+ * <br>
  * It is also advised to register a custom {@link SecretKeyRingProtector} using
  * {@link OpenPgpStore#setKeyRingProtector(SecretKeyRingProtector)} in order to be able to handle password protected
  * secret keys.<br>
@@ -161,7 +168,10 @@ import org.pgpainless.key.protection.SecretKeyRingProtector;
  * messages of a group chat, carbon copies, and messages of an archive, is not processed. Use
  * {@link #decryptOpenPgpElement(OpenPgpElement, BareJid)} in this case, or
  * {@link OXInstantMessagingManager#decryptAndVerify(OpenPgpElement, BareJid)}, which also checks the signature and
- * the recipients.
+ * the recipients.<br>
+ * <br>
+ * Use {@link #addOpenPgpMessageFailedListener(OpenPgpMessageFailedListener)} to get notified about the messages that are ignored,
+ * for example because they can not be decrypted.
  *
  * <h2>Elements</h2>
  *
@@ -202,6 +212,7 @@ public final class OpenPgpManager extends Manager {
     private final Set<SigncryptElementReceivedListener> signcryptElementReceivedListeners = new CopyOnWriteArraySet<>();
     private final Set<SignElementReceivedListener> signElementReceivedListeners = new CopyOnWriteArraySet<>();
     private final Set<CryptElementReceivedListener> cryptElementReceivedListeners = new CopyOnWriteArraySet<>();
+    private final Set<OpenPgpMessageFailedListener> messageFailedListeners = new CopyOnWriteArraySet<>();
 
     private final PepEventListener<PublicKeysListElement> pepPublicKeyListElementListener = new PublicKeysListener();
 
@@ -829,31 +840,6 @@ public final class OpenPgpManager extends Manager {
         return decrypted;
     }
 
-    /**
-     * Check the recipients of a signed message as required by XEP-0373 § 3.2.
-     *
-     * @param message the message which contained the OpenPGP element.
-     * @param ownJid our JID at the time the message was received.
-     * @param contentElement the signed content element.
-     * @return the reason why the message must not be accepted, or <code>null</code> if it can be accepted.
-     */
-    private static String getReasonToRejectSignedMessage(Message message, BareJid ownJid,
-                    OpenPgpContentElement contentElement) {
-        // Otherwise the recipient of a message could forward it to someone else, who would believe to be the intended
-        // recipient (Surreptitious Forwarding).
-        Jid outerTo = message.getTo();
-        if (outerTo == null) {
-            // A stanza without 'to' is addressed to our account, see RFC 6120 § 8.1.1.1.
-            outerTo = ownJid;
-        }
-        for (Jid to : contentElement.getTo()) {
-            if (to.asBareJid().equals(outerTo.asBareJid())) {
-                return null;
-            }
-        }
-        return "Its signed recipients do not contain " + outerTo;
-    }
-
     private void incomingMessageListener(final Message message) {
         final EntityBareJid from = message.getFrom() != null ? message.getFrom().asEntityBareJidIfPossible() : null;
         if (from == null) {
@@ -864,7 +850,8 @@ public final class OpenPgpManager extends Manager {
         // The application may replace the provider while messages are waiting.
         final OpenPgpProvider provider = this.provider;
         if (provider == null) {
-            LOGGER.warning("Ignoring OpenPGP message from " + from + ", since no OpenPgpProvider is set");
+            asyncButOrdered.performAsyncButOrdered(from,
+                            () -> reportFailure(from, message, Reason.NO_PROVIDER, null, null));
             return;
         }
 
@@ -875,7 +862,8 @@ public final class OpenPgpManager extends Manager {
         final XMPPConnection connection = connection();
         final EntityFullJid ourJid = connection.getUser();
         if (ourJid == null) {
-            LOGGER.warning("Ignoring OpenPGP message from " + from + ", since our JID is not known");
+            asyncButOrdered.performAsyncButOrdered(from,
+                            () -> reportFailure(from, message, Reason.OWN_JID_UNKNOWN, null, null));
             return;
         }
         // The request also records when the message was received.
@@ -891,70 +879,103 @@ public final class OpenPgpManager extends Manager {
         try {
             decrypted = provider.decryptAndOrVerify(request);
         } catch (OpenPgpException e) {
-            // Everybody can send such messages, hence do not fill the log with stack traces.
-            LOGGER.log(Level.FINE, "Could not decrypt OpenPGP message", e);
-            LOGGER.warning("Ignoring OpenPGP message from " + from + ": It can not be decrypted");
+            reportFailure(from, message, Reason.DECRYPTION_FAILED, null, e);
             return;
         } catch (RuntimeException e) {
-            LOGGER.log(Level.WARNING, "Ignoring OpenPGP message from " + from + ": The OpenPgpProvider failed", e);
+            reportFailure(from, message, Reason.PROVIDER_ERROR, null, e);
             return;
         }
         if (decrypted == null) {
-            LOGGER.warning("Ignoring OpenPGP message from " + from + ": The OpenPgpProvider returned null");
+            reportFailure(from, message, Reason.PROVIDER_ERROR, null, null);
             return;
         }
 
         // The provider only returns the signatures that were made by a key of the sender. Note that the state is also
         // signcrypt or sign if the message was signed by someone else. Check this first, so that the content is only parsed if
         // it is from the sender.
-        if (decrypted.getState() != OpenPgpMessage.State.crypt && !decrypted.isVerified()) {
-            LOGGER.warning("Ignoring OpenPGP message from " + from + ": It is not signed by a key of the sender");
+        final boolean isSigned = decrypted.getState() != OpenPgpMessage.State.crypt;
+        if (isSigned && !decrypted.isVerified()) {
+            reportFailure(from, message, Reason.NOT_SIGNED_BY_SENDER, decrypted, null);
             return;
         }
 
         final OpenPgpContentElement contentElement;
         try {
             contentElement = decrypted.getOpenPgpContentElement();
+        } catch (OpenPgpMessage.ContentMismatchException e) {
+            reportFailure(from, message, Reason.CONTENT_DOES_NOT_MATCH_STATE, decrypted, e);
+            return;
         } catch (XmlPullParserException | IOException e) {
-            LOGGER.log(Level.FINE, "Invalid content of OpenPGP message", e);
-            LOGGER.warning("Ignoring OpenPGP message from " + from + ": Its content is invalid");
+            reportFailure(from, message, Reason.INVALID_CONTENT, decrypted, e);
             return;
         }
 
-        if (contentElement instanceof SigncryptElement || contentElement instanceof SignElement) {
-            String reason = getReasonToRejectSignedMessage(message, request.getOwnJid(), contentElement);
-            if (reason != null) {
-                LOGGER.warning("Ignoring OpenPGP message from " + from + ": " + reason);
-                return;
-            }
+        if (isSigned && !isAddressedToUs(message, request.getOwnJid(), contentElement)) {
+            reportFailure(from, message, Reason.NOT_ADDRESSED_TO_US, decrypted, null);
+            return;
         }
 
+        boolean hasListener = false;
         if (contentElement instanceof SigncryptElement) {
             for (SigncryptElementReceivedListener l : signcryptElementReceivedListeners) {
+                hasListener = true;
                 notifyListener(() -> l.signcryptElementReceived(from, message, (SigncryptElement) contentElement,
                         decrypted));
             }
-            return;
-        }
-
-        if (contentElement instanceof SignElement) {
+        } else if (contentElement instanceof SignElement) {
             for (SignElementReceivedListener l : signElementReceivedListeners) {
+                hasListener = true;
                 notifyListener(() -> l.signElementReceived(from, message, (SignElement) contentElement,
                         decrypted));
             }
-            return;
-        }
-
-        if (contentElement instanceof CryptElement) {
+        } else if (contentElement instanceof CryptElement) {
             for (CryptElementReceivedListener l : cryptElementReceivedListeners) {
+                hasListener = true;
                 notifyListener(() -> l.cryptElementReceived(from, message, (CryptElement) contentElement,
                         decrypted));
             }
-            return;
+        } else {
+            throw new AssertionError("Invalid element received: " + contentElement.getClass().getName());
         }
 
-        else {
-            throw new AssertionError("Invalid element received: " + contentElement.getClass().getName());
+        if (!hasListener) {
+            reportFailure(from, message, Reason.NO_LISTENER, decrypted, null);
+        }
+    }
+
+    /**
+     * Check the recipients of a signed message as required by XEP-0373 § 3.2. Otherwise the recipient of a message could forward
+     * it to someone else, who would believe to be the intended recipient (Surreptitious Forwarding).
+     *
+     * @param message the message which contained the OpenPGP element.
+     * @param ownJid our JID at the time the message was received.
+     * @param contentElement the signed content element.
+     * @return <code>true</code> if the message can be accepted.
+     */
+    private static boolean isAddressedToUs(Message message, BareJid ownJid, OpenPgpContentElement contentElement) {
+        Jid outerTo = message.getTo();
+        if (outerTo == null) {
+            // A stanza without 'to' is addressed to our account, see RFC 6120 § 8.1.1.1.
+            outerTo = ownJid;
+        }
+        for (Jid to : contentElement.getTo()) {
+            if (to.asBareJid().equals(outerTo.asBareJid())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void reportFailure(EntityBareJid sender, Message message, Reason reason, OpenPgpMessage openPgpMessage,
+                    Exception cause) {
+        if (messageFailedListeners.isEmpty()) {
+            // Nobody else would notice it. Everybody can send such messages, hence do not fill the log with stack traces.
+            LOGGER.log(Level.FINE, "Ignoring OpenPGP message from " + sender + ": " + reason, cause);
+            LOGGER.warning("Ignoring OpenPGP message from " + sender + ": " + reason);
+            return;
+        }
+        for (OpenPgpMessageFailedListener l : messageFailedListeners) {
+            notifyListener(() -> l.openPgpMessageFailed(sender, message, reason, openPgpMessage, cause));
         }
     }
 
@@ -1001,6 +1022,33 @@ public final class OpenPgpManager extends Manager {
     private static PubkeyElement createPubkeyElement(byte[] bytes, Date date) {
         String base64EncodedOpenPgpPubKey = Base64.encodeToString(bytes);
         return new PubkeyElement(new PubkeyElement.PubkeyDataElement(base64EncodedOpenPgpPubKey), date);
+    }
+
+    /**
+     * Add an {@link OpenPgpMessageFailedListener}. The listener gets notified about received OpenPGP messages which are not
+     * accepted, for example because they can not be decrypted. Such messages are only logged if there is no listener.
+     * <p>
+     * A listener that references the connection prevents that the connection is garbage collected. Use
+     * {@link #removeOpenPgpMessageFailedListener(OpenPgpMessageFailedListener)} once it is no longer required.
+     * </p>
+     *
+     * @param listener the listener to add.
+     * @return <code>true</code> if the listener was not already added.
+     * @since 4.6
+     */
+    public boolean addOpenPgpMessageFailedListener(OpenPgpMessageFailedListener listener) {
+        return messageFailedListeners.add(listener);
+    }
+
+    /**
+     * Remove an {@link OpenPgpMessageFailedListener}.
+     *
+     * @param listener the listener to remove.
+     * @return <code>true</code> if the listener was removed.
+     * @since 4.6
+     */
+    public boolean removeOpenPgpMessageFailedListener(OpenPgpMessageFailedListener listener) {
+        return messageFailedListeners.remove(listener);
     }
 
     /**

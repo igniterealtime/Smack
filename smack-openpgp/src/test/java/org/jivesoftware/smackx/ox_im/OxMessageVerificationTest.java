@@ -76,6 +76,7 @@ import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+import org.jivesoftware.smackx.ox.listener.OpenPgpMessageFailedListener.Reason;
 import org.jivesoftware.smackx.ox.listener.SigncryptElementReceivedListener;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
@@ -136,7 +137,37 @@ public class OxMessageVerificationTest extends SmackTestSuite {
 
     @Test
     public void messageSignedBySomeoneElseIsIgnored() throws Exception {
-        assertIsIgnored(messageFromAlice(mallory, bob.jid, bob.jid));
+        assertIsIgnored(messageFromAlice(mallory, bob.jid, bob.jid), Reason.NOT_SIGNED_BY_SENDER);
+    }
+
+    /**
+     * The application is told about the message, hence it is not logged.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void ignoredMessageIsReportedToListener() throws InterruptedException, IOException, PGPException {
+        BlockingQueue<Object> failures = new LinkedBlockingQueue<>();
+        bob.openPgpManager.addOpenPgpMessageFailedListener((sender, message, reason, openPgpMessage, cause) ->
+                        failures.addAll(Arrays.asList(sender, message, reason, openPgpMessage)));
+
+        Message forged = messageFromAlice(mallory, bob.jid, bob.jid);
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(OpenPgpManager.class, Level.ALL)) {
+            bob.connection.processStanza(forged);
+            assertEquals(alice.jid, failures.poll(30, TimeUnit.SECONDS));
+            assertEquals(forged, failures.poll(30, TimeUnit.SECONDS));
+            assertEquals(Reason.NOT_SIGNED_BY_SENDER, failures.poll(30, TimeUnit.SECONDS));
+            assertFalse(((OpenPgpMessage) failures.poll(30, TimeUnit.SECONDS)).isVerified());
+
+            // Once this message is received, the previous one is completely processed.
+            bob.connection.processStanza(messageFromAlice(alice, bob.jid, bob.jid));
+            assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+            assertTrue(receivedByBob.isEmpty());
+            assertTrue(failures.isEmpty());
+            assertEquals(0, counter.getCount());
+        }
     }
 
     /**
@@ -183,7 +214,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
                         });
         try {
             Message forged = message(alice, mallory, bob.jid, bob.jid, probe);
-            assertIsIgnored(forged);
+            assertIsIgnored(forged, Reason.NOT_SIGNED_BY_SENDER);
             assertEquals(0, parsedElements.get());
 
             OpenPgpMessage message = bob.openPgpManager.decryptOpenPgpElement(OpenPgpElement.fromStanza(forged),
@@ -228,7 +259,8 @@ public class OxMessageVerificationTest extends SmackTestSuite {
      */
     @Test
     public void messageForSomeoneElseIsIgnored() throws Exception {
-        assertIsIgnored(messageFromAlice(alice, JidCreate.entityBareFrom("carol@example.org"), bob.jid));
+        assertIsIgnored(messageFromAlice(alice, JidCreate.entityBareFrom("carol@example.org"), bob.jid),
+                        Reason.NOT_ADDRESSED_TO_US);
     }
 
     /**
@@ -453,7 +485,8 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     @Test
     public void contactOfApplicationIsUsed() throws InterruptedException, IOException, PGPException {
         Message message = message(mallory, mallory, bob.jid, bob.jid, BODY);
-        assertIsIgnored(message);
+        // Nobody answers the attempt to fetch the keys.
+        assertIsIgnored(message, Reason.DECRYPTION_FAILED);
 
         PGPPublicKeyRingCollection keys = mallory.self.getAnnouncedPublicKeys();
         for (boolean areAnnounced : new boolean[] { true, false }) {
@@ -495,7 +528,9 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         });
 
         Message message = messageFromAlice(alice, bob.jid, bob.jid);
-        bob.connection.processStanza(message);
+        List<LogRecord> records = assertIsIgnored(message, Reason.PROVIDER_ERROR);
+        assertInstanceOf(IllegalStateException.class, records.get(0).getThrown());
+
         bob.connection.processStanza(message);
         assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
         assertEquals(2, invocations.get());
@@ -593,7 +628,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     @Test
     public void unknownSignaturesDoNotCauseWarnings() throws InterruptedException, IOException, PGPException {
         try (LogRecordCounter warnings = LogRecordCounter.attachTo(PainlessOpenPgpProvider.class, Level.WARNING)) {
-            assertIsIgnored(messageFromAlice(mallory, bob.jid, bob.jid));
+            assertIsIgnored(messageFromAlice(mallory, bob.jid, bob.jid), Reason.NOT_SIGNED_BY_SENDER);
             assertEquals(0, warnings.getCount());
         }
     }
@@ -602,19 +637,17 @@ public class OxMessageVerificationTest extends SmackTestSuite {
      * There must be a single warning per message, as everybody can send such messages. The reason is logged at a lower level.
      *
      * @param message the message.
-     * @param reason the type of the exception that PainlessOpenPgpProvider had thrown.
+     * @param cause the type of the exception that PainlessOpenPgpProvider had thrown.
      * @throws InterruptedException if the thread is interrupted.
      */
-    private void assertIsNotDecrypted(Message message, Class<? extends Exception> reason) throws InterruptedException {
-        List<LogRecord> records = assertIsIgnored(message);
+    private void assertIsNotDecrypted(Message message, Class<? extends Exception> cause) throws InterruptedException {
+        List<LogRecord> records = assertIsIgnored(message, Reason.DECRYPTION_FAILED);
 
         assertInstanceOf(OpenPgpException.class, records.get(0).getThrown());
-        assertInstanceOf(reason, records.get(0).getThrown().getCause());
-        assertEquals("Ignoring OpenPGP message from alice@example.org: It can not be decrypted",
-                        records.get(1).getMessage());
+        assertInstanceOf(cause, records.get(0).getThrown().getCause());
     }
 
-    private List<LogRecord> assertIsIgnored(Message message) throws InterruptedException {
+    private List<LogRecord> assertIsIgnored(Message message, Reason reason) throws InterruptedException {
         List<LogRecord> records;
         try (LogRecordCounter counter = LogRecordCounter.attachTo(OpenPgpManager.class, Level.FINE)) {
             bob.connection.processStanza(message);
@@ -631,7 +664,9 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         for (LogRecord record : records.subList(0, records.size() - 1)) {
             assertEquals(Level.FINE, record.getLevel());
         }
-        assertNull(records.get(records.size() - 1).getThrown());
+        LogRecord warning = records.get(records.size() - 1);
+        assertNull(warning.getThrown());
+        assertEquals("Ignoring OpenPGP message from " + message.getFrom().asBareJid() + ": " + reason, warning.getMessage());
         return records;
     }
 
