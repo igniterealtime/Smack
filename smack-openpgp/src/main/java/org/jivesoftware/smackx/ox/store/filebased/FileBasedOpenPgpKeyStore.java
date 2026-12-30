@@ -19,11 +19,17 @@ package org.jivesoftware.smackx.ox.store.filebased;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.logging.Level;
 
-import org.jivesoftware.smack.util.CloseableUtil;
+import org.jivesoftware.smack.internal.AtomicFileWriter;
 import org.jivesoftware.smack.util.FileUtils;
 import org.jivesoftware.smack.util.Objects;
 
@@ -46,7 +52,7 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  * <basePath>/
  *     <userjid@server.tld>/
  *         pubring.pkr      // public keys of the user/contact
- *         secring.pkr      // secret keys of the user
+ *         secring.skr      // secret keys of the user
  *         keyFetchDates.list  // date of the last time we fetched the users keys
  * }
  * </pre>
@@ -63,6 +69,9 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
      */
     private static final String FETCH_DATES = "keyFetchDates.list";
 
+    private static final Set<PosixFilePermission> OWNER_PERMISSIONS = EnumSet.of(PosixFilePermission.OWNER_READ,
+            PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE);
+
     private final File basePath;
 
     public FileBasedOpenPgpKeyStore(File basePath) {
@@ -78,13 +87,7 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
             return;
         }
 
-        OutputStream outputStream = null;
-        try {
-            outputStream = FileUtils.prepareFileOutputStream(file);
-            publicKeys.encode(outputStream);
-        } finally {
-            CloseableUtil.maybeClose(outputStream, LOGGER);
-        }
+        AtomicFileWriter.writeAtomically(file, publicKeys::encode);
     }
 
     @Override
@@ -96,13 +99,7 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
             return;
         }
 
-        OutputStream outputStream = null;
-        try {
-            outputStream = FileUtils.prepareFileOutputStream(file);
-            secretKeys.encode(outputStream);
-        } finally {
-            CloseableUtil.maybeClose(outputStream, LOGGER);
-        }
+        AtomicFileWriter.writeAtomically(file, secretKeys::encode);
     }
 
     @Override
@@ -125,8 +122,39 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
             return null;
         }
 
+        denyAccessOfOthers(file.toPath());
+
+        PGPSecretKeyRingCollection secretKeys;
         try (FileInputStream inputStream = FileUtils.prepareFileInputStream(file)) {
-            return PGPainless.readKeyRing().secretKeyRingCollection(inputStream);
+            secretKeys = PGPainless.readKeyRing().secretKeyRingCollection(inputStream);
+        }
+        if (!secretKeys.iterator().hasNext()) {
+            // Do not treat this as if there were no keys, as then a new key would be generated and published.
+            String message = "There is no secret key in " + file.getAbsolutePath();
+            // Only an empty file can be replaced without losing something.
+            throw file.length() == 0 ? new LostSecretKeysException(message) : new IOException(message);
+        }
+        return secretKeys;
+    }
+
+    /**
+     * Older versions of Smack created the file with the default permissions, so that others may be able to read it.
+     *
+     * @param file the file with the secret keys.
+     */
+    private static void denyAccessOfOthers(Path file) {
+        PosixFileAttributeView view = Files.getFileAttributeView(file, PosixFileAttributeView.class);
+        if (view == null) {
+            return;
+        }
+
+        try {
+            Set<PosixFilePermission> permissions = view.readAttributes().permissions();
+            if (permissions.retainAll(OWNER_PERMISSIONS)) {
+                view.setPermissions(permissions);
+            }
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            LOGGER.log(Level.FINE, "Could not restrict the permissions of " + file, e);
         }
     }
 

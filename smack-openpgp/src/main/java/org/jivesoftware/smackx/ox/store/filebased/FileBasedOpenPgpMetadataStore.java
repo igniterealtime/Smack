@@ -22,7 +22,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.text.ParseException;
 import java.util.Date;
@@ -31,6 +30,7 @@ import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smack.internal.AtomicFileWriter;
 import org.jivesoftware.smack.util.CloseableUtil;
 import org.jivesoftware.smack.util.FileUtils;
 
@@ -126,13 +126,8 @@ public class FileBasedOpenPgpMetadataStore extends AbstractOpenPgpMetadataStore 
             return;
         }
 
-        FileUtils.maybeCreateFileWithParentDirectories(destination);
-
-        BufferedWriter writer = null;
-        try {
-            OutputStream outputStream = FileUtils.prepareFileOutputStream(destination);
-            OutputStreamWriter osw = new OutputStreamWriter(outputStream, Util.UTF8);
-            writer = new BufferedWriter(osw);
+        AtomicFileWriter.writeAtomically(destination, outputStream -> {
+            BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(outputStream, Util.UTF8));
             for (OpenPgpV4Fingerprint fingerprint : data.keySet()) {
                 Date date = data.get(fingerprint);
                 String line = fingerprint.toString() + " " +
@@ -140,9 +135,8 @@ public class FileBasedOpenPgpMetadataStore extends AbstractOpenPgpMetadataStore 
                 writer.write(line);
                 writer.newLine();
             }
-        } finally {
-            CloseableUtil.maybeClose(writer, LOGGER);
-        }
+            writer.flush();
+        });
     }
 
     private File getAnnouncedFingerprintsPath(BareJid contact) {

@@ -16,6 +16,7 @@
  */
 package org.jivesoftware.smackx.ox.store.filebased;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -25,11 +26,14 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
@@ -44,6 +48,7 @@ import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore.Trust;
 
 import org.bouncycastle.openpgp.PGPException;
+import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
@@ -175,9 +180,9 @@ public class FileBasedOpenPgpStoreTest extends SmackTestSuite {
         store.importPublicKey(ALICE, key.toCertificate());
         store.importSecretKey(ALICE, key);
 
-        Path contactDirectory = FileBasedOpenPgpStore.getContactsPath(directory.toFile(), ALICE).toPath();
+        Path contactDirectory = getFile("");
         for (String name : new String[] { "pubring.pkr", "secring.skr" }) {
-            Path file = contactDirectory.resolve(name);
+            Path file = getFile(name);
             byte[] content = Files.readAllBytes(file);
             Files.write(file, Arrays.copyOf(content, content.length / 2));
         }
@@ -189,6 +194,123 @@ public class FileBasedOpenPgpStoreTest extends SmackTestSuite {
         Path openFiles = Paths.get("/proc/self/fd");
         assumeTrue(Files.isDirectory(openFiles));
         assertEquals(Collections.emptyList(), getTargetsBelow(openFiles, contactDirectory.toRealPath()));
+    }
+
+    @Test
+    public void emptyFileIsOnlyReplacedByImportedSecretKeyTest() throws IOException, PGPException,
+                    NoSuchAlgorithmException, InvalidAlgorithmParameterException, MissingUserIdOnKeyException {
+        Path file = getFile("secring.skr");
+        Files.createDirectories(file.getParent());
+        Files.createFile(file);
+
+        FileBasedOpenPgpKeyStore store = new FileBasedOpenPgpKeyStore(directory.toFile());
+        assertThrows(IOException.class, () -> store.getSecretKeysOf(ALICE));
+        assertThrows(IOException.class, () -> store.deleteSecretKeyRing(ALICE, FINGERPRINT));
+        // A failed import must not have the effect that the file is treated as if there was no secret key.
+        PGPSecretKeyRing keyOfOtherUser = store.generateKeyRing(JidTestUtil.BARE_JID_2);
+        assertThrows(MissingUserIdOnKeyException.class, () -> store.importSecretKey(ALICE, keyOfOtherUser));
+        assertThrows(IOException.class, () -> store.getSecretKeysOf(ALICE));
+        assertEquals(0, Files.size(file));
+
+        PGPSecretKeyRing key = store.generateKeyRing(ALICE);
+        store.importSecretKey(ALICE, key);
+        for (FileBasedOpenPgpKeyStore currentStore : Arrays.asList(store, new FileBasedOpenPgpKeyStore(directory.toFile()))) {
+            assertArrayEquals(key.getEncoded(), currentStore.getSecretKeysOf(ALICE).getEncoded());
+        }
+    }
+
+    @Test
+    public void fileWithOtherContentIsNotReplacedTest() throws IOException, PGPException, NoSuchAlgorithmException,
+                    InvalidAlgorithmParameterException {
+        FileBasedOpenPgpKeyStore store = new FileBasedOpenPgpKeyStore(directory.toFile());
+        PGPSecretKeyRing key = store.generateKeyRing(ALICE);
+        Path file = getFile("secring.skr");
+        Files.createDirectories(file.getParent());
+        byte[] secretKey = key.getEncoded();
+        for (byte[] content : new byte[][] { key.toCertificate().getEncoded(), Arrays.copyOf(secretKey, secretKey.length / 2) }) {
+            Files.write(file, content);
+            assertThrows(IOException.class, () -> store.getSecretKeysOf(ALICE));
+            assertThrows(IOException.class, () -> store.importSecretKey(ALICE, key));
+            assertArrayEquals(content, Files.readAllBytes(file));
+        }
+    }
+
+    @Test
+    public void onlyOwnerCanAccessFilesTest() throws IOException, PGPException, NoSuchAlgorithmException,
+                    InvalidAlgorithmParameterException, NoSuchProviderException, MissingUserIdOnKeyException {
+        assumeTrue(directory.getFileSystem().supportedFileAttributeViews().contains("posix"));
+
+        FileBasedOpenPgpStore store = new FileBasedOpenPgpStore(directory.toFile());
+        PGPSecretKeyRing key = store.generateKeyRing(ALICE);
+        store.importSecretKey(ALICE, key);
+        store.importPublicKey(ALICE, key.toCertificate());
+        store.setTrust(ALICE, FINGERPRINT, Trust.trusted);
+        store.setAnnouncedFingerprintsOf(ALICE, Collections.singletonMap(FINGERPRINT, new Date(0)));
+        store.setPublicKeyFetchDates(ALICE, Collections.singletonMap(FINGERPRINT, new Date(0)));
+
+        Path contactDirectory = getFile("");
+        assertPermissions("rwx------", contactDirectory);
+        try (Stream<Path> files = Files.list(contactDirectory)) {
+            List<Path> filesOfContact = files.collect(Collectors.toList());
+            assertEquals(5, filesOfContact.size());
+            for (Path file : filesOfContact) {
+                assertPermissions("rw-------", file);
+            }
+        }
+
+        // This is how older versions of Smack created the file.
+        Path file = getFile("secring.skr");
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+        assertEquals(1, new FileBasedOpenPgpStore(directory.toFile()).getSecretKeysOf(ALICE).size());
+        assertPermissions("rw-------", file);
+    }
+
+    /**
+     * If a file can not be written completely, for example because the disk is full, then the old content must not be lost.
+     *
+     * @throws PGPException if the keys could not be created.
+     * @throws NoSuchAlgorithmException if the keys could not be created.
+     * @throws InvalidAlgorithmParameterException if the keys could not be created.
+     * @throws IOException if an unexpected I/O error occurs.
+     * @throws MissingUserIdOnKeyException if a key has no User ID.
+     */
+    @Test
+    public void incompleteWriteDoesNotChangeTheFileTest() throws PGPException, NoSuchAlgorithmException,
+                    InvalidAlgorithmParameterException, IOException, MissingUserIdOnKeyException {
+        FileBasedOpenPgpKeyStore store = new FileBasedOpenPgpKeyStore(directory.toFile());
+        PGPSecretKeyRing key = store.generateKeyRing(ALICE);
+        store.importSecretKey(ALICE, key);
+        store.importPublicKey(ALICE, key.toCertificate());
+
+        PGPSecretKeyRingCollection incompleteSecretKeys = new PGPSecretKeyRingCollection(Collections.<PGPSecretKeyRing>emptyList()) {
+            @Override
+            public void encode(OutputStream outputStream) throws IOException {
+                outputStream.write(key.getEncoded(), 0, 100);
+                throw new IOException("No space left on device");
+            }
+        };
+        assertThrows(IOException.class, () -> store.writeSecretKeysOf(ALICE, incompleteSecretKeys));
+        PGPPublicKeyRingCollection incompletePublicKeys = new PGPPublicKeyRingCollection(Collections.<PGPPublicKeyRing>emptyList()) {
+            @Override
+            public void encode(OutputStream outputStream) throws IOException {
+                outputStream.write(key.toCertificate().getEncoded(), 0, 100);
+                throw new IOException("No space left on device");
+            }
+        };
+        assertThrows(IOException.class, () -> store.writePublicKeysOf(ALICE, incompletePublicKeys));
+
+        FileBasedOpenPgpKeyStore newStore = new FileBasedOpenPgpKeyStore(directory.toFile());
+        assertArrayEquals(key.getEncoded(), newStore.getSecretKeysOf(ALICE).getEncoded());
+        assertArrayEquals(key.toCertificate().getEncoded(), newStore.getPublicKeysOf(ALICE).getEncoded());
+        assertEquals(2, getFile("").toFile().list().length);
+    }
+
+    private Path getFile(String name) {
+        return FileBasedOpenPgpStore.getContactsPath(directory.toFile(), ALICE).toPath().resolve(name);
+    }
+
+    private static void assertPermissions(String expected, Path path) throws IOException {
+        assertEquals(expected, PosixFilePermissions.toString(Files.getPosixFilePermissions(path)), path.toString());
     }
 
     private static List<Path> getTargetsBelow(Path openFiles, Path directory) throws IOException {
