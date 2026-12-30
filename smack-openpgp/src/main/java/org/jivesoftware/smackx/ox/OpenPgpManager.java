@@ -17,7 +17,6 @@
 package org.jivesoftware.smackx.ox;
 
 import static org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil.PEP_NODE_PUBLIC_KEYS;
-import static org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil.PEP_NODE_PUBLIC_KEYS_NOTIFY;
 import static org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil.publishPublicKey;
 
 import java.io.IOException;
@@ -47,6 +46,7 @@ import org.jivesoftware.smack.filter.StanzaExtensionFilter;
 import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.StanzaError;
+import org.jivesoftware.smack.roster.Roster;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
@@ -87,6 +87,7 @@ import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
+import org.jxmpp.jid.EntityFullJid;
 import org.jxmpp.jid.Jid;
 import org.pgpainless.decryption_verification.OpenPgpMetadata;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
@@ -182,8 +183,7 @@ public final class OpenPgpManager extends Manager {
     private final Set<SignElementReceivedListener> signElementReceivedListeners = new CopyOnWriteArraySet<>();
     private final Set<CryptElementReceivedListener> cryptElementReceivedListeners = new CopyOnWriteArraySet<>();
 
-    @SuppressWarnings("UnnecessaryLambda")
-    private final PepEventListener<PublicKeysListElement> pepPublicKeyListElementListener = (from, listElement, id, message) -> processPublicKeysListElement(from, listElement);;
+    private final PepEventListener<PublicKeysListElement> pepPublicKeyListElementListener = new PublicKeysListener();
 
     /**
      * Private constructor to avoid instantiation without putting the object into {@code INSTANCES}.
@@ -308,10 +308,8 @@ public final class OpenPgpManager extends Manager {
         // publish it
         publishPublicKey(pepManager, pubkeyElement, primaryFingerprint);
 
-        // Subscribe to public key changes
+        // Subscribe to public key changes. This also announces the required feature.
         pepManager.addPepEventListener(PEP_NODE_PUBLIC_KEYS, PublicKeysListElement.class, pepPublicKeyListElementListener);
-        ServiceDiscoveryManager.getInstanceFor(connection())
-                .addFeature(PEP_NODE_PUBLIC_KEYS_NOTIFY);
     }
 
     /**
@@ -663,13 +661,87 @@ public final class OpenPgpManager extends Manager {
     Private stuff.
      */
 
-    private void processPublicKeysListElement(BareJid contact, PublicKeysListElement listElement) {
-        OpenPgpContact openPgpContact = getOpenPgpContact(contact.asEntityBareJidIfPossible());
-        try {
-            openPgpContact.updateKeys(connection(), listElement);
-        } catch (Exception e) {
-            LOGGER.log(Level.FINE, "Could not update the keys of " + contact, e);
+    /**
+     * Updates the keys of a contact if the contact, or another client of our account, changes the list of its public keys.
+     */
+    private final class PublicKeysListener implements PepEventListener<PublicKeysListElement> {
+
+        @Override
+        public void onPepEvent(EntityBareJid from, PublicKeysListElement listElement, String id, Message carrierMessage) {
+            processPublicKeysListEvent(from, listElement);
         }
+
+        @Override
+        public void onPepEventWithoutPayload(EntityBareJid from, String id, Message carrierMessage) {
+            processPublicKeysListEvent(from, null);
+        }
+    }
+
+    /**
+     * Process an event of the node with the list of public keys.
+     *
+     * @param from the owner of the node.
+     * @param listElement the list of public keys, or <code>null</code> if it was not part of the event and has to be fetched.
+     */
+    private void processPublicKeysListEvent(EntityBareJid from, PublicKeysListElement listElement) {
+        final OpenPgpProvider provider = this.provider;
+        if (provider == null) {
+            LOGGER.fine("Ignoring key list event of " + from + ", since no OpenPgpProvider is set");
+            return;
+        }
+
+        OpenPgpStore store = provider.getStore();
+        try {
+            if (!shouldProcessKeyListEventOf(from, store)) {
+                LOGGER.fine("Ignoring key list event of " + from + ", since it is not one of our contacts");
+                return;
+            }
+
+            OpenPgpContact contact = store.getOpenPgpContact(from);
+            if (listElement != null) {
+                contact.updateKeys(connection(), listElement);
+            } else {
+                contact.updateKeys(connection());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOGGER.log(Level.FINE, "Interrupted while updating the keys of " + from, e);
+        } catch (SmackException.NotConnectedException | SmackException.NoResponseException
+                | XMPPException.XMPPErrorException | PubSubException.NotALeafNodeException
+                | PubSubException.NotAPubSubNodeException | IOException | PGPException e) {
+            LOGGER.log(Level.FINE, "Could not update the keys of " + from, e);
+        } catch (RuntimeException e) {
+            // The store and its contacts may be implemented by the application. PepManager would not notify the remaining
+            // listeners.
+            LOGGER.log(Level.WARNING, "Could not update the keys of " + from, e);
+        }
+    }
+
+    /**
+     * Check if an event is from our own account or from a contact. Usually only those send events to us, see
+     * XEP-0163 § 4.1, but every server is able to do so. Processing an event stores the list and requests all keys in it.
+     *
+     * @param from the sender of the event.
+     * @param store the store with the already known keys.
+     * @return <code>true</code> if the event should be processed.
+     * @throws IOException if the store can not be read.
+     * @throws PGPException if the keys in the store can not be read.
+     */
+    private boolean shouldProcessKeyListEventOf(BareJid from, OpenPgpStore store) throws IOException, PGPException {
+        XMPPConnection connection = connection();
+        EntityFullJid ourJid = connection.getUser();
+        if (ourJid != null && from.equals(ourJid.asBareJid())) {
+            return true;
+        }
+
+        // The events arrive right after the initial presence was sent, when the roster may not have been processed yet. And
+        // the application may not load the roster at all.
+        Roster roster = Roster.getInstanceFor(connection);
+        if (!roster.isLoaded() || roster.iAmSubscribedTo(from)) {
+            return true;
+        }
+
+        return store.getPublicKeysOf(from) != null || !store.getAnnouncedFingerprintsOf(from).isEmpty();
     }
 
     /**

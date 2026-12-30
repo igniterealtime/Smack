@@ -57,6 +57,11 @@ final class PepTestConnection extends DummyConnection {
     boolean refuseCreateWithConfiguration;
 
     /**
+     * The items of the roster, or <code>null</code> if the server returns an error.
+     */
+    String rosterItems;
+
+    /**
      * Is run before the items of a node are returned, may be <code>null</code>.
      */
     Runnable beforeItems;
@@ -112,6 +117,11 @@ final class PepTestConnection extends DummyConnection {
         }
     }
 
+    @Override
+    protected void sendNonBlockingInternal(TopLevelStreamElement element) {
+        sendInternal(element);
+    }
+
     /**
      * Process a request.
      *
@@ -129,6 +139,8 @@ final class PepTestConnection extends DummyConnection {
             requests.add("info " + node);
             return nodes.containsKey(node) ? "<query xmlns='http://jabber.org/protocol/disco#info' node='" + node
                             + "'><identity category='pubsub' type='leaf'/></query>" : "item-not-found";
+        } else if (xml.contains("jabber:iq:roster") && rosterItems != null) {
+            return "<query xmlns='jabber:iq:roster'>" + rosterItems + "</query>";
         } else if (xml.contains("<create ")) {
             String accessModel = find("access_model.*?<value>(.*?)</value>", xml);
             requests.add("create " + node);

@@ -1,0 +1,1 @@
+Changes of the OpenPGP keys are now only processed if they are announced by the own account, by a contact whose presence is subscribed to, or by somebody whose keys are already known. This does not apply while the roster is not loaded. Furthermore, the keys are now also updated if the PubSub event does not contain the list of keys.

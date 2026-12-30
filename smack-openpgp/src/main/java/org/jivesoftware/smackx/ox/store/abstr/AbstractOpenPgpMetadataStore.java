@@ -38,7 +38,10 @@ public abstract class AbstractOpenPgpMetadataStore implements OpenPgpMetadataSto
         Map<OpenPgpV4Fingerprint, Date> fingerprints = announcedFingerprints.get(contact);
         if (fingerprints == null) {
             fingerprints = readAnnouncedFingerprintsOf(contact);
-            announcedFingerprints.put(contact, fingerprints);
+            // Do not remember everybody without announced keys.
+            if (!fingerprints.isEmpty()) {
+                announcedFingerprints.put(contact, fingerprints);
+            }
         }
         return new HashMap<>(fingerprints);
     }
