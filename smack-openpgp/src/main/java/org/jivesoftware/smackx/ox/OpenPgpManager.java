@@ -83,7 +83,6 @@ import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 import org.pgpainless.key.util.KeyRingUtils;
@@ -569,21 +568,13 @@ public final class OpenPgpManager extends Manager {
     }
 
     /**
-     * Verify a signed message as required by XEP-0373 § 3.2.
+     * Check the recipients of a signed message as required by XEP-0373 § 3.2.
      *
      * @param message the message which contained the OpenPGP element.
-     * @param metadata the metadata of the OpenPGP message.
      * @param contentElement the signed content element.
      * @return the reason why the message must not be accepted, or <code>null</code> if it can be accepted.
      */
-    private String getReasonToRejectSignedMessage(Message message, OpenPgpMetadata metadata,
-                    OpenPgpContentElement contentElement) {
-        // Only the keys of the sender are used to verify the signature, and those keys are required to have a User ID
-        // with the address of the sender. Note that isSigned() is also true if the message was signed by someone else.
-        if (!metadata.isVerified()) {
-            return "It is not signed by a key of the sender";
-        }
-
+    private String getReasonToRejectSignedMessage(Message message, OpenPgpContentElement contentElement) {
         // Otherwise the recipient of a message could forward it to someone else, who would believe to be the intended
         // recipient (Surreptitious Forwarding).
         Jid outerTo = message.getTo();
@@ -637,6 +628,16 @@ public final class OpenPgpManager extends Manager {
         final OpenPgpContentElement contentElement;
         try {
             decrypted = provider.decryptAndOrVerify(connection(), element, self, sender);
+
+            // Only the keys of the sender are used to verify the signature, and those keys are required to have a User ID
+            // with the address of the sender. Note that isSigned() is also true if the message was signed by someone else.
+            // Check this first, so that the content is only parsed if it is from the sender.
+            if (decrypted.getState() != OpenPgpMessage.State.crypt && !decrypted.getMetadata().isVerified()) {
+                LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid()
+                                + ": It is not signed by a key of the sender");
+                return;
+            }
+
             contentElement = decrypted.getOpenPgpContentElement();
         } catch (PGPException | IOException e) {
             LOGGER.log(Level.WARNING, "Could not decrypt incoming OpenPGP encrypted message", e);
@@ -647,7 +648,7 @@ public final class OpenPgpManager extends Manager {
         }
 
         if (contentElement instanceof SigncryptElement || contentElement instanceof SignElement) {
-            String reason = getReasonToRejectSignedMessage(message, decrypted.getMetadata(), contentElement);
+            String reason = getReasonToRejectSignedMessage(message, contentElement);
             if (reason != null) {
                 LOGGER.warning("Ignoring OpenPGP message from " + contact.getJid() + ": " + reason);
                 return;

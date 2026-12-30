@@ -39,11 +39,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
 import org.jivesoftware.smack.DummyConnection;
+import org.jivesoftware.smack.SmackException.NotLoggedInException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.ExtensionElement;
@@ -52,9 +54,16 @@ import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
+import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.provider.ExtensionElementProvider;
+import org.jivesoftware.smack.provider.ProviderManager;
 import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.util.ParserUtils;
+import org.jivesoftware.smack.util.XmlStringBuilder;
 import org.jivesoftware.smack.util.stringencoder.Base64;
+import org.jivesoftware.smack.xml.XmlPullParser;
+import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
@@ -72,6 +81,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.jxmpp.JxmppContext;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
@@ -122,6 +132,63 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     @Test
     public void messageSignedBySomeoneElseIsIgnored() throws Exception {
         assertIsIgnored(messageFromAlice(mallory, bob.jid, bob.jid));
+    }
+
+    /**
+     * The providers of the application must not get the content of unverified messages.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     * @throws NotLoggedInException if the connection is not authenticated.
+     * @throws XmlPullParserException if the content is invalid.
+     */
+    @Test
+    public void contentIsParsedAfterSignatureIsChecked()
+                    throws InterruptedException, IOException, PGPException, NotLoggedInException, XmlPullParserException {
+        AtomicInteger parsedElements = new AtomicInteger();
+        ExtensionElement probe = new ExtensionElement() {
+            @Override
+            public String getElementName() {
+                return "probe";
+            }
+
+            @Override
+            public String getNamespace() {
+                return "urn:smack:test:probe";
+            }
+
+            @Override
+            public XmlStringBuilder toXML(XmlEnvironment enclosingNamespace) {
+                return new XmlStringBuilder(this).closeEmptyElement();
+            }
+        };
+        ProviderManager.addExtensionProvider(probe.getElementName(), probe.getNamespace(),
+                        new ExtensionElementProvider<ExtensionElement>() {
+                            @Override
+                            public ExtensionElement parse(XmlPullParser parser, int initialDepth,
+                                            XmlEnvironment xmlEnvironment, JxmppContext jxmppContext)
+                                            throws IOException, XmlPullParserException {
+                                parsedElements.incrementAndGet();
+                                ParserUtils.forwardToEndTagOfDepth(parser, initialDepth);
+                                return probe;
+                            }
+                        });
+        try {
+            Message forged = message(alice, mallory, bob.jid, bob.jid, probe);
+            assertIsIgnored(forged);
+            assertEquals(0, parsedElements.get());
+
+            OpenPgpMessage message = bob.openPgpManager.decryptOpenPgpElement(OpenPgpElement.fromStanza(forged),
+                            bob.openPgpManager.getOpenPgpContact(alice.jid));
+            assertEquals(OpenPgpMessage.State.signcrypt, message.getState());
+            assertEquals(0, parsedElements.get());
+
+            assertInstanceOf(SigncryptElement.class, message.getOpenPgpContentElement());
+            assertEquals(1, parsedElements.get());
+        } finally {
+            ProviderManager.removeExtensionProvider(probe.getElementName(), probe.getNamespace());
+        }
     }
 
     /**
@@ -452,7 +519,12 @@ public class OxMessageVerificationTest extends SmackTestSuite {
 
     private Message message(User sender, User signer, Jid signedTo, Jid outerTo, String body)
                     throws IOException, PGPException {
-        List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, body));
+        return message(sender, signer, signedTo, outerTo, new Message.Body(null, body));
+    }
+
+    private Message message(User sender, User signer, Jid signedTo, Jid outerTo, ExtensionElement... payloadElements)
+                    throws IOException, PGPException {
+        List<ExtensionElement> payload = Arrays.asList(payloadElements);
         SigncryptElement signcryptElement = new SigncryptElement(Collections.singleton(signedTo), payload);
         Set<OpenPgpContact> recipients = Collections.singleton(signer.openPgpManager.getOpenPgpContact(bob.jid));
 
