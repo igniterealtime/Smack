@@ -73,6 +73,10 @@ jobs:
       - name: Gradle Check
         run: ./gradlew check --stacktrace
 
+      # Test that another build can include Smack
+      - name: Included build
+        run: make included-build-test
+
       # Test local publish
       - name: Gradle publish
         run: ./gradlew publishToMavenLocal --stacktrace

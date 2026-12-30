@@ -1,0 +1,12 @@
+// A build which includes Smack, to verify that this is possible. See the
+// section "Using Smack as an Included Build" in DEVELOPING.md.
+pluginManagement {
+	// Many builds call their build logic like this. It must not clash
+	// with the build logic of Smack.
+	includeBuild('build-logic')
+}
+
+rootProject.name = 'included-build-test'
+
+// The build logics only clash if this is a symbolic link to Smack.
+includeBuild(providers.gradleProperty('smackDir').getOrElse('../..'))

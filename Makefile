@@ -11,6 +11,12 @@ codecov:
 .PHONY: check
 check:
 	$(GRADLE) $@
+	$(MAKE) included-build-test
+
+# Verify that Smack can be used as an included build.
+.PHONY: included-build-test
+included-build-test:
+	GRADLE="$(GRADLE)" resources/included-build-test/run.sh
 
 .PHONY: eclipse
 eclipse:

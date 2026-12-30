@@ -1,0 +1,20 @@
+plugins {
+	id 'java'
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	// Without a version, so that this can only be resolved if Gradle
+	// substitutes the projects of the included build.
+	implementation 'org.igniterealtime.smack:smack-java11-full'
+	runtimeOnly 'org.igniterealtime.smack:smack-virtual-threads'
+}
+
+tasks.register('printSmackVersion', JavaExec) {
+	description = 'Prints the version of the included Smack.'
+	classpath = sourceSets.main.runtimeClasspath
+	mainClass = 'IncludedBuildTest'
+}
