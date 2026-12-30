@@ -28,7 +28,9 @@ import java.util.logging.Logger;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.StanzaError;
+import org.jivesoftware.smack.packet.XmlElement;
 
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
@@ -37,6 +39,7 @@ import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
 import org.jivesoftware.smackx.pep.PepManager;
 import org.jivesoftware.smackx.pubsub.AccessModel;
+import org.jivesoftware.smackx.pubsub.ConfigureNodeFields;
 import org.jivesoftware.smackx.pubsub.Item;
 import org.jivesoftware.smackx.pubsub.LeafNode;
 import org.jivesoftware.smackx.pubsub.Node;
@@ -45,6 +48,8 @@ import org.jivesoftware.smackx.pubsub.PubSubException;
 import org.jivesoftware.smackx.pubsub.PubSubManager;
 import org.jivesoftware.smackx.pubsub.form.ConfigureForm;
 import org.jivesoftware.smackx.pubsub.form.FillableConfigureForm;
+import org.jivesoftware.smackx.xdata.FormField;
+import org.jivesoftware.smackx.xdata.packet.DataForm;
 
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
@@ -64,6 +69,8 @@ public class OpenPgpPubSubUtil {
      * Name of the OX secret key node.
      */
     public static final String PEP_NODE_SECRET_KEY = "urn:xmpp:openpgp:0:secret-key";
+
+    private static final String SEND_LAST_PUBLISHED_ITEM = "pubsub#send_last_published_item";
 
     /**
      * Feature to be announced using the {@link ServiceDiscoveryManager} to subscribe to the OX metadata node.
@@ -147,12 +154,11 @@ public class OpenPgpPubSubUtil {
         // Fetch IDs from metadata node
         LeafNode metadataNode = pm.getOrCreateLeafNode(PEP_NODE_PUBLIC_KEYS);
         changeAccessModelIfNecessary(metadataNode, AccessModel.open);
-        List<PayloadItem<PublicKeysListElement>> metadataItems = metadataNode.getItems(1);
+        PublicKeysListElement publishedList = getPayload(metadataNode, PublicKeysListElement.class);
 
         PublicKeysListElement.Builder builder = PublicKeysListElement.builder();
-        if (!metadataItems.isEmpty() && metadataItems.get(0).getPayload() != null) {
+        if (publishedList != null) {
             // Add old entries back to list.
-            PublicKeysListElement publishedList = metadataItems.get(0).getPayload();
             for (PublicKeysListElement.PubkeyMetadataElement meta : publishedList.getMetadata().values()) {
                 builder.addMetadata(meta);
             }
@@ -209,13 +215,7 @@ public class OpenPgpPubSubUtil {
         PubSubManager pm = PubSubManager.getInstanceFor(connection, contact);
 
         LeafNode node = getLeafNode(pm, PEP_NODE_PUBLIC_KEYS);
-        List<PayloadItem<PublicKeysListElement>> list = node.getItems(1);
-
-        if (list.isEmpty()) {
-            return null;
-        }
-
-        return list.get(0).getPayload();
+        return getPayload(node, PublicKeysListElement.class);
     }
 
     /**
@@ -280,14 +280,37 @@ public class OpenPgpPubSubUtil {
         String nodeName = PEP_NODE_PUBLIC_KEY(v4_fingerprint);
 
         LeafNode node = getLeafNode(pm, nodeName);
+        return getPayload(node, PubkeyElement.class);
+    }
 
-        List<PayloadItem<PubkeyElement>> list = node.getItems(1);
-
-        if (list.isEmpty()) {
+    /**
+     * Fetch the payload of the latest item of a node. The owner of the node can publish anything.
+     *
+     * @param node the node.
+     * @param payloadType the expected type of the payload.
+     * @param <E> the expected type of the payload.
+     * @return the payload, or <code>null</code> if there is no item, or if it has another or no payload.
+     *
+     * @throws InterruptedException if the thread gets interrupted.
+     * @throws XMPPException.XMPPErrorException in case of an XMPP protocol error.
+     * @throws SmackException.NotConnectedException in case we are not connected.
+     * @throws SmackException.NoResponseException if the server doesn't respond.
+     */
+    private static <E extends ExtensionElement> E getPayload(LeafNode node, Class<E> payloadType)
+            throws InterruptedException, XMPPException.XMPPErrorException, SmackException.NotConnectedException,
+            SmackException.NoResponseException {
+        List<Item> items = node.getItems(1);
+        if (items.isEmpty()) {
             return null;
         }
 
-        return list.get(0).getPayload();
+        Item item = items.get(0);
+        XmlElement payload = item instanceof PayloadItem ? ((PayloadItem<?>) item).getPayload() : null;
+        if (!payloadType.isInstance(payload)) {
+            LOGGER.log(Level.FINE, "The item of node " + node.getId() + " does not contain a " + payloadType.getSimpleName());
+            return null;
+        }
+        return payloadType.cast(payload);
     }
 
     /**
@@ -326,7 +349,8 @@ public class OpenPgpPubSubUtil {
 
     /**
      * Publishes a {@link SecretkeyElement} to the secret key node.
-     * The node will be configured to use the whitelist access model to prevent access from subscribers.
+     * The node will be configured to use the whitelist access model to prevent access from subscribers. If it does not
+     * exist, then it is created with this access model.
      *
      * @see <a href="https://xmpp.org/extensions/xep-0373.html#synchro-pep">
      *     XEP-0373 §5. Synchronizing the Secret Key with a Private PEP Node</a>
@@ -349,10 +373,58 @@ public class OpenPgpPubSubUtil {
             throw new SmackException.FeatureNotSupportedException("http://jabber.org/protocol/pubsub#access-whitelist");
         }
         PubSubManager pm = PepManager.getInstanceFor(connection).getPepPubSubManager();
-        LeafNode secretKeyNode = pm.getOrCreateLeafNode(PEP_NODE_SECRET_KEY);
+        LeafNode secretKeyNode = getOrCreateSecretKeyNode(pm);
         OpenPgpPubSubUtil.changeAccessModelIfNecessary(secretKeyNode, AccessModel.whitelist);
 
         secretKeyNode.publish(new PayloadItem<>(element));
+    }
+
+    private static LeafNode getOrCreateSecretKeyNode(PubSubManager pm)
+            throws InterruptedException, PubSubException.NotALeafNodeException, XMPPException.XMPPErrorException,
+            SmackException.NotConnectedException, SmackException.NoResponseException {
+        LeafNode secretKeyNode = getSecretKeyNode(pm);
+        if (secretKeyNode != null) {
+            return secretKeyNode;
+        }
+
+        DataForm form = DataForm.builder(DataForm.Type.form)
+                .setFormType(ConfigureForm.FORM_TYPE)
+                .addField(FormField.listSingleBuilder(ConfigureNodeFields.access_model.getFieldName()).build())
+                .addField(FormField.listSingleBuilder(SEND_LAST_PUBLISHED_ITEM).build())
+                .build();
+        FillableConfigureForm configuration = new ConfigureForm(form).getFillableForm();
+        configuration.setAccessModel(AccessModel.whitelist);
+        configuration.write(FormField.listSingleBuilder(SEND_LAST_PUBLISHED_ITEM).setValue("on_sub").build());
+
+        try {
+            return (LeafNode) pm.createNode(PEP_NODE_SECRET_KEY, configuration);
+        } catch (XMPPException.XMPPErrorException e) {
+            // Either the node was created in the meantime, or the server does not support to create it with this
+            // configuration. The access model is changed before something is published in any case.
+            LOGGER.log(Level.FINE, "Could not create the node with its configuration", e);
+            return pm.getOrCreateLeafNode(PEP_NODE_SECRET_KEY);
+        }
+    }
+
+    /**
+     * Get the private backup node without creating it.
+     *
+     * @param pm the PubSub manager of our PEP service.
+     * @return the node, or <code>null</code> if it doesn't exist.
+     */
+    private static LeafNode getSecretKeyNode(PubSubManager pm)
+            throws InterruptedException, PubSubException.NotALeafNodeException, XMPPException.XMPPErrorException,
+            SmackException.NotConnectedException, SmackException.NoResponseException {
+        try {
+            return pm.getLeafNode(PEP_NODE_SECRET_KEY);
+        } catch (PubSubException.NotAPubSubNodeException e) {
+            return null;
+        } catch (XMPPException.XMPPErrorException e) {
+            if (e.getStanzaError().getCondition() == StanzaError.Condition.item_not_found) {
+                return null;
+            }
+            throw e;
+        }
     }
 
     /**
@@ -374,13 +446,21 @@ public class OpenPgpPubSubUtil {
             throws InterruptedException, PubSubException.NotALeafNodeException, XMPPException.XMPPErrorException,
             SmackException.NotConnectedException, SmackException.NoResponseException {
         PubSubManager pm = pepManager.getPepPubSubManager();
-        LeafNode secretKeyNode = pm.getOrCreateLeafNode(PEP_NODE_SECRET_KEY);
-        List<PayloadItem<SecretkeyElement>> list = secretKeyNode.getItems(1);
-        if (list.size() == 0) {
-            LOGGER.log(Level.INFO, "No secret key published!");
-            return null;
+        LeafNode secretKeyNode = getSecretKeyNode(pm);
+        SecretkeyElement secretkeyElement = null;
+        if (secretKeyNode != null) {
+            try {
+                secretkeyElement = getPayload(secretKeyNode, SecretkeyElement.class);
+            } catch (XMPPException.XMPPErrorException e) {
+                // The PubSubManager may still know a node that was deleted by another client.
+                if (e.getStanzaError().getCondition() != StanzaError.Condition.item_not_found) {
+                    throw e;
+                }
+            }
         }
-        SecretkeyElement secretkeyElement = list.get(0).getPayload();
+        if (secretkeyElement == null) {
+            LOGGER.log(Level.INFO, "No secret key published!");
+        }
         return secretkeyElement;
     }
 

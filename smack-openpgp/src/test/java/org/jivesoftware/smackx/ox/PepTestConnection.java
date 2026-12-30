@@ -54,6 +54,8 @@ final class PepTestConnection extends DummyConnection {
      */
     final Map<String, String> errors = new HashMap<>();
 
+    boolean refuseCreateWithConfiguration;
+
     /**
      * Is run before the items of a node are returned, may be <code>null</code>.
      */
@@ -130,6 +132,9 @@ final class PepTestConnection extends DummyConnection {
         } else if (xml.contains("<create ")) {
             String accessModel = find("access_model.*?<value>(.*?)</value>", xml);
             requests.add("create " + node);
+            if (accessModel != null && refuseCreateWithConfiguration) {
+                return "not-acceptable";
+            }
             nodes.put(node, "");
             accessModels.put(node, accessModel != null ? accessModel : "presence");
             return "";

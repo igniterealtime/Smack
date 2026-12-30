@@ -49,6 +49,7 @@ import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
+import org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
@@ -408,6 +409,31 @@ public class FetchKeysTest extends SmackTestSuite {
             alice.updateKeys(connection);
             assertEquals(4, alice.getUnfetchableKeys().size());
             assertEquals(0, counter.getCount());
+        }
+    }
+
+    /**
+     * The contact can publish anything.
+     *
+     * @throws SmackException if the test fails.
+     * @throws XMPPException if the test fails.
+     * @throws InterruptedException if the test fails.
+     * @throws IOException if the test fails.
+     */
+    @Test
+    public void unexpectedPayloadTest() throws SmackException, XMPPException, InterruptedException, IOException {
+        String[] items = {
+            "<item id='1'/>",
+            "<item id='1'><unknown xmlns='https://example.org'/></item>",
+            "<item id='1'><secretkey xmlns='urn:xmpp:openpgp:0'>AAAA</secretkey></item>",
+        };
+        for (String item : items) {
+            connection.nodes.put(PepTestConnection.PUBLIC_KEYS, item);
+            assertNull(OpenPgpPubSubUtil.fetchPubkeysList(connection, ALICE));
+            alice.updateKeys(connection);
+
+            connection.nodes.put(PepTestConnection.PUBLIC_KEYS + ":" + fingerprint, item);
+            assertNull(OpenPgpPubSubUtil.fetchPubkey(connection, ALICE, fingerprint));
         }
     }
 

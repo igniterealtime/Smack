@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -124,6 +125,11 @@ public class OXSecretKeyBackupIntegrationTest extends AbstractOpenPgpIntegration
 
         assertNull(self.getSigningKeyFingerprint());
 
+        // Previous versions of this test did not delete the node.
+        OpenPgpPubSubUtil.deleteSecretKeyNode(alicePepManager);
+        // This must not create the node, as it would have the wrong access model.
+        assertThrows(NoBackupFoundException.class, () -> openPgpManager.restoreSecretKeyServerBackup(() -> null));
+
         OpenPgpV4Fingerprint keyFingerprint = openPgpManager.generateAndImportKeyPair(alice);
 
         try {
@@ -160,6 +166,7 @@ public class OXSecretKeyBackupIntegrationTest extends AbstractOpenPgpIntegration
             assertNotNull(afterPub);
             assertArrayEquals(beforePub.getEncoded(), afterPub.getEncoded());
         } finally {
+            OpenPgpPubSubUtil.deleteSecretKeyNode(alicePepManager);
             OpenPgpPubSubUtil.deletePublicKeyNode(alicePepManager, keyFingerprint);
             OpenPgpPubSubUtil.deletePubkeysListNode(alicePepManager);
         }
