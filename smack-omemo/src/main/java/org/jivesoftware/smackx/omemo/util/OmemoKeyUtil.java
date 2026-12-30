@@ -120,8 +120,17 @@ public abstract class OmemoKeyUtil<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
          * @throws CorruptedOmemoKeyException when one of the keys cannot be parsed
          */
         public Map<Integer, T_Bundle> bundles(OmemoBundleElement bundle, OmemoDevice contact) throws CorruptedOmemoKeyException {
+            if (bundle.getIdentityKey() == null || bundle.getSignedPreKey() == null
+                    || bundle.getSignedPreKeySignature() == null) {
+                throw new CorruptedOmemoKeyException("Bundle contains a key or signature that is not valid Base64.");
+            }
+
             Map<Integer, T_Bundle> bundles = new HashMap<>();
             for (int deviceId : bundle.getPreKeys().keySet()) {
+                if (bundle.getPreKey(deviceId) == null) {
+                    LOGGER.log(Level.INFO, "PreKey " + deviceId + " is not valid Base64");
+                    continue;
+                }
                 try {
                     bundles.put(deviceId, bundleFromOmemoBundle(bundle, contact, deviceId));
                 } catch (CorruptedOmemoKeyException e) {

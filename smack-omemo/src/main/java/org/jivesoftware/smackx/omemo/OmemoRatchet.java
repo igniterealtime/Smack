@@ -106,8 +106,14 @@ public abstract class OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         // Find key with our ID.
         for (OmemoKeyElement k : keys) {
             if (k.getId() == keyId) {
+                byte[] encryptedKey = k.getData();
+                if (encryptedKey == null || encryptedKey.length == 0) {
+                    decryptExceptions.add(new CryptoFailedException("The encrypted message key is malformed"));
+                    continue;
+                }
+
                 try {
-                    unpackedKey = doubleRatchetDecrypt(sender, k.getData());
+                    unpackedKey = doubleRatchetDecrypt(sender, encryptedKey);
                     preKey = k.isPreKey();
                     break;
                 } catch (CryptoFailedException e) {
@@ -170,6 +176,10 @@ public abstract class OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         if (cipherAndAuthTag.getAuthTag() == null || cipherAndAuthTag.getAuthTag().length != 16) {
             throw new CryptoFailedException("AuthenticationTag is null or has wrong length: "
                     + (cipherAndAuthTag.getAuthTag() == null ? "null" : cipherAndAuthTag.getAuthTag().length));
+        }
+
+        if (cipherAndAuthTag.getIv() == null) {
+            throw new CryptoFailedException("The initialization vector is missing or malformed");
         }
 
         byte[] encryptedBody = payloadAndAuthTag(element, cipherAndAuthTag.getAuthTag());

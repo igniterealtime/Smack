@@ -43,6 +43,7 @@ import javax.crypto.NoSuchPaddingException;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaError;
@@ -563,12 +564,13 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      * @throws XMPPException.XMPPErrorException if there was an XMPP error returned.
      * @throws PubSubException.NotALeafNodeException if a PubSub leaf node operation was attempted on a non-leaf node.
      * @throws PubSubException.NotAPubSubNodeException if a involved node is not a PubSub node.
+     * @throws IOException if the node contains something else.
      */
     private static OmemoBundleElement fetchBundle(XMPPConnection connection,
                                                   OmemoDevice contactsDevice)
             throws SmackException.NotConnectedException, InterruptedException, SmackException.NoResponseException,
             XMPPException.XMPPErrorException, PubSubException.NotALeafNodeException,
-            PubSubException.NotAPubSubNodeException {
+            PubSubException.NotAPubSubNodeException, IOException {
 
         PubSubManager pm = PubSubManager.getInstanceFor(connection, contactsDevice.getJid());
         LeafNode node = pm.getLeafNode(contactsDevice.getBundleNodeName());
@@ -577,12 +579,37 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             return null;
         }
 
-        List<PayloadItem<OmemoBundleElement>> bundleItems = node.getItems();
-        if (bundleItems.isEmpty()) {
+        return getLatestPayload(node, OmemoBundleElement.class);
+    }
+
+    /**
+     * Get the payload of the latest item of a node. The owner of the node can publish anything.
+     *
+     * @param node the node.
+     * @param payloadType the expected type of the payload.
+     * @param <E> the expected type of the payload.
+     * @return the payload, or <code>null</code> if there is no item.
+     *
+     * @throws IOException if the item has another or no payload.
+     * @throws SmackException.NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws SmackException.NoResponseException if there was no response from the remote entity.
+     * @throws XMPPException.XMPPErrorException if there was an XMPP error returned.
+     */
+    private static <E extends ExtensionElement> E getLatestPayload(LeafNode node, Class<E> payloadType)
+            throws SmackException.NotConnectedException, InterruptedException, SmackException.NoResponseException,
+            XMPPException.XMPPErrorException, IOException {
+        List<?> items = node.getItems();
+        if (items.isEmpty()) {
             return null;
         }
 
-        return bundleItems.get(bundleItems.size() - 1).getPayload();
+        Object item = items.get(items.size() - 1);
+        Object payload = item instanceof PayloadItem ? ((PayloadItem<?>) item).getPayload() : null;
+        if (!payloadType.isInstance(payload)) {
+            throw new IOException("The item of node " + node.getId() + " does not contain a " + payloadType.getSimpleName());
+        }
+        return payloadType.cast(payload);
     }
 
     /**
@@ -618,11 +645,12 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      * @throws SmackException.NotConnectedException if the XMPP connection is not connected.
      * @throws XMPPException.XMPPErrorException if there was an XMPP error returned.
      * @throws PubSubException.NotAPubSubNodeException if a involved node is not a PubSub node.
+     * @throws IOException if the node contains something else.
      */
     private static OmemoDeviceListElement fetchDeviceList(XMPPConnection connection, BareJid contact)
             throws InterruptedException, PubSubException.NotALeafNodeException, SmackException.NoResponseException,
             SmackException.NotConnectedException, XMPPException.XMPPErrorException,
-            PubSubException.NotAPubSubNodeException {
+            PubSubException.NotAPubSubNodeException, IOException {
 
         PubSubManager pm = PubSubManager.getInstanceFor(connection, contact);
         String nodeName = OmemoConstants.PEP_NODE_DEVICE_LIST;
@@ -632,12 +660,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             return null;
         }
 
-        List<PayloadItem<OmemoDeviceListElement>> items = node.getItems();
-        if (items.isEmpty()) {
-            return null;
-        }
-
-        return items.get(items.size() - 1).getPayload();
+        return getLatestPayload(node, OmemoDeviceListElement.class);
     }
 
     /**
@@ -797,8 +820,12 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         try {
             bundleElement = fetchBundle(connection, contactsDevice);
         } catch (XMPPException.XMPPErrorException | PubSubException.NotALeafNodeException |
-                PubSubException.NotAPubSubNodeException e) {
+                PubSubException.NotAPubSubNodeException | IOException e) {
             throw new CannotEstablishOmemoSessionException(contactsDevice, e);
+        }
+        if (bundleElement == null) {
+            throw new CannotEstablishOmemoSessionException(contactsDevice,
+                    new IOException("There is no bundle of the device " + contactsDevice));
         }
 
         // Select random Bundle
