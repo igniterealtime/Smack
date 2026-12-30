@@ -646,8 +646,8 @@ public final class OpenPgpManager extends Manager {
      * A key that can not be imported is skipped, as long as there is another one.
      *
      * @param codeCallback callback for prompting the user to provide the secret backup code.
-     * @return fingerprint of the restored secret key that is used to sign, or of the first restored one, if a key that is not
-     * part of the backup is used to sign.
+     * @return the fingerprints of all restored keys, never empty. Use {@link #getOurFingerprint()} to get the key that is used to
+     * sign.
      *
      * @throws InterruptedException if the thread gets interrupted.
      * @throws PubSubException.NotALeafNodeException if the private node is not a {@link LeafNode}.
@@ -661,7 +661,7 @@ public final class OpenPgpManager extends Manager {
      * @throws NoBackupFoundException if no secret key backup has been found
      * @throws PGPException in case the restored secret key is damaged.
      */
-    public OpenPgpV4Fingerprint restoreSecretKeyServerBackup(AskForBackupCodeCallback codeCallback)
+    public List<OpenPgpV4Fingerprint> restoreSecretKeyServerBackup(AskForBackupCodeCallback codeCallback)
             throws InterruptedException, PubSubException.NotALeafNodeException, XMPPException.XMPPErrorException,
             SmackException.NotConnectedException, SmackException.NoResponseException,
             InvalidBackupCodeException, SmackException.NotLoggedInException, IOException, MissingUserIdOnKeyException,
@@ -697,8 +697,7 @@ public final class OpenPgpManager extends Manager {
             restoredKeys.add(fingerprint);
         }
 
-        OpenPgpV4Fingerprint signingKey = getOurFingerprint();
-        return restoredKeys.contains(signingKey) ? signingKey : restoredKeys.get(0);
+        return restoredKeys;
     }
 
     /*

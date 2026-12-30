@@ -142,24 +142,6 @@ public class SecretKeyBackupHelper {
     }
 
     /**
-     * Decrypt a secret key backup and return the first {@link PGPSecretKeyRing} contained in it.
-     *
-     * @param backup encrypted {@link SecretkeyElement} containing the backup
-     * @param backupCode passphrase for decrypting the {@link SecretkeyElement}.
-     * @return the first secret key of the backup.
-     * @throws InvalidBackupCodeException in case the provided backup code is invalid.
-     * @throws IOException IO is dangerous, or the backup is not valid Base64.
-     * @throws PGPException PGP is brittle.
-     * @deprecated use {@link #restoreSecretKeyBackups(SecretkeyElement, OpenPgpSecretKeyBackupPassphrase)} instead, since a
-     * backup can contain multiple keys.
-     */
-    @Deprecated
-    public static PGPSecretKeyRing restoreSecretKeyBackup(SecretkeyElement backup, OpenPgpSecretKeyBackupPassphrase backupCode)
-            throws InvalidBackupCodeException, IOException, PGPException {
-        return restoreSecretKeyBackups(backup, backupCode).iterator().next();
-    }
-
-    /**
      * Decrypt a secret key backup and return all secret keys contained in it.
      *
      * @param backup encrypted {@link SecretkeyElement} containing the backup

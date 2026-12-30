@@ -1,0 +1,1 @@
+`OpenPgpManager.restoreSecretKeyServerBackup()` now returns the fingerprints of all restored keys, and `SecretKeyBackupHelper.restoreSecretKeyBackup()` was removed. Use `SecretKeyBackupHelper.restoreSecretKeyBackups()` instead.

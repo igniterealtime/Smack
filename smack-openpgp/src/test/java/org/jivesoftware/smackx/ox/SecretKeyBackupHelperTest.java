@@ -52,7 +52,6 @@ import org.jxmpp.jid.impl.JidCreate;
 import org.pgpainless.PGPainless;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
-@SuppressWarnings("deprecation")
 public class SecretKeyBackupHelperTest extends SmackTestSuite {
 
     private static File basePath;
@@ -98,7 +97,8 @@ public class SecretKeyBackupHelperTest extends SmackTestSuite {
                 Collections.singleton(new OpenPgpV4Fingerprint(secretKeys)), backupCode);
 
         // Decrypt backup and compare
-        PGPSecretKeyRing secretKeyRing = SecretKeyBackupHelper.restoreSecretKeyBackup(element, backupCode);
+        PGPSecretKeyRing secretKeyRing = SecretKeyBackupHelper.restoreSecretKeyBackups(element, backupCode)
+                .iterator().next();
         Assertions.assertArrayEquals(secretKeys.getEncoded(), secretKeyRing.getEncoded());
     }
 
@@ -122,7 +122,7 @@ public class SecretKeyBackupHelperTest extends SmackTestSuite {
         SecretkeyElement element = new SecretkeyElement(("wy4ECQMCiWX2nFjyokdgsJWZL68GzjPdo9WzY1DAEU1fOn+tbzbAaRDEgDltyufG0jQBOSgUzA7yfAoJx5n/0OJweK"
                 + "UgPZEUZHvifcURN8m8IUJV5+vIa8vIV7voaeTUwNWh0p7G").getBytes(StandardCharsets.US_ASCII));
 
-        assertThrows(InvalidBackupCodeException.class, () -> SecretKeyBackupHelper.restoreSecretKeyBackup(element,
+        assertThrows(InvalidBackupCodeException.class, () -> SecretKeyBackupHelper.restoreSecretKeyBackups(element,
                 new OpenPgpSecretKeyBackupPassphrase(wrongBackupCode)));
     }
 
@@ -152,7 +152,7 @@ public class SecretKeyBackupHelperTest extends SmackTestSuite {
         SecretkeyElement element = new SecretkeyElement("!!!".getBytes(StandardCharsets.UTF_8));
         OpenPgpSecretKeyBackupPassphrase backupCode = SecretKeyBackupHelper.generateBackupPassword();
 
-        assertThrows(IOException.class, () -> SecretKeyBackupHelper.restoreSecretKeyBackup(element, backupCode));
+        assertThrows(IOException.class, () -> SecretKeyBackupHelper.restoreSecretKeyBackups(element, backupCode));
     }
 
     @AfterAll

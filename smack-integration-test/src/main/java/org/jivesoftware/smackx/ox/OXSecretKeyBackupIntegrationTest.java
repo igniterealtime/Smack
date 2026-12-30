@@ -28,6 +28,8 @@ import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
+import java.util.Collections;
+import java.util.List;
 
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPException;
@@ -150,9 +152,9 @@ public class OXSecretKeyBackupIntegrationTest extends AbstractOpenPgpIntegration
             PainlessOpenPgpProvider afterProvider = new PainlessOpenPgpProvider(afterStore);
             openPgpManager.setOpenPgpProvider(afterProvider);
 
-            OpenPgpV4Fingerprint fingerprint = openPgpManager.restoreSecretKeyServerBackup(() -> backupPassphrase);
+            List<OpenPgpV4Fingerprint> fingerprints = openPgpManager.restoreSecretKeyServerBackup(() -> backupPassphrase);
 
-            assertEquals(keyFingerprint, fingerprint);
+            assertEquals(Collections.singletonList(keyFingerprint), fingerprints);
 
             assertTrue(self.getSecretKeys().contains(keyFingerprint.getKeyId()));
 
