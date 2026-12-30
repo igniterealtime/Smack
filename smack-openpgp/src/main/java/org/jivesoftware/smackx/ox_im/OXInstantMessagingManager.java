@@ -17,6 +17,7 @@
 package org.jivesoftware.smackx.ox_im;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -32,7 +33,6 @@ import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.chat2.ChatManager;
-import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.MessageBuilder;
 import org.jivesoftware.smack.packet.Presence;
@@ -46,18 +46,15 @@ import org.jivesoftware.smackx.hints.element.StoreHint;
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
-import org.jivesoftware.smackx.ox.crypto.OpenPgpElementAndMetadata;
 import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpContentElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 
-import org.bouncycastle.openpgp.PGPException;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
-import org.pgpainless.encryption_signing.EncryptionResult;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
@@ -107,12 +104,16 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  *
  * <pre>
  * {@code
- * instantManager.sendOxMessage(openPgpManager.getOpenPgpContact(contactsJid), "Hello World");
+ * instantManager.sendOxMessage(contactsJid, "Hello World");
  * }
  * </pre>
  *
+ * The {@link OpenPgpProvider} chooses the keys of the contact. The following applies to
+ * {@link org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider}. Other providers may choose the keys differently.
+ * <br><br>
  * The keys of the contact are not fetched when a message is sent. If they are not yet known, for example because the contact
- * is not in the roster, then call {@link OpenPgpContact#updateKeys(XMPPConnection)} first.
+ * is not in the roster, then call {@link OpenPgpContact#updateKeys(XMPPConnection)} first. Use
+ * {@link OpenPgpManager#getOpenPgpContact(EntityBareJid)} to get the {@link OpenPgpContact}.
  * <br><br>
  * Note, that you have to decide, whether to trust the contacts keys prior to sending a message, otherwise undecided
  * keys are not included in the encryption process. You can trust keys by calling
@@ -226,25 +227,6 @@ public final class OXInstantMessagingManager extends Manager {
     }
 
     /**
-     * Determine, whether a contact announces support for XEP-0374: OpenPGP for XMPP: Instant Messaging. See
-     * {@link #contactSupportsOxInstantMessaging(BareJid)}.
-     *
-     * @param contact {@link OpenPgpContact} in question.
-     * @return true if contact announces support, otherwise false.
-     *
-     * @throws XMPPException.XMPPErrorException if there is no available resource, and the contact responds with an error
-     * @throws SmackException.NotConnectedException if we are not connected
-     * @throws InterruptedException if the thread is interrupted
-     * @throws SmackException.NoResponseException if there is no response from one of the resources, and none of the others
-     * announces support
-     */
-    public boolean contactSupportsOxInstantMessaging(OpenPgpContact contact)
-            throws XMPPException.XMPPErrorException, SmackException.NotConnectedException, InterruptedException,
-            SmackException.NoResponseException {
-        return contactSupportsOxInstantMessaging(contact.getJid());
-    }
-
-    /**
      * Add an {@link OxMessageListener}. The listener gets notified about incoming {@link OpenPgpMessage}s which
      * contained an OX-IM message.
      * <p>
@@ -270,120 +252,108 @@ public final class OXInstantMessagingManager extends Manager {
     }
 
     /**
-     * Send an OX message to a {@link OpenPgpContact}. The message will be encrypted to all keys that are announced by the
-     * contact and that are trusted, except the ones that can not be used, for example because they are expired or revoked. It
-     * is also signed with and encrypted to our key, which has to be trusted, too. Our other keys are not used. The keys of the
-     * contact are not updated by this method, see {@link OpenPgpContact#updateKeys(XMPPConnection)}.
+     * Send an OX message to a contact.
+     * <p>
+     * If the {@link org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider} is used, then the message will be encrypted to
+     * all keys that are announced by the contact and that are trusted, except the ones that can not be used, for example because
+     * they are expired or revoked. It is also signed with and encrypted to our key, which has to be trusted, too. Our other keys
+     * are not used, unless the message is sent to ourselves. The keys of the contact are not updated by this method, see
+     * {@link OpenPgpContact#updateKeys(XMPPConnection)}. Other providers may choose the keys differently.
+     * </p>
      *
-     * @param contact contact capable of OpenPGP for XMPP: Instant Messaging.
+     * @param recipient the JID of the contact, who should be capable of OpenPGP for XMPP: Instant Messaging.
      * @param body message body.
      *
-     * @return {@link EncryptionResult} containing metadata about the messages encryption + signatures.
-     *
      * @throws InterruptedException if the thread is interrupted
-     * @throws IOException IO is dangerous
      * @throws SmackException.NotConnectedException if we are not connected
      * @throws SmackException.NotLoggedInException if we are not logged in
-     * @throws PGPException if the contact or we have no trusted key that can be used, or if something goes wrong during
+     * @throws OpenPgpException if the contact or we have no trusted key that can be used, or if something goes wrong during
      * encryption
-     * @throws IllegalArgumentException if the JID of the contact is not the one of a user, that is, if it has no localpart.
+     * @throws IllegalStateException if no {@link OpenPgpProvider} is set.
      */
-    public EncryptionResult sendOxMessage(OpenPgpContact contact, CharSequence body)
-            throws InterruptedException, IOException,
-            SmackException.NotConnectedException, SmackException.NotLoggedInException, PGPException {
-        EntityBareJid jid = contact.getJid().asEntityBareJidIfPossible();
-        if (jid == null) {
-            throw new IllegalArgumentException("Can not send a message to " + contact.getJid() + ", as it has no localpart");
-        }
-
+    public void sendOxMessage(EntityBareJid recipient, CharSequence body)
+            throws InterruptedException, SmackException.NotConnectedException, SmackException.NotLoggedInException,
+            OpenPgpException {
         MessageBuilder messageBuilder = connection()
                 .getStanzaFactory()
                 .buildMessageStanza()
                 .ofType(Message.Type.chat)
-                .to(jid);
+                .to(recipient);
 
         Message.Body mBody = new Message.Body(null, body.toString());
-        EncryptionResult metadata = addOxMessage(messageBuilder, contact, Collections.<ExtensionElement>singletonList(mBody));
+        addOxMessage(messageBuilder, recipient, Collections.singletonList(mBody));
 
-        Message message = messageBuilder.build();
-        ChatManager.getInstanceFor(connection()).chatWith(jid).send(message);
-
-        return metadata;
+        ChatManager.getInstanceFor(connection()).chatWith(recipient).send(messageBuilder.build());
     }
 
     /**
      * Add an OX-IM message element to a message.
      *
      * @param messageBuilder a message builder.
-     * @param contact recipient of the message
+     * @param recipient the JID of the recipient of the message
      * @param payload payload which will be encrypted and signed
      *
-     * @return {@link EncryptionResult} containing metadata about the messages encryption + metadata.
-     *
      * @throws SmackException.NotLoggedInException in case we are not logged in
-     * @throws PGPException in case something goes wrong during encryption
-     * @throws IOException IO is dangerous (we need to read keys)
+     * @throws OpenPgpException in case something goes wrong during encryption
+     * @throws IllegalStateException if no {@link OpenPgpProvider} is set.
      */
-    public EncryptionResult addOxMessage(MessageBuilder messageBuilder, OpenPgpContact contact, List<? extends XmlElement> payload)
-            throws SmackException.NotLoggedInException, PGPException, IOException {
-        return addOxMessage(messageBuilder, Collections.singleton(contact), payload);
+    public void addOxMessage(MessageBuilder messageBuilder, BareJid recipient, List<? extends XmlElement> payload)
+            throws SmackException.NotLoggedInException, OpenPgpException {
+        addOxMessage(messageBuilder, Collections.singleton(recipient), payload);
     }
 
     /**
      * Add an OX-IM message element to a message.
      *
      * @param messageBuilder message
-     * @param recipients recipients of the message
+     * @param recipients the JIDs of the recipients of the message
      * @param payload payload which will be encrypted and signed
      *
-     * @return {@link EncryptionResult} containing metadata about the messages encryption + signatures.
-     *
      * @throws SmackException.NotLoggedInException in case we are not logged in
-     * @throws PGPException in case something goes wrong during encryption
-     * @throws IOException IO is dangerous (we need to read keys)
+     * @throws OpenPgpException in case something goes wrong during encryption
+     * @throws IllegalStateException if no {@link OpenPgpProvider} is set.
      */
-    public EncryptionResult addOxMessage(MessageBuilder messageBuilder, Set<OpenPgpContact> recipients, List<? extends XmlElement> payload)
-            throws SmackException.NotLoggedInException, IOException, PGPException {
-
-        OpenPgpElementAndMetadata openPgpElementAndMetadata = signAndEncrypt(recipients, payload);
-        messageBuilder.addExtension(openPgpElementAndMetadata.getElement());
+    public void addOxMessage(MessageBuilder messageBuilder, Set<? extends BareJid> recipients,
+            List<? extends XmlElement> payload) throws SmackException.NotLoggedInException, OpenPgpException {
+        messageBuilder.addExtension(signAndEncrypt(recipients, payload));
 
         // Set hints on message
         ExplicitMessageEncryptionElement.set(messageBuilder,
                 ExplicitMessageEncryptionElement.ExplicitMessageEncryptionProtocol.openpgpV0);
         StoreHint.set(messageBuilder);
         setOXBodyHint(messageBuilder);
-
-        return openPgpElementAndMetadata.getMetadata();
     }
 
     /**
-     * Wrap some {@code payload} into a {@link SigncryptElement}, sign and encrypt it for {@code contacts} and ourselves. See
-     * {@link #sendOxMessage(OpenPgpContact, CharSequence)} on which keys are used.
+     * Wrap some {@code payload} into a {@link SigncryptElement}, sign and encrypt it for {@code recipients} and ourselves. See
+     * {@link #sendOxMessage(EntityBareJid, CharSequence)} on which keys are used.
      *
-     * @param contacts recipients of the message
+     * @param recipients the JIDs of the recipients of the message
      * @param payload payload which will be encrypted and signed
      *
-     * @return encrypted and signed {@link OpenPgpElement}, along with {@link EncryptionResult} about the
-     * encryption + signatures.
+     * @return encrypted and signed {@link OpenPgpElement}
      *
      * @throws SmackException.NotLoggedInException in case we are not logged in
-     * @throws IOException IO is dangerous (we need to read keys)
-     * @throws PGPException in case encryption goes wrong
+     * @throws OpenPgpException in case encryption goes wrong
+     * @throws IllegalStateException if no {@link OpenPgpProvider} is set.
      */
-    public OpenPgpElementAndMetadata signAndEncrypt(Set<OpenPgpContact> contacts, List<? extends XmlElement> payload)
-            throws SmackException.NotLoggedInException, IOException, PGPException {
-
-        Set<Jid> jids = new HashSet<>();
-        for (OpenPgpContact contact : contacts) {
-            jids.add(contact.getJid());
+    public OpenPgpElement signAndEncrypt(Set<? extends BareJid> recipients, List<? extends XmlElement> payload)
+            throws SmackException.NotLoggedInException, OpenPgpException {
+        OpenPgpProvider provider = openPgpManager.getOpenPgpProvider();
+        if (provider == null) {
+            throw new IllegalStateException("No OpenPgpProvider set!");
         }
-        jids.add(openPgpManager.getOpenPgpSelf().getJid());
+        BareJid ourJid = openPgpManager.getJidOrThrow();
+
+        Set<Jid> jids = new HashSet<>(recipients);
+        jids.add(ourJid);
 
         SigncryptElement signcryptElement = new SigncryptElement(jids, payload);
-        OpenPgpElementAndMetadata encrypted = openPgpManager.getOpenPgpProvider().signAndEncrypt(signcryptElement,
-                openPgpManager.getOpenPgpSelf(), contacts);
-
+        byte[] content = signcryptElement.toXML().toString().getBytes(StandardCharsets.UTF_8);
+        OpenPgpElement encrypted = provider.signAndEncrypt(content, ourJid, recipients);
+        if (encrypted == null) {
+            throw new OpenPgpException("The OpenPgpProvider returned null");
+        }
         return encrypted;
     }
 

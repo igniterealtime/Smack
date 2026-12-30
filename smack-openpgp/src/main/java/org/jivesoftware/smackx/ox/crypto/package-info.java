@@ -15,6 +15,6 @@
  * limitations under the License.
  */
 /**
- * Crypto Providers for XEP-0373: OpenPGP for XMPP using Bouncycastle.
+ * Crypto Providers for XEP-0373: OpenPGP for XMPP.
  */
 package org.jivesoftware.smackx.ox.crypto;

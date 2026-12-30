@@ -146,7 +146,7 @@ public class OXInstantMessagingIntegrationTest extends AbstractOpenPgpIntegratio
             aliceOpenPgp.announceSupportAndPublish();
             bobOpenPgp.announceSupportAndPublish();
 
-            OpenPgpContact bobForAlice = aliceOpenPgp.getOpenPgpContact(bob.asEntityBareJidIfPossible());
+            OpenPgpContact bobForAlice = aliceOpenPgp.getOpenPgpContact(bob.asEntityBareJidOrThrow());
             OpenPgpContact aliceForBob = bobOpenPgp.getOpenPgpContact(alice.asEntityBareJidIfPossible());
 
             bobForAlice.updateKeys(aliceConnection);
@@ -160,7 +160,7 @@ public class OXInstantMessagingIntegrationTest extends AbstractOpenPgpIntegratio
             assertTrue(bobForAlice.isTrusted(bobFingerprint));
             assertTrue(aliceForBob.isTrusted(aliceFingerprint));
 
-            aliceInstantMessaging.sendOxMessage(bobForAlice, body);
+            aliceInstantMessaging.sendOxMessage(bob.asEntityBareJidOrThrow(), body);
 
             bobReceivedMessage.waitForResult(timeout);
         } finally {

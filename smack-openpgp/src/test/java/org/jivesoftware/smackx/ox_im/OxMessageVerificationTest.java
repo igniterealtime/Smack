@@ -659,14 +659,15 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         List<ExtensionElement> payload = Arrays.asList(payloadElements);
         SigncryptElement signcryptElement = new SigncryptElement(Collections.singleton(signedTo), payload);
         Set<OpenPgpContact> recipients = Collections.singleton(signer.openPgpManager.getOpenPgpContact(bob.jid));
+        // Do not use OXInstantMessagingManager, as it does not allow to choose the signed recipients.
+        PainlessOpenPgpProvider provider = (PainlessOpenPgpProvider) signer.openPgpManager.getOpenPgpProvider();
 
         return StanzaBuilder.buildMessage()
                         .ofType(Message.Type.chat)
                         .from(sender.connection.getUser())
                         .to(outerTo)
                         .setBody("This message is encrypted")
-                        .addExtension(signer.openPgpManager.getOpenPgpProvider().signAndEncrypt(signcryptElement,
-                                        signer.self, recipients).getElement())
+                        .addExtension(provider.signAndEncrypt(signcryptElement, signer.self, recipients).getElement())
                         .build();
     }
 

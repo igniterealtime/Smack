@@ -16,6 +16,7 @@
  */
 package org.jivesoftware.smackx.ox.crypto;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -65,6 +66,7 @@ import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPComponentKey;
 import org.bouncycastle.openpgp.api.OpenPGPKey;
 import org.bouncycastle.openpgp.api.OpenPGPKeyMaterialProvider.OpenPGPCertificateProvider;
 import org.bouncycastle.util.io.Streams;
+import org.jxmpp.jid.BareJid;
 import org.pgpainless.PGPainless;
 import org.pgpainless.algorithm.CompressionAlgorithm;
 import org.pgpainless.algorithm.DocumentSignatureType;
@@ -77,6 +79,7 @@ import org.pgpainless.decryption_verification.DecryptionStream;
 import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.decryption_verification.SignatureVerification;
 import org.pgpainless.encryption_signing.EncryptionOptions;
+import org.pgpainless.encryption_signing.EncryptionResult;
 import org.pgpainless.encryption_signing.EncryptionStream;
 import org.pgpainless.encryption_signing.ProducerOptions;
 import org.pgpainless.encryption_signing.SigningOptions;
@@ -109,21 +112,60 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         return store;
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The message is encrypted to all trusted keys that are announced by the recipients, and to our signing key. The ones that
+     * can not be used, for example because they are expired or revoked, are skipped. Every recipient, except our own JID, needs
+     * to have at least one key that can be used.
+     * </p>
+     */
     @Override
+    public OpenPgpElement signAndEncrypt(byte[] signcryptContent, BareJid ownJid, Collection<? extends BareJid> recipients)
+            throws OpenPgpException {
+        try {
+            OpenPgpStore store = getStore();
+            List<OpenPgpContact> contacts = new ArrayList<>(recipients.size());
+            for (BareJid recipient : recipients) {
+                contacts.add(store.getOpenPgpContact(recipient));
+            }
+            return signAndEncryptInternal(new ByteArrayInputStream(signcryptContent), new OpenPgpSelf(ownJid, store), contacts)
+                    .getElement();
+        } catch (PGPException e) {
+            // Tells, for example, which recipient has no trusted key.
+            throw new OpenPgpException(e.getMessage(), e);
+        } catch (IOException | RuntimeException e) {
+            // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
+            throw new OpenPgpException("Could not create the OpenPGP message", e);
+        }
+    }
+
+    /**
+     * Sign a {@link SigncryptElement} using our signing key and encrypt it for all {@code recipients} and ourselves.
+     *
+     * @param element {@link SigncryptElement} which contains a payload which will be transmitted.
+     * @param self our own OpenPGP identity.
+     * @param recipients recipients identities.
+     *
+     * @return signed and encrypted {@link SigncryptElement} as a {@link OpenPgpElement}, along with
+     * {@link EncryptionResult} about the encryption/signatures.
+     *
+     * @throws IOException IO is dangerous
+     * @throws PGPException PGP is brittle
+     */
     public OpenPgpElementAndMetadata signAndEncrypt(SigncryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
             throws IOException, PGPException {
         try {
-            return signAndEncryptInternal(element, self, recipients);
+            return signAndEncryptInternal(element.toInputStream(), self, recipients);
         } catch (RuntimeException e) {
             // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
             throw new PGPException("Could not create OpenPGP message", e);
         }
     }
 
-    private OpenPgpElementAndMetadata signAndEncryptInternal(SigncryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
+    private OpenPgpElementAndMetadata signAndEncryptInternal(InputStream plainText, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
             throws IOException, PGPException {
         PGPainless api = PGPainless.getInstance();
-        InputStream plainText = element.toInputStream();
         ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
 
         // Do this first, so that a missing own key is reported as such.
@@ -150,7 +192,17 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         return new OpenPgpElementAndMetadata(openPgpElement, cipherStream.getResult());
     }
 
-    @Override
+    /**
+     * Sign a {@link SignElement} using our signing key.
+     * @param element {@link SignElement} which contains a payload.
+     * @param self our OpenPGP identity.
+     *
+     * @return signed {@link SignElement} as {@link OpenPgpElement}, along with {@link EncryptionResult} about the
+     * signatures.
+     *
+     * @throws IOException IO is dangerous
+     * @throws PGPException PGP is brittle
+     */
     public OpenPgpElementAndMetadata sign(SignElement element, OpenPgpSelf self)
             throws IOException, PGPException {
         try {
@@ -186,7 +238,18 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         return new OpenPgpElementAndMetadata(openPgpElement, cipherStream.getResult());
     }
 
-    @Override
+    /**
+     * Encrypt a {@link CryptElement} for all {@code recipients} and ourselves.
+     * @param element {@link CryptElement} which contains a payload which will be transmitted.
+     * @param self our own OpenPGP identity.
+     * @param recipients recipient identities.
+     *
+     * @return encrypted {@link CryptElement} as an {@link OpenPgpElement}, along with {@link EncryptionResult} about
+     * the encryption.
+     *
+     * @throws IOException IO is dangerous
+     * @throws PGPException PGP is brittle
+     */
     public OpenPgpElementAndMetadata encrypt(CryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
             throws IOException, PGPException {
         try {
@@ -557,9 +620,15 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         EncryptionOptions encryptionOptions = EncryptionOptions.encryptCommunications(api);
         List<Set<SymmetricKeyAlgorithm>> preferredAlgorithms = new ArrayList<>();
         for (OpenPgpContact recipient : recipients) {
-            addRecipient(api, encryptionOptions, preferredAlgorithms, recipient);
+            boolean foundUsableKey = addRecipient(api, encryptionOptions, preferredAlgorithms, recipient);
+            // Our own keys do not have to be announced to send a message to ourselves.
+            if (!foundUsableKey && !recipient.getJid().equals(self.getJid())) {
+                throwNoUsableKey(recipient);
+            }
         }
-        addRecipient(api, encryptionOptions, preferredAlgorithms, self);
+        if (!addRecipient(api, encryptionOptions, preferredAlgorithms, self)) {
+            throwNoUsableKey(self);
+        }
 
         // Do not let PGPainless choose the algorithm, as it throws if one of the keys prefers an unknown algorithm.
         SymmetricKeyAlgorithm algorithm = SymmetricKeyAlgorithmNegotiator.byPopularity().negotiate(
@@ -578,9 +647,10 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
      * @param preferredAlgorithms the list to add the preferred algorithms of the keys to.
      * @param contact the contact.
      * @throws IOException IO is dangerous
-     * @throws PGPException if there is no usable key.
+     * @throws PGPException PGP is brittle
+     * @return <code>true</code> if there is at least one key that can be used.
      */
-    private static void addRecipient(PGPainless api, EncryptionOptions encryptionOptions,
+    private static boolean addRecipient(PGPainless api, EncryptionOptions encryptionOptions,
             List<Set<SymmetricKeyAlgorithm>> preferredAlgorithms, OpenPgpContact contact) throws IOException, PGPException {
         boolean foundUsableKey = false;
         PGPPublicKeyRingCollection keys = contact.getTrustedAnnouncedKeys();
@@ -610,9 +680,11 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                 }
             }
         }
-        if (!foundUsableKey) {
-            throw new PGPException("There is no trusted key of " + contact.getJid() + " that can be used to encrypt");
-        }
+        return foundUsableKey;
+    }
+
+    private static void throwNoUsableKey(OpenPgpContact contact) throws PGPException {
+        throw new PGPException("There is no trusted key of " + contact.getJid() + " that can be used to encrypt");
     }
 
     private static Set<SymmetricKeyAlgorithm> getPreferredAlgorithms(OpenPGPComponentKey key) {

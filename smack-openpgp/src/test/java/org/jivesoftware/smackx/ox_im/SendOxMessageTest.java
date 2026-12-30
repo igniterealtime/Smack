@@ -17,8 +17,11 @@
 package org.jivesoftware.smackx.ox_im;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -38,10 +41,13 @@ import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
+import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
@@ -51,19 +57,26 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.jid.BareJid;
+import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.impl.JidCreate;
+import org.pgpainless.PGPainless;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.pgpainless.key.protection.SecretKeyRingProtector;
 
 /**
- * Tests the messages that are sent by {@link OXInstantMessagingManager#sendOxMessage(OpenPgpContact, CharSequence)}.
+ * Tests the messages that are sent by {@link OXInstantMessagingManager#sendOxMessage(EntityBareJid, CharSequence)}.
  */
 public class SendOxMessageTest extends SmackTestSuite {
+
+    private static final EntityBareJid BOB = JidCreate.entityBareFromOrThrowUnchecked("bob@example.org");
 
     @TempDir
     private Path directory;
 
     private OpenPgpStore store;
+    private OpenPgpManager openPgpManager;
     private OXInstantMessagingManager manager;
+    private EntityBareJid ownJid;
 
     private final List<Message> sentMessages = new ArrayList<>();
 
@@ -81,34 +94,113 @@ public class SendOxMessageTest extends SmackTestSuite {
         connection.connect();
         connection.login();
         store = new FileBasedOpenPgpStore(directory.toFile());
-        OpenPgpManager openPgpManager = OpenPgpManager.getInstanceFor(connection);
+        openPgpManager = OpenPgpManager.getInstanceFor(connection);
         openPgpManager.setOpenPgpProvider(new PainlessOpenPgpProvider(store));
-        openPgpManager.generateAndImportKeyPair(openPgpManager.getJidOrThrow());
+        ownJid = connection.getUser().asEntityBareJid();
+        openPgpManager.generateAndImportKeyPair(ownJid);
         manager = OXInstantMessagingManager.getInstanceFor(connection);
     }
 
     @Test
     public void messageHasTypeChatTest() throws SmackException, InterruptedException, IOException, PGPException,
                     NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException,
-                    MissingUserIdOnKeyException {
-        OpenPgpContact bob = createContact(JidCreate.bareFromOrThrowUnchecked("bob@example.org"));
+                    MissingUserIdOnKeyException, OpenPgpException {
+        createContact(BOB);
 
-        manager.sendOxMessage(bob, "Hello World!");
+        manager.sendOxMessage(BOB, "Hello World!");
 
         assertEquals(1, sentMessages.size());
         Message message = sentMessages.get(0);
         assertEquals(Message.Type.chat, message.getType());
-        assertEquals(bob.getJid(), message.getTo());
+        assertEquals(BOB, message.getTo());
         assertNotNull(OpenPgpElement.fromStanza(message));
     }
 
     @Test
-    public void contactWithoutLocalpartTest() throws SmackException, IOException, PGPException, NoSuchAlgorithmException,
+    public void contactWithoutTrustedKeyTest() throws IOException, PGPException, NoSuchAlgorithmException,
                     NoSuchProviderException, InvalidAlgorithmParameterException, MissingUserIdOnKeyException {
-        OpenPgpContact component = createContact(JidCreate.bareFromOrThrowUnchecked("bot.example.org"));
+        OpenPgpContact bob = createContact(BOB);
+        bob.distrust(bob.getTrustedFingerprints().iterator().next());
 
-        assertThrows(IllegalArgumentException.class, () -> manager.sendOxMessage(component, "Hello World!"));
+        OpenPgpException exception = assertThrows(OpenPgpException.class, () -> manager.sendOxMessage(BOB, "Hello World!"));
+        assertEquals("There is no trusted key of bob@example.org that can be used to encrypt", exception.getMessage());
+        assertInstanceOf(PGPException.class, exception.getCause());
         assertEquals(0, sentMessages.size());
+    }
+
+    @Test
+    public void noteToSelfWithoutAnnouncedKeyTest() throws SmackException, InterruptedException, IOException, PGPException,
+                    NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException,
+                    MissingUserIdOnKeyException, OpenPgpException {
+        assertEquals(Collections.emptyMap(), store.getAnnouncedFingerprintsOf(ownJid));
+        manager.sendOxMessage(ownJid, "Hello World!");
+        assertTrue(decryptOwnMessage(store).isVerified());
+    }
+
+    /**
+     * The announced key was revoked, and the new one is not announced yet.
+     *
+     * @throws SmackException if the test fails.
+     * @throws InterruptedException if the test fails.
+     * @throws IOException if the test fails.
+     * @throws PGPException if the test fails.
+     * @throws NoSuchAlgorithmException if the test fails.
+     * @throws NoSuchProviderException if the test fails.
+     * @throws InvalidAlgorithmParameterException if the test fails.
+     * @throws MissingUserIdOnKeyException if the test fails.
+     * @throws OpenPgpException if the test fails.
+     */
+    @SuppressWarnings("JavaUtilDate")
+    @Test
+    public void noteToSelfWithRevokedAnnouncedKeyTest() throws SmackException, InterruptedException, IOException, PGPException,
+                    NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException,
+                    MissingUserIdOnKeyException, OpenPgpException {
+        OpenPgpV4Fingerprint revokedKey = openPgpManager.getOurFingerprint();
+        PGPSecretKeyRing key = PGPainless.modifyKeyRing(store.getSecretKeyRing(ownJid, revokedKey))
+                        .revoke(SecretKeyRingProtector.unprotectedKeys()).done().getPGPSecretKeyRing();
+        store.importSecretKey(ownJid, key);
+        store.importPublicKey(ownJid, key.toCertificate());
+        store.setAnnouncedFingerprintsOf(ownJid, Collections.singletonMap(revokedKey, new Date()));
+        assertThrows(OpenPgpException.class, () -> manager.sendOxMessage(ownJid, "Hello World!"));
+
+        OpenPgpV4Fingerprint newKey = openPgpManager.generateAndImportKeyPair(ownJid);
+        assertEquals(newKey, openPgpManager.getOurFingerprint());
+        manager.sendOxMessage(ownJid, "Hello World!");
+        assertTrue(decryptOwnMessage(store).isVerified());
+    }
+
+    /**
+     * Every client may have its own key. All of them have to be able to read a message that we send to ourselves.
+     *
+     * @throws SmackException if the test fails.
+     * @throws InterruptedException if the test fails.
+     * @throws IOException if the test fails.
+     * @throws PGPException if the test fails.
+     * @throws NoSuchAlgorithmException if the test fails.
+     * @throws NoSuchProviderException if the test fails.
+     * @throws InvalidAlgorithmParameterException if the test fails.
+     * @throws MissingUserIdOnKeyException if the test fails.
+     * @throws OpenPgpException if the test fails.
+     */
+    @Test
+    public void noteToSelfIsEncryptedToOtherOwnKeysTest() throws SmackException, InterruptedException, IOException, PGPException,
+                    NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException,
+                    MissingUserIdOnKeyException, OpenPgpException {
+        OpenPgpStore otherStore = new FileBasedOpenPgpStore(directory.resolve("other").toFile());
+        PGPSecretKeyRing otherKey = otherStore.generateKeyRing(ownJid);
+        otherStore.importSecretKey(ownJid, otherKey);
+        announceAndTrust(ownJid, otherKey);
+
+        manager.sendOxMessage(ownJid, "Hello World!");
+        assertTrue(decryptOwnMessage(store).isVerified());
+        // The other client does not know the key that signed the message.
+        assertFalse(decryptOwnMessage(otherStore).isVerified());
+    }
+
+    private OpenPgpMessage decryptOwnMessage(OpenPgpStore store) throws OpenPgpException {
+        assertEquals(1, sentMessages.size());
+        return new PainlessOpenPgpProvider(store).decryptAndOrVerify(new OpenPgpDecryptionRequest(null, null,
+                        OpenPgpElement.fromStanza(sentMessages.get(0)), ownJid, ownJid));
     }
 
     /**
@@ -123,10 +215,14 @@ public class SendOxMessageTest extends SmackTestSuite {
      * @throws InvalidAlgorithmParameterException if the test fails.
      * @throws MissingUserIdOnKeyException if the test fails.
      */
-    @SuppressWarnings("JavaUtilDate")
     private OpenPgpContact createContact(BareJid jid) throws IOException, PGPException, NoSuchAlgorithmException,
                     NoSuchProviderException, InvalidAlgorithmParameterException, MissingUserIdOnKeyException {
-        PGPSecretKeyRing key = store.generateKeyRing(jid);
+        return announceAndTrust(jid, store.generateKeyRing(jid));
+    }
+
+    @SuppressWarnings("JavaUtilDate")
+    private OpenPgpContact announceAndTrust(BareJid jid, PGPSecretKeyRing key) throws IOException, PGPException,
+                    MissingUserIdOnKeyException {
         OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(key);
         store.importPublicKey(jid, key.toCertificate());
         store.setAnnouncedFingerprintsOf(jid, Collections.singletonMap(fingerprint, new Date()));

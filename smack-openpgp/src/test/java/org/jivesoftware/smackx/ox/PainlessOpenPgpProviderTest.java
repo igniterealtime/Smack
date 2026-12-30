@@ -16,12 +16,14 @@
  */
 package org.jivesoftware.smackx.ox;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
@@ -40,9 +42,11 @@ import org.jivesoftware.smackx.ox.crypto.OpenPgpElementAndMetadata;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.CryptElement;
+import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
@@ -68,7 +72,7 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
 
     @Test
     @SuppressWarnings("JavaUtilDate")
-    public void encryptDecryptTest() throws PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException, IOException, MissingUserIdOnKeyException, XmlPullParserException {
+    public void encryptDecryptTest() throws PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException, IOException, MissingUserIdOnKeyException, XmlPullParserException, OpenPgpException {
 
         // Initialize
 
@@ -145,6 +149,14 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
         SigncryptElement decryptedSignCrypt = (SigncryptElement) decrypted.getOpenPgpContentElement();
 
         assertEquals(body.getMessage(), decryptedSignCrypt.<Message.Body>getExtension(Message.Body.ELEMENT, Message.Body.NAMESPACE).getMessage());
+
+        // The methods that do not use types of PGPainless
+        byte[] content = signcryptElement.toXML().toString().getBytes(StandardCharsets.UTF_8);
+        OpenPgpElement element = aliceProvider.signAndEncrypt(content, alice, Collections.singleton(bob));
+        decrypted = bobProvider.decryptAndOrVerify(new OpenPgpDecryptionRequest(bobConnection, null, element, alice, bob));
+        assertEquals(OpenPgpMessage.State.signcrypt, decrypted.getState());
+        assertTrue(decrypted.isVerified());
+        assertArrayEquals(content, decrypted.getContentBytes());
 
         /*
         test crypt

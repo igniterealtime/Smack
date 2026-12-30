@@ -139,7 +139,7 @@ public class OXInstantMessagingManagerTest extends SmackTestSuite {
         MessageBuilder messageBuilder = StanzaBuilder.buildMessage();
         assertFalse(ExplicitMessageEncryptionElement.hasProtocol(messageBuilder.build(), ExplicitMessageEncryptionElement.ExplicitMessageEncryptionProtocol.openpgpV0));
 
-        aliceOxim.addOxMessage(messageBuilder, bobForAlice,
+        aliceOxim.addOxMessage(messageBuilder, bobSelf.getJid(),
                 Collections.singletonList(new Message.Body(null, "Hello World!")));
 
         Message message = messageBuilder.build();

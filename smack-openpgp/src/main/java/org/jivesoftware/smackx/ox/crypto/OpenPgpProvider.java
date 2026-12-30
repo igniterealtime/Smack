@@ -16,23 +16,17 @@
  */
 package org.jivesoftware.smackx.ox.crypto;
 
-import java.io.IOException;
 import java.util.Collection;
 
-import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
-import org.jivesoftware.smackx.ox.OpenPgpSelf;
-import org.jivesoftware.smackx.ox.element.CryptElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
-import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 
-import org.bouncycastle.openpgp.PGPException;
-import org.pgpainless.encryption_signing.EncryptionResult;
+import org.jxmpp.jid.BareJid;
 
 /**
  * Decrypts, verifies, signs and encrypts the messages of {@link OpenPgpManager}.
@@ -66,51 +60,6 @@ public interface OpenPgpProvider {
     }
 
     /**
-     * Sign a {@link SigncryptElement} using our signing key and encrypt it for all {@code recipients} and ourselves.
-     *
-     * @param element {@link SigncryptElement} which contains a payload which will be transmitted.
-     * @param self our own OpenPGP identity.
-     * @param recipients recipients identities.
-     *
-     * @return signed and encrypted {@link SigncryptElement} as a {@link OpenPgpElement}, along with
-     * {@link EncryptionResult} about the encryption/signatures.
-     *
-     * @throws IOException IO is dangerous
-     * @throws PGPException PGP is brittle
-     */
-    OpenPgpElementAndMetadata signAndEncrypt(SigncryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
-            throws IOException, PGPException;
-
-    /**
-     * Sign a {@link SignElement} using our signing key.
-     * @param element {@link SignElement} which contains a payload.
-     * @param self our OpenPGP identity.
-     *
-     * @return signed {@link SignElement} as {@link OpenPgpElement}, along with {@link EncryptionResult} about the
-     * signatures.
-     *
-     * @throws IOException IO is dangerous
-     * @throws PGPException PGP is brittle
-     */
-    OpenPgpElementAndMetadata sign(SignElement element, OpenPgpSelf self)
-            throws IOException, PGPException;
-
-    /**
-     * Encrypt a {@link CryptElement} for all {@code recipients} and ourselves.
-     * @param element {@link CryptElement} which contains a payload which will be transmitted.
-     * @param self our own OpenPGP identity.
-     * @param recipients recipient identities.
-     *
-     * @return encrypted {@link CryptElement} as an {@link OpenPgpElement}, along with {@link EncryptionResult} about
-     * the encryption.
-     *
-     * @throws IOException IO is dangerous
-     * @throws PGPException PGP is brittle
-     */
-    OpenPgpElementAndMetadata encrypt(CryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
-            throws IOException, PGPException;
-
-    /**
      * Decrypt a received OpenPGP message and/or verify its signatures.
      * <p>
      * The {@link OpenPgpMessage#getState() state} of the returned message tells how it was protected. It is
@@ -139,4 +88,28 @@ public interface OpenPgpProvider {
      * @throws OpenPgpException if the message can not be opened.
      */
     OpenPgpMessage decryptAndOrVerify(OpenPgpDecryptionRequest request) throws OpenPgpException;
+
+    /**
+     * Sign the content of a message with our key, and encrypt it for the recipients.
+     * <p>
+     * The content has to be signed first, so that the signature is inside of the encryption. The result has to be a binary
+     * OpenPGP message, without an ASCII armor. Do not compress the content, as its size would then tell something about it
+     * despite of the random padding.
+     * </p>
+     * <p>
+     * The provider chooses the keys of the recipients. Our own JID may be one of the recipients. It is up to the provider if a
+     * message is also encrypted for our other keys if this is not the case. {@link PainlessOpenPgpProvider} always encrypts a
+     * message for our signing key, too.
+     * </p>
+     *
+     * @param signcryptContent the UTF-8 encoded XML representation of a {@link SigncryptElement}. It must be signed as it is.
+     * @param ownJid the JID of our account.
+     * @param recipients the JIDs of the recipients.
+     * @return the element with the OpenPGP message, never <code>null</code>.
+     *
+     * @throws OpenPgpException if there is no key that can be used, or if the message can not be created. Its message should
+     * tell the user what to do.
+     */
+    OpenPgpElement signAndEncrypt(byte[] signcryptContent, BareJid ownJid, Collection<? extends BareJid> recipients)
+                    throws OpenPgpException;
 }
