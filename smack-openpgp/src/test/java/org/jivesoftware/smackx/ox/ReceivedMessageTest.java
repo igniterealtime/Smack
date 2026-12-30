@@ -52,6 +52,7 @@ import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
@@ -231,6 +232,49 @@ public class ReceivedMessageTest extends SmackTestSuite {
         byte[] content = signcrypt();
         byte[] message = encrypt(concat(signature(alice, content, now), literalData(content)), mallory.toCertificate());
         assertThrows(MissingDecryptionMethodException.class, () -> decrypt(message, ALICE));
+    }
+
+    /**
+     * The clock of the sender may be ahead.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created or processed.
+     */
+    @Test
+    public void creationTimeOfSignatureTest() throws IOException, PGPException {
+        assertTrue(isVerified(ALICE, alice, now));
+        assertTrue(isVerified(ALICE, alice, new Date(now.getTime() - 50 * DAY)));
+        assertTrue(isVerified(ALICE, alice, new Date(now.getTime() + 60 * 1000)));
+        assertFalse(isVerified(ALICE, alice, new Date(now.getTime() + DAY)));
+    }
+
+    /**
+     * The clock of the sender may also have been ahead when the key was created.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws MissingUserIdOnKeyException if a key can not be imported.
+     * @throws PGPException if a message can not be created or processed.
+     */
+    @Test
+    public void creationTimeOfKeyTest() throws IOException, MissingUserIdOnKeyException, PGPException {
+        BareJid carol = JidCreate.entityBareFromOrThrowUnchecked("carol@example.org");
+        Date creation = new Date(now.getTime() + 60 * 1000);
+        PGPSecretKeyRing key = OpenPgpPackets.generateKey(carol, creation, 0);
+        learnKey(carol, key);
+        assertTrue(isVerified(carol, key, creation));
+        assertTrue(isVerified(carol, key, new Date(creation.getTime() + 1000)));
+
+        PGPSecretKeyRing keyOfTomorrow = OpenPgpPackets.generateKey(carol, new Date(now.getTime() + DAY), 0);
+        assertThrows(MissingUserIdOnKeyException.class, () -> learnKey(carol, keyOfTomorrow));
+
+        // Do not use such a key on our own, as it is not valid yet.
+        assertTrue(OpenPgpKeyUtil.getUsableSigningKeys(key).isEmpty());
+    }
+
+    private boolean isVerified(BareJid sender, PGPSecretKeyRing signer, Date creation) throws IOException, PGPException {
+        byte[] content = signcrypt();
+        byte[] message = encryptToBob(concat(signature(signer, content, creation), literalData(content)));
+        return decrypt(message, sender).getMetadata().isVerified();
     }
 
     private void learnKey(BareJid owner, PGPSecretKeyRing key)

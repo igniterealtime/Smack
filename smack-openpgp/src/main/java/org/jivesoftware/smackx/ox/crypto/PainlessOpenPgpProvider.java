@@ -218,6 +218,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         }
     }
 
+    @SuppressWarnings("JavaUtilDate")
     private OpenPgpMessage decryptAndOrVerifyInternal(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         ByteArrayOutputStream plainText = new ByteArrayOutputStream();
         InputStream cipherText = element.toInputStream();
@@ -282,6 +283,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
         ConsumerOptions consumerOptions = new ConsumerOptions()
                 .addDecryptionKeys(self.getSecretKeys(), getStore().getKeyRingProtector())
+                .verifyNotAfter(OpenPgpKeyUtil.getLatestAcceptedDate())
                 .setMissingCertificateCallback(publicKeyCallback);
 
         DecryptionStream cipherStream = PGPainless.decryptAndOrVerify()

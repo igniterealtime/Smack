@@ -37,7 +37,24 @@ import org.pgpainless.signature.SignatureUtils;
 @SuppressWarnings("JavaUtilDate")
 public final class OpenPgpKeyUtil {
 
+    /**
+     * The clock of a contact may be ahead of ours. Accept signatures which are at most this number of milliseconds in the
+     * future.
+     */
+    private static final long CLOCK_TOLERANCE_MILLIS = 5 * 60 * 1000;
+
     private OpenPgpKeyUtil() {
+    }
+
+    /**
+     * Get the latest creation time of signatures that are accepted. This applies to the signatures of messages, and also to
+     * the ones of a key, since a contact may send its first message right after its key was created. The clock of the contact
+     * may be ahead, hence this date is a few minutes in the future.
+     *
+     * @return the latest accepted creation time.
+     */
+    public static Date getLatestAcceptedDate() {
+        return new Date(System.currentTimeMillis() + CLOCK_TOLERANCE_MILLIS);
     }
 
     /**
@@ -54,7 +71,7 @@ public final class OpenPgpKeyUtil {
      */
     public static boolean hasUserIdOf(PGPKeyRing key, BareJid owner) {
         String userId = "xmpp:" + owner;
-        KeyRingInfo info = new KeyRingInfo(key);
+        KeyRingInfo info = new KeyRingInfo(key, getLatestAcceptedDate());
         PGPSignature certification = info.getLatestUserIdCertification(userId);
         if (certification == null) {
             return false;
@@ -84,6 +101,10 @@ public final class OpenPgpKeyUtil {
         List<PGPSecretKey> usableKeys = new ArrayList<>();
         KeyRingInfo info = new KeyRingInfo(key);
         PGPPublicKey primaryKey = key.getPublicKey();
+        if (info.getLatestDirectKeySelfSignature() == null && info.getPossiblyExpiredPrimaryUserId() == null) {
+            // The key was created in the future, because our clock was set back. The expiration can not be determined.
+            return usableKeys;
+        }
         if (!info.isKeyValidlyBound(primaryKey.getKeyID()) || isExpired(info, primaryKey)) {
             return usableKeys;
         }
