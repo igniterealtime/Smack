@@ -144,10 +144,8 @@ public class OpenPgpMessage {
      * </p>
      *
      * @return state of the message.
-     * @throws IOException never, only declared for compatibility.
-     * @throws XmlPullParserException never, only declared for compatibility.
      */
-    public State getState() throws IOException, XmlPullParserException {
+    public State getState() {
         return state;
     }
 
