@@ -369,7 +369,13 @@ public abstract class FileBasedOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigP
         String[] devices = contactsDirectory.list();
 
         for (String deviceId : devices != null ? devices : new String[0]) {
-            int id = Integer.parseInt(deviceId);
+            int id;
+            try {
+                id = Integer.parseInt(deviceId);
+            } catch (NumberFormatException e) {
+                // Not a device, but for example one of the files with the list of devices.
+                continue;
+            }
             OmemoDevice device = new OmemoDevice(contact, id);
             File session = hierarchy.getContactsSessionPath(userDevice, device);
             if (!session.delete()) {

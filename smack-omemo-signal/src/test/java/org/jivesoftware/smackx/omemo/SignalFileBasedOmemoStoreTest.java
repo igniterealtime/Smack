@@ -22,17 +22,21 @@ package org.jivesoftware.smackx.omemo;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.jivesoftware.smackx.omemo.exceptions.CorruptedOmemoKeyException;
+import org.jivesoftware.smackx.omemo.internal.OmemoCachedDeviceList;
 import org.jivesoftware.smackx.omemo.internal.OmemoDevice;
 import org.jivesoftware.smackx.omemo.signal.SignalFileBasedOmemoStore;
 
@@ -40,6 +44,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.jid.JidTestUtil;
 import org.whispersystems.libsignal.IdentityKeyPair;
+import org.whispersystems.libsignal.state.SessionRecord;
 
 public class SignalFileBasedOmemoStoreTest {
 
@@ -115,6 +120,37 @@ public class SignalFileBasedOmemoStoreTest {
 
         assertEquals(2, store.loadOmemoPreKeys(DEVICE).size());
         assertEquals(1, store.loadOmemoSignedPreKeys(DEVICE).size());
+    }
+
+    /**
+     * The directory of a contact contains a directory for each device, but also the files with the list of its devices.
+     *
+     * @throws IOException if an unexpected I/O error occurs.
+     */
+    @Test
+    public void allSessionsOfContactAreRemoved() throws IOException {
+        SignalFileBasedOmemoStore store = new SignalFileBasedOmemoStore(directory.toFile());
+        OmemoDevice secondDevice = new OmemoDevice(CONTACTS_DEVICE.getJid(), 3);
+        OmemoDevice deviceWithoutSession = new OmemoDevice(CONTACTS_DEVICE.getJid(), 4);
+        OmemoDevice deviceOfOtherContact = new OmemoDevice(JidTestUtil.BARE_JID_1, 2);
+        OmemoCachedDeviceList deviceList = new OmemoCachedDeviceList();
+        deviceList.addDevice(CONTACTS_DEVICE.getDeviceId());
+        store.storeCachedDeviceList(DEVICE, CONTACTS_DEVICE.getJid(), deviceList);
+        store.storeOmemoMessageCounter(DEVICE, CONTACTS_DEVICE, 1);
+        store.storeOmemoMessageCounter(DEVICE, deviceWithoutSession, 1);
+        for (OmemoDevice device : Arrays.asList(CONTACTS_DEVICE, secondDevice, deviceOfOtherContact)) {
+            store.storeRawSession(DEVICE, device, new SessionRecord());
+        }
+
+        store.removeAllRawSessionsOf(DEVICE, CONTACTS_DEVICE.getJid());
+
+        assertFalse(store.containsRawSession(DEVICE, CONTACTS_DEVICE));
+        assertFalse(store.containsRawSession(DEVICE, secondDevice));
+        assertTrue(store.containsRawSession(DEVICE, deviceOfOtherContact));
+        // Everything else is kept.
+        assertEquals(deviceList.getActiveDevices(),
+                        store.loadCachedDeviceList(DEVICE, CONTACTS_DEVICE.getJid()).getActiveDevices());
+        assertEquals(1, store.loadOmemoMessageCounter(DEVICE, CONTACTS_DEVICE));
     }
 
     private void assumePosix() {
