@@ -35,12 +35,15 @@ import java.util.logging.Level;
 
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.XmlElement;
+import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.parsing.SmackParsingException;
 import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.test.util.SmackTestUtil;
 import org.jivesoftware.smack.test.util.TestUtils;
+import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
@@ -60,6 +63,7 @@ import org.jivesoftware.smackx.receipts.DeliveryReceiptRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.jxmpp.JxmppContext;
 import org.jxmpp.jid.Jid;
 import org.jxmpp.jid.impl.JidCreate;
 import org.jxmpp.stringprep.XmppStringprepException;
@@ -506,6 +510,35 @@ public class OpenPgpElementTest extends SmackTestSuite {
             assertEquals(0, signCounter.getCount());
             assertEquals(0, signcryptCounter.getCount());
         }
+    }
+
+    /**
+     * An element which was received may be sent again, for example by a gateway.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws XmlPullParserException if the XML is invalid.
+     * @throws IOException never.
+     * @throws SmackParsingException if an element is invalid.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void contentIsEscapedTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, SmackParsingException {
+        String content = "AAAA</openpgp></message><message><body>foo & bar</body></message>";
+        String received = "<openpgp xmlns='urn:xmpp:openpgp:0'>" +
+                        "AAAA&lt;/openpgp&gt;&lt;/message&gt;&lt;message&gt;&lt;body&gt;foo &amp; bar&lt;/body&gt;&lt;/message&gt;" +
+                        "</openpgp>";
+        XmlPullParser parser = SmackTestUtil.getParserFor(received, parserKind);
+        OpenPgpElement element = OpenPgpElementProvider.TEST_INSTANCE.parse(parser);
+        assertEquals(content, element.getEncryptedBase64MessageContent());
+
+        Message message = StanzaBuilder.buildMessage().addExtension(element).build();
+        parser = SmackTestUtil.getParserFor("<stream>" + message.toXML() + "</stream>", parserKind);
+        parser.next();
+        Message parsed = PacketParserUtils.parseMessage(parser, XmlEnvironment.EMPTY, JxmppContext.getDefaultContext());
+        assertEquals(content, OpenPgpElement.fromStanza(parsed).getEncryptedBase64MessageContent());
+        assertEquals(XmlPullParser.Event.END_ELEMENT, parser.next());
+        assertEquals("stream", parser.getName());
     }
 
 }

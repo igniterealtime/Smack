@@ -126,7 +126,7 @@ public class PubkeyElement implements ExtensionElement {
         public XmlStringBuilder toXML(org.jivesoftware.smack.packet.XmlEnvironment enclosingNamespace) {
             XmlStringBuilder xml = new XmlStringBuilder(this, enclosingNamespace)
                     .rightAngleBracket()
-                    .append(b64Data)
+                    .escape(b64Data)
                     .closeElement(this);
             return xml;
         }

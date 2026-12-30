@@ -99,6 +99,19 @@ public class PubkeyElementTest extends SmackTestSuite {
 
     @ParameterizedTest
     @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void contentIsEscapedTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, SmackParsingException {
+        String content = "<foo/> & 'bar'";
+        PubkeyElement element = new PubkeyElement(new PubkeyElement.PubkeyDataElement(content), null);
+
+        XmlPullParser parser = SmackTestUtil.getParserFor(element.toXML().toString(), parserKind);
+        PubkeyElement parsed = PubkeyElementProvider.INSTANCE.parse(parser);
+
+        assertEquals(content, parsed.getDataElement().getB64Data());
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
     public void missingDataTest(SmackTestUtil.XmlPullParserKind parserKind)
                     throws XmlPullParserException, IOException, SmackParsingException {
         String[] pubkeyElements = {

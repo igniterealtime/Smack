@@ -17,10 +17,12 @@
 package org.jivesoftware.smackx.ox;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
@@ -93,6 +95,14 @@ public class SecretKeyBackupHelperTest extends SmackTestSuite {
         // Decrypt backup and compare
         PGPSecretKeyRing secretKeyRing = SecretKeyBackupHelper.restoreSecretKeyBackup(element, backupCode);
         Assertions.assertArrayEquals(secretKeys.getEncoded(), secretKeyRing.getEncoded());
+    }
+
+    @Test
+    public void backupWithInvalidBase64Test() {
+        SecretkeyElement element = new SecretkeyElement("!!!".getBytes(StandardCharsets.UTF_8));
+        OpenPgpSecretKeyBackupPassphrase backupCode = SecretKeyBackupHelper.generateBackupPassword();
+
+        assertThrows(IOException.class, () -> SecretKeyBackupHelper.restoreSecretKeyBackup(element, backupCode));
     }
 
     @AfterAll

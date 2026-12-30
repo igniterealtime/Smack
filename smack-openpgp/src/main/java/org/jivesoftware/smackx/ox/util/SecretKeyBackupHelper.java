@@ -142,12 +142,15 @@ public class SecretKeyBackupHelper {
      * @param backupCode passphrase for decrypting the {@link SecretkeyElement}.
      * @return the TODO javadoc me please
      * @throws InvalidBackupCodeException in case the provided backup code is invalid.
-     * @throws IOException IO is dangerous.
+     * @throws IOException IO is dangerous, or the backup is not valid Base64.
      * @throws PGPException PGP is brittle.
      */
     public static PGPSecretKeyRing restoreSecretKeyBackup(SecretkeyElement backup, OpenPgpSecretKeyBackupPassphrase backupCode)
             throws InvalidBackupCodeException, IOException, PGPException {
         byte[] encrypted = Base64.decode(backup.getB64Data());
+        if (encrypted == null) {
+            throw new IOException("The backup is not valid Base64");
+        }
         InputStream encryptedIn = new ByteArrayInputStream(encrypted);
         ByteArrayOutputStream plaintextOut = new ByteArrayOutputStream();
 
