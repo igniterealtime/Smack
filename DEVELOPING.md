@@ -100,6 +100,23 @@ Import Java Code Style settings from `./resources/intellij/smack_formatter.xml` 
 
 _We've noticed, at time of writing, that IntelliJ often requires a restart when applying new rules - no amount of OK/Apply will do the trick._
 
+# Modularity and Layering
+
+Smack is modular: applications only use the subprojects they need, and an extension or a transport can be replaced or left out.
+This only works if the layers stay separated, so please avoid layering violations.
+
+- Dependencies point in one direction: extensions and transports depend on `smack-core`, but `smack-core` must not know a particular extension or transport.
+- A lower layer offers a generic mechanism, and does not know the feature that uses it. Name and document the mechanism after what it does, and not after its first user.
+- A feature asks for the capability it needs, and not for the implementation that happens to provide it.
+- If a feature needs something from a lower layer, then add a generic hook there instead of a special case for this feature.
+
+For example, stream compression in the modular connection is a filter for the data that is sent and received.
+The compression module adds it with `ModularXmppClientToServerConnectionInternal.addXmppInputOutputFilter()`.
+If it has to know whether compression is possible with the active transport, then the internal connection interface should tell whether the transport *supports filters*, and not whether it *supports compression*.
+The transport then does not need to know that compression exists, and any other filter can use the same method.
+
+There is older code in Smack that does not follow these rules. Do not take it as an example.
+
 # Smack Providers
 
 Providers are responsible for parsing the XMPP XML stream into new Java objects.
