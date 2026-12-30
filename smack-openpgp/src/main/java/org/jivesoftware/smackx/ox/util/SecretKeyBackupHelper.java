@@ -26,10 +26,10 @@ import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.ox.OpenPgpSecretKeyBackupPassphrase;
-import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
 import org.jivesoftware.smackx.ox.exception.InvalidBackupCodeException;
 import org.jivesoftware.smackx.ox.exception.MissingOpenPgpKeyException;
+import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
@@ -74,7 +74,7 @@ public class SecretKeyBackupHelper {
      * Create a {@link SecretkeyElement} which contains the secret keys listed in {@code fingerprints} and is encrypted
      * symmetrically using the {@code backupCode}.
      *
-     * @param provider {@link OpenPgpProvider} for symmetric encryption.
+     * @param store the {@link OpenPgpStore} which contains the secret keys.
      * @param owner owner of the secret keys (usually our jid).
      * @param fingerprints set of {@link OpenPgpV4Fingerprint}s of the keys which are going to be backed up.
      * @param backupCode passphrase for symmetric encryption.
@@ -85,7 +85,7 @@ public class SecretKeyBackupHelper {
      * @throws MissingOpenPgpKeyException in case one of the keys whose fingerprint is in {@code fingerprints} is
      * not accessible.
      */
-    public static SecretkeyElement createSecretkeyElement(OpenPgpProvider provider,
+    public static SecretkeyElement createSecretkeyElement(OpenPgpStore store,
                                                           BareJid owner,
                                                           Set<OpenPgpV4Fingerprint> fingerprints,
                                                           OpenPgpSecretKeyBackupPassphrase backupCode)
@@ -94,7 +94,7 @@ public class SecretKeyBackupHelper {
 
         for (OpenPgpV4Fingerprint fingerprint : fingerprints) {
 
-            PGPSecretKeyRing key = provider.getStore().getSecretKeyRing(owner, fingerprint);
+            PGPSecretKeyRing key = store.getSecretKeyRing(owner, fingerprint);
             if (key == null) {
                 throw new MissingOpenPgpKeyException(owner, fingerprint);
             }

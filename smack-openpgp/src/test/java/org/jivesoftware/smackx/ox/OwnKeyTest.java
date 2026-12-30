@@ -37,6 +37,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 
 import org.jivesoftware.smack.SmackException;
@@ -126,6 +127,69 @@ public class OwnKeyTest extends SmackTestSuite {
         assertFalse(self.hasSecretKeyAvailable());
         assertNull(self.getAnnouncedPublicKeys());
         assertNull(self.getTrustedAnnouncedKeys());
+    }
+
+    /**
+     * The application may replace the provider at any time. A new key must not end up in another store than the one it is
+     * published from.
+     *
+     * @throws SmackException if the test fails.
+     * @throws XMPPException if the test fails.
+     * @throws InterruptedException if the test fails.
+     * @throws IOException if the test fails.
+     * @throws PGPException if the test fails.
+     * @throws NoSuchAlgorithmException if the test fails.
+     * @throws NoSuchProviderException if the test fails.
+     * @throws InvalidAlgorithmParameterException if the test fails.
+     */
+    @Test
+    public void storeIsOnlyReadOncePerOperationTest() throws SmackException, XMPPException, InterruptedException,
+                    IOException, PGPException, NoSuchAlgorithmException, NoSuchProviderException,
+                    InvalidAlgorithmParameterException {
+        AtomicInteger invocations = new AtomicInteger();
+        manager.setOpenPgpProvider(new PainlessOpenPgpProvider(store) {
+            @Override
+            public OpenPgpStore getStore() {
+                invocations.incrementAndGet();
+                return super.getStore();
+            }
+        });
+
+        manager.announceSupportAndPublish();
+        assertEquals(1, invocations.get());
+
+        manager.generateAndImportKeyPair(ownJid);
+        assertEquals(2, invocations.get());
+    }
+
+    @Test
+    public void methodsRequireStoreTest() {
+        manager.setOpenPgpProvider(new PainlessOpenPgpProvider(store) {
+            @Override
+            public OpenPgpStore getStore() {
+                return null;
+            }
+        });
+        assertMethodsThrowIllegalStateException();
+
+        manager.setOpenPgpProvider(null);
+        assertMethodsThrowIllegalStateException();
+
+        assertEquals(Collections.emptyList(), connection.takeRequests());
+    }
+
+    private void assertMethodsThrowIllegalStateException() {
+        assertThrows(IllegalStateException.class, () -> manager.getOpenPgpSelf());
+        assertThrows(IllegalStateException.class, () -> manager.getOpenPgpContact(ownJid.asEntityBareJidOrThrow()));
+        assertThrows(IllegalStateException.class, () -> manager.getOurFingerprint());
+        assertThrows(IllegalStateException.class, () -> manager.hasSecretKeysAvailable());
+        assertThrows(IllegalStateException.class, () -> manager.generateKeyRing(ownJid));
+        assertThrows(IllegalStateException.class, () -> manager.generateAndImportKeyPair(ownJid));
+        assertThrows(IllegalStateException.class, () -> manager.announceSupportAndPublish());
+        assertThrows(IllegalStateException.class, () -> manager.backupSecretKeyToServer(availableKeys -> availableKeys));
+        assertThrows(IllegalStateException.class, () -> manager.restoreSecretKeyServerBackup(() -> {
+            throw new AssertionError("Must not ask for the backup code");
+        }));
     }
 
     @Test

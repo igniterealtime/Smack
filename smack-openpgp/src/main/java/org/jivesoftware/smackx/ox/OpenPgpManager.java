@@ -265,8 +265,8 @@ public final class OpenPgpManager extends Manager {
      * @throws SmackException.NotLoggedInException if we are not logged in
      */
     public OpenPgpSelf getOpenPgpSelf() throws SmackException.NotLoggedInException {
-        throwIfNoProviderSet();
-        return new OpenPgpSelf(getJidOrThrow(), provider.getStore());
+        OpenPgpStore store = getStoreOrThrow();
+        return new OpenPgpSelf(getJidOrThrow(), store);
     }
 
     /**
@@ -296,13 +296,15 @@ public final class OpenPgpManager extends Manager {
             PubSubException.NotALeafNodeException, XMPPException.XMPPErrorException,
             SmackException.NotConnectedException, SmackException.NoResponseException, IOException,
             InvalidAlgorithmParameterException, SmackException.NotLoggedInException, PGPException {
-        throwIfNoProviderSet();
-        throwIfNotAuthenticated();
+        // The application may replace the provider in the meantime. Do not use the keys of two different stores.
+        final OpenPgpStore store = getStoreOrThrow();
+        final BareJid ourJid = getJidOrThrow();
+        final OpenPgpSelf self = new OpenPgpSelf(ourJid, store);
 
-        OpenPgpV4Fingerprint primaryFingerprint = getOurFingerprint();
+        OpenPgpV4Fingerprint primaryFingerprint = self.getSigningKeyFingerprint();
 
         if (primaryFingerprint == null) {
-            primaryFingerprint = generateAndImportKeyPair(getJidOrThrow());
+            primaryFingerprint = generateAndImportKeyPair(store, ourJid);
         }
 
         // Create <pubkey/> element
@@ -311,18 +313,18 @@ public final class OpenPgpManager extends Manager {
             OpenPgpV4Fingerprint mergedFingerprint;
             do {
                 mergedFingerprint = primaryFingerprint;
-                importPublicPartOfSecretKey(getJidOrThrow(), mergedFingerprint);
-                importPublishedPublicKey(getJidOrThrow(), mergedFingerprint);
+                importPublicPartOfSecretKey(store, ourJid, mergedFingerprint);
+                importPublishedPublicKey(store, ourJid, mergedFingerprint);
                 // The key may have been revoked by another client. Then another one of our keys is used, if there is one.
-                primaryFingerprint = getOurFingerprint();
+                primaryFingerprint = self.getSigningKeyFingerprint();
             } while (!mergedFingerprint.equals(primaryFingerprint));
 
-            if (!getOpenPgpSelf().hasUsableSigningKey()) {
+            if (!self.hasUsableSigningKey()) {
                 // Publish it nevertheless, as the contacts have to get to know that it is revoked.
                 LOGGER.warning("The OpenPGP key " + primaryFingerprint + " can not be used to sign");
             }
 
-            pubkeyElement = createPubkeyElement(getJidOrThrow(), primaryFingerprint, new Date());
+            pubkeyElement = createPubkeyElement(store, ourJid, primaryFingerprint, new Date());
         } catch (MissingOpenPgpKeyException | MissingUserIdOnKeyException e) {
             throw new PGPException("Cannot publish our public key", e);
         }
@@ -356,11 +358,14 @@ public final class OpenPgpManager extends Manager {
             throws NoSuchAlgorithmException, InvalidAlgorithmParameterException, NoSuchProviderException,
             PGPException, IOException {
 
-        throwIfNoProviderSet();
-        OpenPgpStore store = provider.getStore();
+        return generateAndImportKeyPair(getStoreOrThrow(), ourJid);
+    }
 
-        PGPSecretKeyRing keys = generateKeyRing(ourJid);
-        importKeyRing(ourJid, keys);
+    private static OpenPgpV4Fingerprint generateAndImportKeyPair(OpenPgpStore store, BareJid ourJid)
+            throws NoSuchAlgorithmException, InvalidAlgorithmParameterException, NoSuchProviderException,
+            PGPException, IOException {
+        PGPSecretKeyRing keys = store.generateKeyRing(ourJid);
+        importKeyRing(store, ourJid, keys);
 
         OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(keys);
 
@@ -386,15 +391,14 @@ public final class OpenPgpManager extends Manager {
      */
     public PGPSecretKeyRing generateKeyRing(BareJid ourJid)
             throws PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException {
-        throwIfNoProviderSet();
-        PGPSecretKeyRing keys = provider.getStore().generateKeyRing(ourJid);
-        return keys;
+        return getStoreOrThrow().generateKeyRing(ourJid);
     }
 
-    private void importKeyRing(BareJid ourJid, PGPSecretKeyRing secretKeys) throws IOException, PGPException {
+    private static void importKeyRing(OpenPgpStore store, BareJid ourJid, PGPSecretKeyRing secretKeys)
+            throws IOException, PGPException {
         try {
-            provider.getStore().importSecretKey(ourJid, secretKeys);
-            provider.getStore().importPublicKey(ourJid, secretKeys.toCertificate());
+            store.importSecretKey(ourJid, secretKeys);
+            store.importPublicKey(ourJid, secretKeys.toCertificate());
         } catch (MissingUserIdOnKeyException e) {
             // This should never throw, since we set our jid literally one line above this comment.
             throw new AssertionError(e);
@@ -405,15 +409,15 @@ public final class OpenPgpManager extends Manager {
      * Import the public part of our secret key. It is missing, or lacks the latest changes, if only the secret key was
      * imported.
      *
+     * @param store the store with our keys.
      * @param ourJid our {@link BareJid}.
      * @param fingerprint the fingerprint of our key.
      * @throws IOException IO is dangerous.
      * @throws PGPException PGP is brittle.
      * @throws MissingUserIdOnKeyException if the key has no valid User ID with our JID.
      */
-    private void importPublicPartOfSecretKey(BareJid ourJid, OpenPgpV4Fingerprint fingerprint)
+    private static void importPublicPartOfSecretKey(OpenPgpStore store, BareJid ourJid, OpenPgpV4Fingerprint fingerprint)
             throws IOException, PGPException, MissingUserIdOnKeyException {
-        OpenPgpStore store = provider.getStore();
         PGPSecretKeyRing secretKeys = store.getSecretKeyRing(ourJid, fingerprint);
         if (secretKeys != null) {
             store.importPublicKey(ourJid, secretKeys.toCertificate());
@@ -424,6 +428,7 @@ public final class OpenPgpManager extends Manager {
      * Merge the published version of our key with the one in the store. Otherwise we would not know, for example, that our
      * key was revoked by another client.
      *
+     * @param store the store with our keys.
      * @param ourJid our {@link BareJid}.
      * @param fingerprint the fingerprint of our key.
      * @throws InterruptedException if the thread gets interrupted.
@@ -433,7 +438,7 @@ public final class OpenPgpManager extends Manager {
      * @throws XMPPException.XMPPErrorException if the server returned an error, unless the key is not yet published.
      * @throws IOException if the key can not be stored.
      */
-    private void importPublishedPublicKey(BareJid ourJid, OpenPgpV4Fingerprint fingerprint)
+    private void importPublishedPublicKey(OpenPgpStore store, BareJid ourJid, OpenPgpV4Fingerprint fingerprint)
             throws InterruptedException, PubSubException.NotALeafNodeException, SmackException.NotConnectedException,
             SmackException.NoResponseException, XMPPException.XMPPErrorException, IOException {
         PubkeyElement publishedKey;
@@ -468,7 +473,7 @@ public final class OpenPgpManager extends Manager {
         }
 
         try {
-            provider.getStore().importPublicKey(ourJid, publicKeys);
+            store.importPublicKey(ourJid, publicKeys);
         } catch (PGPException | MissingUserIdOnKeyException | RuntimeException e) {
             LOGGER.log(Level.FINE, "Our published key " + fingerprint + " can not be imported", e);
         }
@@ -495,8 +500,7 @@ public final class OpenPgpManager extends Manager {
      * @return {@link OpenPgpContact}.
      */
     public OpenPgpContact getOpenPgpContact(EntityBareJid jid) {
-        throwIfNoProviderSet();
-        return provider.getStore().getOpenPgpContact(jid);
+        return getStoreOrThrow().getOpenPgpContact(jid);
     }
 
     /**
@@ -510,7 +514,6 @@ public final class OpenPgpManager extends Manager {
      * @throws IOException IO is dangerous.
      */
     public boolean hasSecretKeysAvailable() throws SmackException.NotLoggedInException, PGPException, IOException {
-        throwIfNoProviderSet();
         return getOpenPgpSelf().hasSecretKeyAvailable();
     }
 
@@ -598,12 +601,12 @@ public final class OpenPgpManager extends Manager {
             XMPPException.XMPPErrorException, SmackException.NotConnectedException, SmackException.NoResponseException,
             SmackException.NotLoggedInException, IOException,
             SmackException.FeatureNotSupportedException, PGPException, MissingOpenPgpKeyException {
-        throwIfNoProviderSet();
+        OpenPgpStore store = getStoreOrThrow();
         throwIfNotAuthenticated();
 
         BareJid ownJid = connection().getUser().asBareJid();
 
-        PGPSecretKeyRingCollection secretKeyRings = provider.getStore().getSecretKeysOf(ownJid);
+        PGPSecretKeyRingCollection secretKeyRings = store.getSecretKeysOf(ownJid);
 
         if (secretKeyRings == null || !secretKeyRings.iterator().hasNext()) {
             throw new MissingOpenPgpKeyException(ownJid);
@@ -620,7 +623,7 @@ public final class OpenPgpManager extends Manager {
             throw new MissingOpenPgpKeyException(ownJid);
         }
 
-        SecretkeyElement secretKey = SecretKeyBackupHelper.createSecretkeyElement(provider, ownJid, selectedKeyPairs, passphrase);
+        SecretkeyElement secretKey = SecretKeyBackupHelper.createSecretkeyElement(store, ownJid, selectedKeyPairs, passphrase);
 
         OpenPgpPubSubUtil.depositSecretKey(connection(), secretKey);
     }
@@ -666,8 +669,8 @@ public final class OpenPgpManager extends Manager {
             SmackException.NotConnectedException, SmackException.NoResponseException,
             InvalidBackupCodeException, SmackException.NotLoggedInException, IOException, MissingUserIdOnKeyException,
             NoBackupFoundException, PGPException {
-        throwIfNoProviderSet();
-        throwIfNotAuthenticated();
+        final OpenPgpStore store = getStoreOrThrow();
+        final BareJid ownJid = getJidOrThrow();
         SecretkeyElement backup = OpenPgpPubSubUtil.fetchSecretKey(pepManager);
         if (backup == null) {
             throw new NoBackupFoundException();
@@ -680,8 +683,8 @@ public final class OpenPgpManager extends Manager {
         while (iterator.hasNext()) {
             PGPSecretKeyRing secretKeys = iterator.next();
             try {
-                provider.getStore().importSecretKey(getJidOrThrow(), secretKeys);
-                provider.getStore().importPublicKey(getJidOrThrow(), secretKeys.toCertificate());
+                store.importSecretKey(ownJid, secretKeys);
+                store.importPublicKey(ownJid, secretKeys.toCertificate());
             } catch (MissingUserIdOnKeyException | PGPException e) {
                 if (restoredKeys.isEmpty() && !iterator.hasNext()) {
                     throw e;
@@ -693,7 +696,7 @@ public final class OpenPgpManager extends Manager {
 
             // Only create the fingerprint once the key was imported, as the import checks the version of the key.
             OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
-            getOpenPgpSelf().trust(fingerprint);
+            store.setTrust(ownJid, fingerprint, OpenPgpTrustStore.Trust.trusted);
             restoredKeys.add(fingerprint);
         }
 
@@ -733,8 +736,13 @@ public final class OpenPgpManager extends Manager {
             return;
         }
 
-        OpenPgpStore store = provider.getStore();
         try {
+            OpenPgpStore store = provider.getStore();
+            if (store == null) {
+                LOGGER.fine("Ignoring key list event of " + from + ", since the OpenPgpProvider has no OpenPgpStore");
+                return;
+            }
+
             if (!shouldProcessKeyListEventOf(from, store)) {
                 LOGGER.fine("Ignoring key list event of " + from + ", since it is not one of our contacts");
                 return;
@@ -754,8 +762,8 @@ public final class OpenPgpManager extends Manager {
                 | PubSubException.NotAPubSubNodeException | IOException | PGPException e) {
             LOGGER.log(Level.FINE, "Could not update the keys of " + from, e);
         } catch (RuntimeException e) {
-            // The store and its contacts may be implemented by the application. PepManager would not notify the remaining
-            // listeners.
+            // The provider, the store and its contacts may be implemented by the application. PepManager would not notify the
+            // remaining listeners.
             LOGGER.log(Level.WARNING, "Could not update the keys of " + from, e);
         }
     }
@@ -941,6 +949,7 @@ public final class OpenPgpManager extends Manager {
      * Create a {@link PubkeyElement} which contains the OpenPGP public key of {@code owner} which belongs to
      * the {@link OpenPgpV4Fingerprint} {@code fingerprint}.
      *
+     * @param store the store with the public key
      * @param owner owner of the public key
      * @param fingerprint fingerprint of the key
      * @param date date of creation of the element
@@ -948,11 +957,12 @@ public final class OpenPgpManager extends Manager {
      *
      * @throws MissingOpenPgpKeyException if the public key notated by the fingerprint cannot be found
      */
-    private PubkeyElement createPubkeyElement(BareJid owner,
-                                              OpenPgpV4Fingerprint fingerprint,
-                                              Date date)
+    private static PubkeyElement createPubkeyElement(OpenPgpStore store,
+                                                     BareJid owner,
+                                                     OpenPgpV4Fingerprint fingerprint,
+                                                     Date date)
             throws MissingOpenPgpKeyException, IOException, PGPException {
-        PGPPublicKeyRing ring = provider.getStore().getPublicKeyRing(owner, fingerprint);
+        PGPPublicKeyRing ring = store.getPublicKeyRing(owner, fingerprint);
         if (ring != null) {
             byte[] keyBytes = ring.getEncoded(true);
             return createPubkeyElement(keyBytes, date);
@@ -1048,13 +1058,22 @@ public final class OpenPgpManager extends Manager {
     }
 
     /**
-     * Throw an {@link IllegalStateException} if no {@link OpenPgpProvider} is set.
-     * The OpenPgpProvider is used to process information related to RFC-4880.
+     * Return the {@link OpenPgpStore} of the current {@link OpenPgpProvider}. Only call this once per operation, as the
+     * application may replace the provider at any time.
+     *
+     * @return the store, never <code>null</code>.
+     * @throws IllegalStateException if no {@link OpenPgpProvider} is set, or if it has no store.
      */
-    private void throwIfNoProviderSet() {
+    private OpenPgpStore getStoreOrThrow() {
+        OpenPgpProvider provider = this.provider;
         if (provider == null) {
             throw new IllegalStateException("No OpenPgpProvider set!");
         }
+        OpenPgpStore store = provider.getStore();
+        if (store == null) {
+            throw new IllegalStateException("The OpenPgpProvider has no OpenPgpStore");
+        }
+        return store;
     }
 
     /**

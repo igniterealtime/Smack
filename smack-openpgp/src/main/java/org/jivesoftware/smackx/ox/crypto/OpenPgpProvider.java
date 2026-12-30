@@ -22,6 +22,7 @@ import java.util.Collection;
 import org.jivesoftware.smack.XMPPConnection;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.OpenPgpSelf;
 import org.jivesoftware.smackx.ox.element.CryptElement;
@@ -37,10 +38,13 @@ import org.pgpainless.encryption_signing.EncryptionResult;
 public interface OpenPgpProvider {
 
     /**
-     * Return the {@link OpenPgpStore} instance of this provider.
-     * This MUST NOT return null.
+     * Return the {@link OpenPgpStore} in which this provider keeps the OpenPGP keys.
+     * <p>
+     * Without a store, the methods of {@link OpenPgpManager} that manage keys throw an {@link IllegalStateException}, and
+     * changes of the keys of contacts are ignored. Hence a provider that wraps another one has to return its store.
+     * </p>
      *
-     * @return the store.
+     * @return the store, or <code>null</code> if this provider keeps the keys elsewhere.
      */
     OpenPgpStore getStore();
 

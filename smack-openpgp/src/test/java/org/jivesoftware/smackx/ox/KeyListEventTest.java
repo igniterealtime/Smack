@@ -36,6 +36,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
 
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPException;
@@ -43,6 +44,7 @@ import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.parsing.SmackParsingException;
 import org.jivesoftware.smack.roster.Roster;
+import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.util.stringencoder.Base64;
@@ -52,6 +54,7 @@ import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 import org.jivesoftware.smackx.pep.PepEventListener;
 import org.jivesoftware.smackx.pep.PepManager;
@@ -272,6 +275,26 @@ public class KeyListEventTest extends SmackTestSuite {
         manager.setOpenPgpProvider(null);
 
         receiveEvent(ALICE, hasPayload);
+
+        assertEquals(Collections.emptyList(), connection.takeRequests());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void eventIsIgnoredWithoutStoreTest(boolean hasPayload) throws SmackException, InterruptedException,
+                    IOException, XmlPullParserException, SmackParsingException {
+        manager.setOpenPgpProvider(new PainlessOpenPgpProvider(store) {
+            @Override
+            public OpenPgpStore getStore() {
+                return null;
+            }
+        });
+
+        // Unchecked exceptions are caught and logged.
+        try (LogRecordCounter counter = LogRecordCounter.attachTo(OpenPgpManager.class, Level.INFO)) {
+            receiveEvent(ALICE, hasPayload);
+            assertEquals(0, counter.getCount());
+        }
 
         assertEquals(Collections.emptyList(), connection.takeRequests());
     }

@@ -30,7 +30,6 @@ import java.util.Collections;
 
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
-import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
 import org.jivesoftware.smackx.ox.exception.InvalidBackupCodeException;
 import org.jivesoftware.smackx.ox.exception.MissingOpenPgpKeyException;
@@ -81,19 +80,18 @@ public class SecretKeyBackupHelperTest extends SmackTestSuite {
             throws PGPException, NoSuchAlgorithmException, InvalidAlgorithmParameterException,
             IOException, MissingUserIdOnKeyException, MissingOpenPgpKeyException, InvalidBackupCodeException {
 
-        // Prepare store and provider and so on...
+        // Prepare store and so on...
         FileBasedOpenPgpStore store = new FileBasedOpenPgpStore(basePath);
-        PainlessOpenPgpProvider provider = new PainlessOpenPgpProvider(store);
 
         // Generate and import key
         PGPSecretKeyRing secretKeys = PGPainless.getInstance().generateKey()
                 .simpleEcKeyRing("xmpp:alice@wonderland.lit").getPGPSecretKeyRing();
         BareJid jid = JidCreate.bareFrom("alice@wonderland.lit");
-        provider.getStore().importSecretKey(jid, secretKeys);
+        store.importSecretKey(jid, secretKeys);
 
         // Create encrypted backup
         OpenPgpSecretKeyBackupPassphrase backupCode = SecretKeyBackupHelper.generateBackupPassword();
-        SecretkeyElement element = SecretKeyBackupHelper.createSecretkeyElement(provider, jid,
+        SecretkeyElement element = SecretKeyBackupHelper.createSecretkeyElement(store, jid,
                 Collections.singleton(new OpenPgpV4Fingerprint(secretKeys)), backupCode);
 
         // Decrypt backup and compare
