@@ -73,7 +73,11 @@ public abstract class OpenPgpContentElement implements ExtensionElement {
 
     /**
      * Return the timestamp on which the encrypted element has been created.
-     * This should be checked for sanity by the client.
+     * <p>
+     * Smack neither checks this timestamp, nor if a message was already received before. A server that knows the message is
+     * able to deliver it later or more than once. Hence XEP-0373 § 3.2 recommends to verify that the timestamp is plausible,
+     * or to display it to the user. This has to be done by the application.
+     * </p>
      *
      * @return timestamp.
      */

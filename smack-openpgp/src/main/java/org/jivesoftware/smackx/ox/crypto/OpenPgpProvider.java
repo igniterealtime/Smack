@@ -32,7 +32,7 @@ import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 
 import org.bouncycastle.openpgp.PGPException;
-import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.encryption_signing.EncryptionResult;
 
 public interface OpenPgpProvider {
 
@@ -40,7 +40,7 @@ public interface OpenPgpProvider {
      * Return the {@link OpenPgpStore} instance of this provider.
      * This MUST NOT return null.
      *
-     * @return store TODO javadoc me please
+     * @return the store.
      */
     OpenPgpStore getStore();
 
@@ -52,7 +52,7 @@ public interface OpenPgpProvider {
      * @param recipients recipients identities.
      *
      * @return signed and encrypted {@link SigncryptElement} as a {@link OpenPgpElement}, along with
-     * {@link OpenPgpMetadata} about the encryption/signatures.
+     * {@link EncryptionResult} about the encryption/signatures.
      *
      * @throws IOException IO is dangerous
      * @throws PGPException PGP is brittle
@@ -65,7 +65,7 @@ public interface OpenPgpProvider {
      * @param element {@link SignElement} which contains a payload.
      * @param self our OpenPGP identity.
      *
-     * @return signed {@link SignElement} as {@link OpenPgpElement}, along with {@link OpenPgpMetadata} about the
+     * @return signed {@link SignElement} as {@link OpenPgpElement}, along with {@link EncryptionResult} about the
      * signatures.
      *
      * @throws IOException IO is dangerous
@@ -80,7 +80,7 @@ public interface OpenPgpProvider {
      * @param self our own OpenPGP identity.
      * @param recipients recipient identities.
      *
-     * @return encrypted {@link CryptElement} as an {@link OpenPgpElement}, along with {@link OpenPgpMetadata} about
+     * @return encrypted {@link CryptElement} as an {@link OpenPgpElement}, along with {@link EncryptionResult} about
      * the encryption.
      *
      * @throws IOException IO is dangerous

@@ -50,6 +50,7 @@ import org.jivesoftware.smack.roster.Roster;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
+import org.jivesoftware.smackx.caps.EntityCapsManager;
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.ox.callback.backup.AskForBackupCodeCallback;
 import org.jivesoftware.smackx.ox.callback.backup.SecretKeyBackupSelectionCallback;
@@ -73,8 +74,8 @@ import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore;
 import org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil;
 import org.jivesoftware.smackx.ox.util.SecretKeyBackupHelper;
+import org.jivesoftware.smackx.ox_im.OXInstantMessagingManager;
 import org.jivesoftware.smackx.pep.PepEventListener;
-import org.jivesoftware.smackx.pep.PepListener;
 import org.jivesoftware.smackx.pep.PepManager;
 import org.jivesoftware.smackx.pubsub.LeafNode;
 import org.jivesoftware.smackx.pubsub.PubSubException;
@@ -116,7 +117,7 @@ import org.pgpainless.key.util.KeyRingUtils;
  * <pre>
  * {@code
  * OpenPgpStore store = new FileBasedOpenPgpStore(storePath);
- * OpenPgpProvider provider = new PainlessOpenPgpProvider(connection, store);
+ * OpenPgpProvider provider = new PainlessOpenPgpProvider(store);
  * openPgpManager.setOpenPgpProvider(provider);
  * }
  * </pre>
@@ -134,14 +135,34 @@ import org.pgpainless.key.util.KeyRingUtils;
  * or try to restore a secret key backup from your private PubSub node by doing
  * {@link #restoreSecretKeyServerBackup(AskForBackupCodeCallback)}.<br>
  * <br>
- * In any case you should still do an {@link #announceSupportAndPublish()} afterwards.
- * <br>
+ * In any case you should still do an {@link #announceSupportAndPublish()} afterwards. Note that this method generates and
+ * publishes a fresh key if there is none. If this is not desired, for example because there should already be a key, then
+ * check first that {@link #getOurFingerprint()} does not return <code>null</code>.<br>
  * <br>
  * Contacts are represented by {@link OpenPgpContact}s in the context of OpenPGP for XMPP. You can get those by using
  * {@link #getOpenPgpContact(EntityBareJid)}. The main function of {@link OpenPgpContact}s is to bundle information
  * about the OpenPGP capabilities of a contact in one spot. The pendant to the {@link OpenPgpContact} is the
  * {@link OpenPgpSelf}, which encapsulates your own OpenPGP identity. Both classes can be used to acquire information
  * about the OpenPGP keys of a user.
+ *
+ * <h2>Updating the keys of contacts</h2>
+ *
+ * After {@link #announceSupportAndPublish()} was called, a change of the keys of a contact causes an event, and the changed
+ * keys are fetched automatically. Those events are only sent by the servers of contacts whose presence we are subscribed to,
+ * and only if entity capabilities are enabled, which is the default, see
+ * {@link EntityCapsManager#disableEntityCaps()}. In all other cases, use {@link OpenPgpContact#updateKeys(XMPPConnection)}
+ * to fetch the keys of a contact. The keys are also updated if a message is received that is signed with an unknown key, but
+ * <em>not</em> before a message is sent.
+ *
+ * <h2>Received messages</h2>
+ *
+ * Messages of the type normal or chat which contain an {@link OpenPgpElement} are decrypted and verified automatically. A
+ * signed message is ignored, unless it is signed by a key of the sender and we are one of its signed recipients. The trust
+ * state of the key does not matter, see {@link OpenPgpContact#distrust(OpenPgpV4Fingerprint)}. Everything else, for example
+ * messages of a group chat, carbon copies, and messages of an archive, is not processed. Use
+ * {@link #decryptOpenPgpElement(OpenPgpElement, OpenPgpContact)} in this case, or
+ * {@link OXInstantMessagingManager#decryptAndVerify(OpenPgpElement, OpenPgpContact)}, which also checks the signature and
+ * the recipients.
  *
  * <h2>Elements</h2>
  *
@@ -241,7 +262,7 @@ public final class OpenPgpManager extends Manager {
     /**
      * Get our OpenPGP self.
      *
-     * @return self TODO javadoc me please
+     * @return our own OpenPGP identity.
      * @throws SmackException.NotLoggedInException if we are not logged in
      */
     public OpenPgpSelf getOpenPgpSelf() throws SmackException.NotLoggedInException {
@@ -254,7 +275,9 @@ public final class OpenPgpManager extends Manager {
      * Publish the public key to the Public Key Node and update the Public Key Metadata Node with our keys fingerprint.
      * If the published version of our key differs from the one in the store, for example because another client changed it,
      * then both are merged first. Nothing is published if our contacts already have access to this version of the key.
-     * Lastly register a {@link PepListener} which listens for updates to Public Key Metadata Nodes.
+     * Lastly register a {@link PepEventListener} which listens for updates to Public Key Metadata Nodes. The servers only
+     * send them for contacts whose presence we are subscribed to, and only if entity capabilities are enabled. Use
+     * {@link OpenPgpContact#updateKeys(XMPPConnection)} to update the keys of other contacts.
      *
      * @throws NoSuchAlgorithmException if we are missing an algorithm to generate a fresh key pair.
      * @throws NoSuchProviderException if we are missing a suitable {@link java.security.Provider}.
@@ -313,7 +336,14 @@ public final class OpenPgpManager extends Manager {
     }
 
     /**
-     * Generate a fresh OpenPGP key pair and import it.
+     * Generate a fresh OpenPGP key pair and import it. The key is marked as trusted. If we already have a key, then this
+     * adds another one.
+     * <p>
+     * See {@link #generateKeyRing(BareJid)} for the properties of the key. In particular, it expires after five years. In
+     * order to extend this, change the secret key with {@link org.pgpainless.PGPainless#modifyKeyRing(PGPSecretKeyRing)},
+     * import the result with {@link OpenPgpStore#importSecretKey(BareJid, PGPSecretKeyRing)}, and publish it with
+     * {@link #announceSupportAndPublish()}.
+     * </p>
      *
      * @param ourJid our {@link BareJid}.
      * @return {@link OpenPgpV4Fingerprint} of the generated key.
@@ -340,6 +370,21 @@ public final class OpenPgpManager extends Manager {
         return fingerprint;
     }
 
+    /**
+     * Generate a fresh OpenPGP key pair, but do not import it. This invokes {@link OpenPgpStore#generateKeyRing(BareJid)}.
+     * <p>
+     * Unless the store does something else, the key has a single User ID, which contains our JID, it expires after five
+     * years, and it is not protected with a passphrase. Generate the key with PGPainless and import it into the store, if you
+     * need a key with other properties.
+     * </p>
+     *
+     * @param ourJid our {@link BareJid}.
+     * @return the generated key.
+     * @throws PGPException PGP is brittle.
+     * @throws NoSuchAlgorithmException if the JVM doesn't support one of the used algorithms.
+     * @throws NoSuchProviderException if we are missing a cryptographic provider.
+     * @throws InvalidAlgorithmParameterException if the used algorithm parameters are invalid.
+     */
     public PGPSecretKeyRing generateKeyRing(BareJid ourJid)
             throws PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException {
         throwIfNoProviderSet();

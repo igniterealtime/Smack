@@ -411,7 +411,7 @@ public class OpenPgpPubSubUtil {
      *
      * @param pm PubSubManager
      * @param nodeName name of the node
-     * @return node TODO javadoc me please
+     * @return the node.
      *
      * @throws XMPPException.XMPPErrorException in case of an XMPP protocol error.
      * @throws PubSubException.NotALeafNodeException if the queried node is not a {@link LeafNode}.
@@ -590,7 +590,7 @@ public class OpenPgpPubSubUtil {
      *
      * @param pubSubManager pubsub manager
      * @param nodeName name of the node
-     * @return leafNode TODO javadoc me please
+     * @return the node.
      *
      * @throws PubSubException.NotALeafNodeException in case we already have the node cached, but it is not a LeafNode.
      */

@@ -29,6 +29,15 @@ public interface CryptElementReceivedListener {
      * A {@link CryptElement} has been received and successfully decrypted.
      * This listener is intended to be used by implementors of different OX usage profiles.
      * <p>
+     * The message is not signed. Therefore it is not known if it was really written by the contact, and its recipients, see
+     * {@link CryptElement#getTo()}, are not checked. Furthermore, Smack neither checks the timestamp of the message, see
+     * {@link CryptElement#getTimestamp()}, nor if the same message was already received before.
+     * </p>
+     * <p>
+     * The metadata contains the session key, which is sufficient to decrypt this message. Hence treat it like the content of
+     * the message.
+     * </p>
+     * <p>
      * The messages of a contact are processed one after the other. Therefore, implementations must not wait for a further
      * message of the same contact.
      * </p>

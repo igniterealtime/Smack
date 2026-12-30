@@ -154,7 +154,7 @@ public class OpenPgpMessage {
     /**
      * Return metadata about the encrypted message.
      *
-     * @return metadata TODO javadoc me please
+     * @return the metadata, for example about the signatures.
      */
     public OpenPgpMetadata getMetadata() {
         return metadata;

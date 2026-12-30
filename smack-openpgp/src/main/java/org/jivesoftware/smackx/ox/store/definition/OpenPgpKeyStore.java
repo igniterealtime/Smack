@@ -122,6 +122,11 @@ public interface OpenPgpKeyStore {
      * Generate a new {@link PGPSecretKeyRing} for {@code owner}.
      * The key will have a user-id containing the users {@link BareJid} (eg. "xmpp:juliet@capulet.lit").
      * This method MUST NOT return null.
+     * <p>
+     * The key is only returned, use {@link #importSecretKey(BareJid, PGPSecretKeyRing)} to add it to the store. The
+     * implementations provided by Smack generate a key which expires after five years, which has no other User IDs, and
+     * which is not protected with a passphrase.
+     * </p>
      *
      * @param owner owner of the key ring.
      * @return key ring

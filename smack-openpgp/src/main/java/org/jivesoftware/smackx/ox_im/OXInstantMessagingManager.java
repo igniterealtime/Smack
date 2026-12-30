@@ -82,9 +82,11 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  * {@code
  * instantManager.addOxMessageListener(
  *          new OxMessageListener() {
- *              void newIncomingOxMessage(OpenPgpContact contact,
- *                                        Message originalMessage,
- *                                        SigncryptElement decryptedPayload) {
+ *              @Override
+ *              public void newIncomingOxMessage(OpenPgpContact contact,
+ *                                               Message originalMessage,
+ *                                               SigncryptElement decryptedPayload,
+ *                                               OpenPgpMetadata metadata) {
  *                  Message.Body body = decryptedPayload.<Message.Body>getExtension(Message.Body.ELEMENT, Message.Body.NAMESPACE);
  *                  ...
  *              }
@@ -92,15 +94,12 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  * }
  * </pre>
  *
- * <h3>Finally, announce support for OX:IM</h3>
- * In order to let your contacts know, that you support message encrypting using the OpenPGP for XMPP: Instant Messaging
- * profile, you have to announce support for OX:IM.
+ * See the documentation of {@link OpenPgpManager} on which messages are processed.
  *
- * <pre>
- * {@code
- * instantManager.announceSupportForOxInstantMessaging();
- * }
- * </pre>
+ * <h3>Announcing support for OX:IM</h3>
+ * Your contacts have to know, that you support message encrypting using the OpenPGP for XMPP: Instant Messaging profile.
+ * There is nothing left to do, as the support for OX:IM is already announced once the instance was acquired. See
+ * {@link #contactSupportsOxInstantMessaging(BareJid)} on how to determine whether a contact supports it.
  *
  * <h2>Sending messages</h2>
  * In order to send an OX:IM message, just do
@@ -111,11 +110,16 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  * }
  * </pre>
  *
+ * The keys of the contact are not fetched when a message is sent. If they are not yet known, for example because the contact
+ * is not in the roster, then call {@link OpenPgpContact#updateKeys(XMPPConnection)} first.
+ * <br><br>
  * Note, that you have to decide, whether to trust the contacts keys prior to sending a message, otherwise undecided
  * keys are not included in the encryption process. You can trust keys by calling
- * {@link OpenPgpContact#trust(OpenPgpV4Fingerprint)}. Same goes for your own keys! In order to determine, whether
+ * {@link OpenPgpContact#trust(OpenPgpV4Fingerprint)}. Same goes for your own key! It is already trusted if it was generated
+ * or restored by the {@link OpenPgpManager}, but not if you imported it into the store yourself. In order to determine, whether
  * there are undecided keys, call {@link OpenPgpContact#hasUndecidedKeys()}. The trust state of a single key can be
- * determined using {@link OpenPgpContact#getTrust(OpenPgpV4Fingerprint)}.
+ * determined using {@link OpenPgpContact#getTrust(OpenPgpV4Fingerprint)}. It is not possible to send a message if either the
+ * contact or you have no trusted key that can be used.
  *
  * Note: This implementation does not yet have support for sending/receiving messages to/from MUCs.
  *
@@ -158,7 +162,8 @@ public final class OXInstantMessagingManager extends Manager {
     }
 
     /**
-     * Add the OX:IM namespace as a feature to our disco features.
+     * Add the OX:IM namespace as a feature to our disco features. This is already done when the instance of this manager is
+     * created.
      */
     public void announceSupportForOxInstantMessaging() {
         ServiceDiscoveryManager.getInstanceFor(connection())
@@ -241,6 +246,10 @@ public final class OXInstantMessagingManager extends Manager {
     /**
      * Add an {@link OxMessageListener}. The listener gets notified about incoming {@link OpenPgpMessage}s which
      * contained an OX-IM message.
+     * <p>
+     * A listener that references the connection prevents that the connection is garbage collected. Use
+     * {@link #removeOxMessageListener(OxMessageListener)} once it is no longer required.
+     * </p>
      *
      * @param listener listener
      * @return true if the listener gets added, otherwise false.
@@ -260,8 +269,10 @@ public final class OXInstantMessagingManager extends Manager {
     }
 
     /**
-     * Send an OX message to a {@link OpenPgpContact}. The message will be encrypted to all active keys of the contact,
-     * as well as all of our active keys. The message is also signed with our key.
+     * Send an OX message to a {@link OpenPgpContact}. The message will be encrypted to all keys that are announced by the
+     * contact and that are trusted, except the ones that can not be used, for example because they are expired or revoked. It
+     * is also signed with and encrypted to our key, which has to be trusted, too. Our other keys are not used. The keys of the
+     * contact are not updated by this method, see {@link OpenPgpContact#updateKeys(XMPPConnection)}.
      *
      * @param contact contact capable of OpenPGP for XMPP: Instant Messaging.
      * @param body message body.
@@ -272,7 +283,8 @@ public final class OXInstantMessagingManager extends Manager {
      * @throws IOException IO is dangerous
      * @throws SmackException.NotConnectedException if we are not connected
      * @throws SmackException.NotLoggedInException if we are not logged in
-     * @throws PGPException PGP is brittle
+     * @throws PGPException if the contact or we have no trusted key that can be used, or if something goes wrong during
+     * encryption
      * @throws IllegalArgumentException if the JID of the contact is not the one of a user, that is, if it has no localpart.
      */
     public EncryptionResult sendOxMessage(OpenPgpContact contact, CharSequence body)
@@ -345,12 +357,13 @@ public final class OXInstantMessagingManager extends Manager {
     }
 
     /**
-     * Wrap some {@code payload} into a {@link SigncryptElement}, sign and encrypt it for {@code contacts} and ourselves.
+     * Wrap some {@code payload} into a {@link SigncryptElement}, sign and encrypt it for {@code contacts} and ourselves. See
+     * {@link #sendOxMessage(OpenPgpContact, CharSequence)} on which keys are used.
      *
      * @param contacts recipients of the message
      * @param payload payload which will be encrypted and signed
      *
-     * @return encrypted and signed {@link OpenPgpElement}, along with {@link OpenPgpMetadata} about the
+     * @return encrypted and signed {@link OpenPgpElement}, along with {@link EncryptionResult} about the
      * encryption + signatures.
      *
      * @throws SmackException.NotLoggedInException in case we are not logged in

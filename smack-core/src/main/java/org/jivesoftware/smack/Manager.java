@@ -27,6 +27,10 @@ import org.jivesoftware.smack.util.Objects;
 
 /**
  * Managers provide the high-level API of certain functionality (often standardized by XMPP Extension Protocols).
+ * <p>
+ * A manager does not prevent that its connection is garbage collected. But a listener that is added to a manager does so, if
+ * it references the connection. Hence remove such listeners once they are no longer required.
+ * </p>
  */
 public abstract class Manager {
 

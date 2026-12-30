@@ -589,7 +589,7 @@
             <xmpp:SupportedXep>
                 <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0373.html"/>
                 <xmpp:status>complete</xmpp:status>
-                <xmpp:note>smack-experimental</xmpp:note>
+                <xmpp:note>smack-openpgp</xmpp:note>
                 <xmpp:version>0.3.2</xmpp:version>
             </xmpp:SupportedXep>
         </implements>
@@ -597,7 +597,7 @@
             <xmpp:SupportedXep>
                 <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0374.html"/>
                 <xmpp:status>complete</xmpp:status>
-                <xmpp:note>smack-experimental</xmpp:note>
+                <xmpp:note>smack-openpgp</xmpp:note>
                 <xmpp:version>0.2.0</xmpp:version>
             </xmpp:SupportedXep>
         </implements>

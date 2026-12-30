@@ -22,12 +22,18 @@ import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.element.SignElement;
 
 import org.pgpainless.decryption_verification.OpenPgpMetadata;
+import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 public interface SignElementReceivedListener {
 
     /**
      * A {@link SignElement} has been received and successfully been verified.
      * This listener is intended to be used by implementors of different OX usage profiles.
+     * <p>
+     * The message is signed by a key of the contact, but not necessarily by one that is trusted, see
+     * {@link OpenPgpContact#distrust(OpenPgpV4Fingerprint)}. Smack neither checks the timestamp of the message, see
+     * {@link SignElement#getTimestamp()}, nor if the same message was already received before.
+     * </p>
      * <p>
      * The messages of a contact are processed one after the other. Therefore, implementations must not wait for a further
      * message of the same contact.

@@ -111,7 +111,7 @@ public class OpenPgpContact {
     /**
      * Return the jid of the contact.
      *
-     * @return jid TODO javadoc me please
+     * @return the jid of the contact.
      */
     public BareJid getJid() {
         return jid;
@@ -304,7 +304,8 @@ public class OpenPgpContact {
     }
 
     /**
-     * Determine the {@link OpenPgpTrustStore.Trust} state of the key identified by the {@code fingerprint}.
+     * Determine the {@link OpenPgpTrustStore.Trust} state of the key identified by the {@code fingerprint}. See
+     * {@link #distrust(OpenPgpV4Fingerprint)} on how to use it for received messages.
      *
      * @param fingerprint {@link OpenPgpV4Fingerprint} of the key
      * @return trust record
@@ -344,6 +345,21 @@ public class OpenPgpContact {
 
     /**
      * Mark a key as {@link OpenPgpStore.Trust#untrusted}.
+     * <p>
+     * No messages are encrypted to this key any more. But the trust state is not checked when a message is received.
+     * Messages that are signed with this key are still accepted and passed to the listeners, like the ones that are signed
+     * with an {@link OpenPgpStore.Trust#undecided} key. Use the metadata that is passed to the listener to determine the
+     * trust state of the keys that were used to sign the message:
+     * </p>
+     * <pre>
+     * {@code
+     * for (SubkeyIdentifier signingKey : metadata.getVerifiedSignatures().keySet()) {
+     *     String fingerprint = signingKey.getPrimaryKeyFingerprint().toString();
+     *     OpenPgpTrustStore.Trust trust = contact.getTrust(new OpenPgpV4Fingerprint(fingerprint));
+     *     ...
+     * }
+     * }
+     * </pre>
      *
      * @param fingerprint {@link OpenPgpV4Fingerprint} of the key to mark as untrusted.
      *
