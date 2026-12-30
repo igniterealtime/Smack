@@ -7,6 +7,12 @@ application {
 }
 
 run {
-	// Pass all system properties down to the "application" run
-	systemProperties System.getProperties()
+	// Pass all system properties down to the "application" run. This
+	// happens when the task runs, and not when it is configured, as all
+	// system properties would become inputs of the configuration cache
+	// otherwise, and a new property would not reach the application if
+	// the configuration cache is reused.
+	doFirst {
+		systemProperties System.getProperties()
+	}
 }
