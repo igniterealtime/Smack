@@ -135,6 +135,7 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
 
         // Decrypt and Verify
         decrypted = bobProvider.decryptAndOrVerify(bobConnection, encrypted.getElement(), bobSelf, aliceForBob);
+        assertNull(decrypted.getMetadata().getCompressionAlgorithm());
 
         OpenPgpFingerprint decryptionFingerprint = decrypted.getMetadata().getDecryptionKey().getFingerprint();
         assertTrue(bobSelf.getSecretKeys().contains(decryptionFingerprint.getKeyId()));
@@ -155,6 +156,7 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
         encrypted = aliceProvider.encrypt(cryptElement, aliceSelf, Collections.singleton(bobForAlice));
 
         decrypted = bobProvider.decryptAndOrVerify(bobConnection, encrypted.getElement(), bobSelf, aliceForBob);
+        assertNull(decrypted.getMetadata().getCompressionAlgorithm());
 
         decryptionFingerprint = decrypted.getMetadata().getDecryptionKey().getFingerprint();
         assertTrue(bobSelf.getSecretKeys().contains(decryptionFingerprint.getKeyId()));
@@ -175,6 +177,7 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
         encrypted = aliceProvider.sign(signElement, aliceSelf);
 
         decrypted = bobProvider.decryptAndOrVerify(bobConnection, encrypted.getElement(), bobSelf, aliceForBob);
+        assertNull(decrypted.getMetadata().getCompressionAlgorithm());
 
         assertNull(decrypted.getMetadata().getDecryptionKey());
         assertTrue(decrypted.getMetadata().containsVerifiedSignatureFrom(alicePubKeys));

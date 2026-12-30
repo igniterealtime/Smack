@@ -57,6 +57,7 @@ import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSignature;
 import org.bouncycastle.util.io.Streams;
 import org.pgpainless.PGPainless;
+import org.pgpainless.algorithm.CompressionAlgorithm;
 import org.pgpainless.algorithm.DocumentSignatureType;
 import org.pgpainless.algorithm.EncryptionPurpose;
 import org.pgpainless.algorithm.KeyFlag;
@@ -129,7 +130,8 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                 .onOutputStream(cipherText)
                 .withOptions(ProducerOptions
                         .signAndEncrypt(encOpts, signOpts)
-                        .setAsciiArmor(false));
+                        .setAsciiArmor(false)
+                        .overrideCompressionAlgorithm(CompressionAlgorithm.UNCOMPRESSED));
 
         Streams.pipeAll(plainText, cipherStream);
         plainText.close();
@@ -163,7 +165,8 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                 .onOutputStream(cipherText)
                 .withOptions(ProducerOptions
                         .sign(createSigningOptions(self))
-                        .setAsciiArmor(false));
+                        .setAsciiArmor(false)
+                        .overrideCompressionAlgorithm(CompressionAlgorithm.UNCOMPRESSED));
 
         Streams.pipeAll(plainText, cipherStream);
         plainText.close();
@@ -204,6 +207,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                 .withOptions(ProducerOptions
                         .encrypt(encOpts)
                         .setAsciiArmor(false)
+                        .overrideCompressionAlgorithm(CompressionAlgorithm.UNCOMPRESSED)
                 );
 
         Streams.pipeAll(plainText, cipherStream);
