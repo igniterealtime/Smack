@@ -173,23 +173,22 @@ public class InvalidInputTest extends SmackTestSuite {
         signingStream.write("Hello World!".getBytes(StandardCharsets.UTF_8));
         signingStream.close();
 
-        OpenPgpContact contact = bobStore.getOpenPgpContact(ALICE);
-        OpenPgpContact firstSender = new OpenPgpMessageSender(contact);
-        OpenPgpContact secondSender = new OpenPgpMessageSender(contact);
+        OpenPgpDecryptionRequest firstRequest = requestOfBob(message.toByteArray());
+        OpenPgpDecryptionRequest secondRequest = requestOfBob(message.toByteArray());
 
-        PainlessOpenPgpMessage decrypted = decryptAsBob(message.toByteArray(), firstSender);
+        PainlessOpenPgpMessage decrypted = bobProvider.decryptAndOrVerify(firstRequest);
         assertTrue(decrypted.getMetadata().getHasSignature());
         assertFalse(decrypted.getMetadata().isVerifiedSigned());
         assertNotNull(connection.getSentPacket(0));
         assertNull(connection.getSentPacket(0));
 
         // This message was received before the previous request, hence it must not wait for the timeout again.
-        decrypted = decryptAsBob(message.toByteArray(), secondSender);
+        decrypted = bobProvider.decryptAndOrVerify(secondRequest);
         assertFalse(decrypted.getMetadata().isVerifiedSigned());
         assertNull(connection.getSentPacket(0));
 
         // The server may respond again.
-        decrypted = decryptAsBob(message.toByteArray(), new OpenPgpMessageSender(contact));
+        decrypted = bobProvider.decryptAndOrVerify(requestOfBob(message.toByteArray()));
         assertFalse(decrypted.getMetadata().isVerifiedSigned());
         assertNotNull(connection.getSentPacket(0));
     }
@@ -476,6 +475,10 @@ public class InvalidInputTest extends SmackTestSuite {
     private static SigncryptElement signcryptElement() {
         List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, "Hello World!"));
         return new SigncryptElement(Collections.singleton(BOB), payload);
+    }
+
+    private OpenPgpDecryptionRequest requestOfBob(byte[] message) {
+        return new OpenPgpDecryptionRequest(connection, null, new OpenPgpElement(Base64.encodeToString(message)), ALICE, BOB);
     }
 
     private PainlessOpenPgpMessage decryptAsBob(byte[] message) throws IOException, PGPException {

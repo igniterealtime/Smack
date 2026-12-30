@@ -17,16 +17,20 @@
 package org.jivesoftware.smackx.ox;
 
 import java.io.IOException;
+import java.util.Map;
+import java.util.Set;
 
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
 
+import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore;
 import org.jivesoftware.smackx.pubsub.PubSubException;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
+import org.jxmpp.jid.BareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
@@ -40,19 +44,21 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
 final class OpenPgpMessageSender extends OpenPgpContact {
 
     private final OpenPgpContact contact;
-    private final long receivedAt = System.nanoTime();
+    private final long receivedAt;
 
     /**
-     * Create the sender of a message that was just received.
+     * Create the sender of a received message.
      *
      * @param contact the contact who sent the message.
+     * @param receivedAt the point in time at which the message was received, see {@link System#nanoTime()}.
      */
-    OpenPgpMessageSender(OpenPgpContact contact) {
+    OpenPgpMessageSender(OpenPgpContact contact, long receivedAt) {
         super(contact.jid, contact.store);
         this.contact = contact;
+        this.receivedAt = receivedAt;
     }
 
-    // The contact may be a subclass of OpenPgpContact, which is provided by the application.
+    // The contact may be a subclass of OpenPgpContact, which is provided by the application. Therefore, delegate every method.
 
     @Override
     public PGPPublicKeyRingCollection getAnyPublicKeys() throws IOException, PGPException {
@@ -72,6 +78,69 @@ final class OpenPgpMessageSender extends OpenPgpContact {
     @Override
     public OpenPgpTrustStore.Trust getTrust(OpenPgpV4Fingerprint fingerprint) throws IOException {
         return contact.getTrust(fingerprint);
+    }
+
+    @Override
+    protected PGPPublicKeyRingCollection getPublicKeysOfTrustState(PGPPublicKeyRingCollection keys,
+                    OpenPgpTrustStore.Trust trust) throws IOException {
+        return contact.getPublicKeysOfTrustState(keys, trust);
+    }
+
+    @Override
+    public BareJid getJid() {
+        return contact.getJid();
+    }
+
+    @Override
+    public Set<OpenPgpV4Fingerprint> getTrustedFingerprints() throws IOException, PGPException {
+        return contact.getTrustedFingerprints();
+    }
+
+    @Override
+    public Set<OpenPgpV4Fingerprint> getUntrustedFingerprints() throws IOException, PGPException {
+        return contact.getUntrustedFingerprints();
+    }
+
+    @Override
+    public Set<OpenPgpV4Fingerprint> getUndecidedFingerprints() throws IOException, PGPException {
+        return contact.getUndecidedFingerprints();
+    }
+
+    @Override
+    public Set<OpenPgpV4Fingerprint> getFingerprintsOfKeysWithState(PGPPublicKeyRingCollection publicKeys,
+                    OpenPgpTrustStore.Trust trust) throws IOException {
+        return contact.getFingerprintsOfKeysWithState(publicKeys, trust);
+    }
+
+    @Override
+    public boolean isTrusted(OpenPgpV4Fingerprint fingerprint) throws IOException {
+        return contact.isTrusted(fingerprint);
+    }
+
+    @Override
+    public void trust(OpenPgpV4Fingerprint fingerprint) throws IOException {
+        contact.trust(fingerprint);
+    }
+
+    @Override
+    public void distrust(OpenPgpV4Fingerprint fingerprint) throws IOException {
+        contact.distrust(fingerprint);
+    }
+
+    @Override
+    public boolean hasUndecidedKeys() throws IOException, PGPException {
+        return contact.hasUndecidedKeys();
+    }
+
+    @Override
+    public Map<OpenPgpV4Fingerprint, Throwable> getUnfetchableKeys() {
+        return contact.getUnfetchableKeys();
+    }
+
+    @Override
+    public void updateKeys(XMPPConnection connection, PublicKeysListElement metadata) throws InterruptedException,
+                    SmackException.NotConnectedException, SmackException.NoResponseException, IOException {
+        contact.updateKeys(connection, metadata);
     }
 
     @Override

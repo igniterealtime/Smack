@@ -19,22 +19,37 @@ package org.jivesoftware.smackx.ox.crypto;
 import java.io.IOException;
 import java.util.Collection;
 
-import org.jivesoftware.smack.XMPPConnection;
-
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.OpenPgpSelf;
 import org.jivesoftware.smackx.ox.element.CryptElement;
-import org.jivesoftware.smackx.ox.element.OpenPgpContentElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.pgpainless.encryption_signing.EncryptionResult;
 
+/**
+ * Decrypts, verifies, signs and encrypts the messages of {@link OpenPgpManager}.
+ * <p>
+ * The provider decides which keys are used. It may keep them in an {@link OpenPgpStore}, like {@link PainlessOpenPgpProvider}, or
+ * elsewhere, for example in another process.
+ * </p>
+ * <p>
+ * The methods may block. They are invoked by multiple threads at the same time. {@link OpenPgpManager} passes the received
+ * messages of a sender to the provider one after the other, in the order in which they were received. This does not apply to the
+ * messages that are decrypted or sent by the application.
+ * </p>
+ * <p>
+ * A provider that was replaced, see {@link OpenPgpManager#setOpenPgpProvider(OpenPgpProvider)}, is still used for the messages
+ * that were received before.
+ * </p>
+ */
 public interface OpenPgpProvider {
 
     /**
@@ -46,7 +61,9 @@ public interface OpenPgpProvider {
      *
      * @return the store, or <code>null</code> if this provider keeps the keys elsewhere.
      */
-    OpenPgpStore getStore();
+    default OpenPgpStore getStore() {
+        return null;
+    }
 
     /**
      * Sign a {@link SigncryptElement} using our signing key and encrypt it for all {@code recipients} and ourselves.
@@ -94,21 +111,32 @@ public interface OpenPgpProvider {
             throws IOException, PGPException;
 
     /**
-     * Decrypt and/or verify signatures on an incoming {@link OpenPgpElement}.
-     * If the message is encrypted, this method decrypts it. If it is (also) signed, the signature will be checked.
-     * The resulting {@link OpenPgpMessage} contains the original {@link OpenPgpContentElement}, as well as information
-     * about the encryption/signing.
+     * Decrypt a received OpenPGP message and/or verify its signatures.
+     * <p>
+     * The {@link OpenPgpMessage#getState() state} of the returned message tells how it was protected. It is
+     * {@link OpenPgpMessage.State#signcrypt} if the message is encrypted and there is a signature <em>inside</em> of the
+     * encryption, no matter if this signature is valid. {@link OpenPgpManager} can not check this, hence implementations have
+     * to refuse messages with a signature outside of the encryption, and messages that are encrypted more than once. Otherwise
+     * everybody would be able to sign a message that someone else encrypted.
+     * </p>
+     * <p>
+     * The {@link OpenPgpMessage#getVerifiedSignatures() verified signatures} of the returned message must only contain valid
+     * signatures which were made by a key of {@link OpenPgpDecryptionRequest#getSender()}. This is a key with a User ID of this
+     * address, see XEP-0373 § 3.2, unless the implementation has other means to ensure that the key belongs to the sender. If
+     * there is no such signature, then return the message without one. The callers do not look at the keys.
+     * </p>
+     * <p>
+     * Nobody has checked the {@link OpenPgpDecryptionRequest#getElement() element} before. In particular, it may not be valid
+     * Base64. Only binary OpenPGP messages are valid, but not ones with an ASCII armor. Everything that can be caused by a sender
+     * has to result in an {@link OpenPgpException}, or in a message without a verified signature. {@link OpenPgpManager} treats
+     * an unchecked exception, and <code>null</code>, as a defect of the provider. Likewise, do not log what is caused by a
+     * sender, except with a low level.
+     * </p>
      *
-     * @param element signed and or encrypted {@link OpenPgpElement}.
-     * @param self our OpenPGP identity.
-     * @param sender OpenPGP identity of the sender.
-     * @param connection XMPP connection used to fetch any missing keys.
+     * @param request the message that should be decrypted and/or verified.
+     * @return the decrypted message, never <code>null</code>.
      *
-     * @return decrypted message as {@link OpenPgpMessage}.
-     *
-     * @throws IOException IO is dangerous
-     * @throws PGPException PGP is brittle
+     * @throws OpenPgpException if the message can not be opened.
      */
-    OpenPgpMessage decryptAndOrVerify(XMPPConnection connection, OpenPgpElement element, OpenPgpSelf self, OpenPgpContact sender)
-            throws IOException, PGPException;
+    OpenPgpMessage decryptAndOrVerify(OpenPgpDecryptionRequest request) throws OpenPgpException;
 }

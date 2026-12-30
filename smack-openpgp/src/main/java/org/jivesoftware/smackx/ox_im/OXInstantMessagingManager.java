@@ -47,9 +47,11 @@ import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.OpenPgpElementAndMetadata;
+import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpContentElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.jxmpp.jid.BareJid;
@@ -390,38 +392,38 @@ public final class OXInstantMessagingManager extends Manager {
      * <p>
      * The message has to be signed by a key of the sender. And it has to be addressed to us, unless the sender is our own
      * account, for example because this is a copy of a message that was sent by another client. Use
-     * {@link OpenPgpManager#decryptOpenPgpElement(OpenPgpElement, OpenPgpContact)} if you want to process other messages. It
+     * {@link OpenPgpManager#decryptOpenPgpElement(OpenPgpElement, BareJid)} if you want to process other messages. It
      * leaves those checks to the caller.
      * </p>
      *
      * @param element encrypted, signed {@link OpenPgpElement}.
-     * @param sender sender of the message.
+     * @param sender the JID of the user who sent the message.
      *
      * @return decrypted, verified message
      *
      * @throws SmackException.NotLoggedInException In case we are not logged in (we need our jid to access our keys)
-     * @throws PGPException in case of an PGP error, or if the message is not signed by the sender or not addressed to us.
-     * @throws IOException in case of an IO error (reading keys, streams etc)
+     * @throws OpenPgpException if the message can not be opened, is not a {@link SigncryptElement}, is not signed by the sender,
+     * or is not addressed to us.
+     * @throws IOException in case of an IO error
      * @throws XmlPullParserException in case that the content of the {@link OpenPgpElement} is not a valid
      * {@link OpenPgpContentElement} or broken XML.
-     * @throws IllegalArgumentException if the elements content is not a {@link SigncryptElement}. This happens, if the
-     * element likely is not an OX message.
+     * @throws IllegalStateException if no {@link OpenPgpProvider} is set.
      */
-    public OpenPgpMessage decryptAndVerify(OpenPgpElement element, OpenPgpContact sender)
-            throws SmackException.NotLoggedInException, PGPException, IOException, XmlPullParserException {
+    public OpenPgpMessage decryptAndVerify(OpenPgpElement element, BareJid sender)
+            throws SmackException.NotLoggedInException, OpenPgpException, IOException, XmlPullParserException {
 
         OpenPgpMessage decrypted = openPgpManager.decryptOpenPgpElement(element, sender);
         if (decrypted.getState() != OpenPgpMessage.State.signcrypt) {
-            throw new IllegalArgumentException("Decrypted message does appear to not be an OX message. (State: " + decrypted.getState() + ")");
+            throw new OpenPgpException("The message is not signed and encrypted, but its state is " + decrypted.getState());
         }
         if (!decrypted.isVerified()) {
-            throw new PGPException("The message is not signed by a key of " + sender.getJid());
+            throw new OpenPgpException("The message is not signed by a key of " + sender);
         }
 
         BareJid ourJid = openPgpManager.getJidOrThrow();
         Set<? extends Jid> recipients = decrypted.getOpenPgpContentElement().getTo();
-        if (!sender.getJid().equals(ourJid) && !containsBareJid(recipients, ourJid)) {
-            throw new PGPException("The signed recipients " + recipients + " of the message do not contain " + ourJid);
+        if (!sender.equals(ourJid) && !containsBareJid(recipients, ourJid)) {
+            throw new OpenPgpException("The signed recipients of the message do not contain " + ourJid);
         }
 
         return decrypted;

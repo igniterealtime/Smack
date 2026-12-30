@@ -1,0 +1,1 @@
+The methods of `OpenPgpProvider` no longer use types of PGPainless and Bouncy Castle. `decryptAndOrVerify()` now takes an `OpenPgpDecryptionRequest` and throws the new `OpenPgpException`, whose cause is the `PGPException` or `IOException` of `PainlessOpenPgpProvider`. `getStore()` may return `null`. The previous methods are still available in `PainlessOpenPgpProvider`.

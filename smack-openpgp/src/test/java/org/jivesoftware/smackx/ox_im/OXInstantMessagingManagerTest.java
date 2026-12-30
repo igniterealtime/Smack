@@ -49,6 +49,7 @@ import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
 import org.bouncycastle.openpgp.PGPException;
@@ -71,7 +72,7 @@ public class OXInstantMessagingManagerTest extends SmackTestSuite {
     @SuppressWarnings("JavaUtilDate")
     public void test() throws IOException, PGPException, InvalidAlgorithmParameterException, NoSuchAlgorithmException,
             NoSuchProviderException, SmackException, MissingUserIdOnKeyException, InterruptedException, XMPPException,
-            XmlPullParserException {
+            XmlPullParserException, OpenPgpException {
         DummyConnection aliceCon = new DummyConnection();
         aliceCon.connect().login();
 
@@ -145,7 +146,7 @@ public class OXInstantMessagingManagerTest extends SmackTestSuite {
         assertTrue(ExplicitMessageEncryptionElement.hasProtocol(message, ExplicitMessageEncryptionElement.ExplicitMessageEncryptionProtocol.openpgpV0));
         assertNotNull(OpenPgpElement.fromStanza(message));
 
-        OpenPgpMessage decrypted = bobOpenPgp.decryptOpenPgpElement(OpenPgpElement.fromStanza(message), aliceForBob);
+        OpenPgpMessage decrypted = bobOpenPgp.decryptOpenPgpElement(OpenPgpElement.fromStanza(message), aliceSelf.getJid());
         assertEquals(OpenPgpMessage.State.signcrypt, decrypted.getState());
 
         SigncryptElement signcryptElement = (SigncryptElement) decrypted.getOpenPgpContentElement();

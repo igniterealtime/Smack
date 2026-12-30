@@ -42,7 +42,7 @@ public class OpenPgpSelf extends OpenPgpContact {
      * @param jid our own {@link BareJid}. This is needed to access our keys in the store.
      * @param store the store.
      */
-    OpenPgpSelf(BareJid jid, OpenPgpStore store) {
+    public OpenPgpSelf(BareJid jid, OpenPgpStore store) {
         super(jid, store);
     }
 

@@ -25,6 +25,7 @@ import static org.jivesoftware.smackx.ox.OpenPgpPackets.signature;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,6 +59,7 @@ import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
@@ -572,6 +574,28 @@ public class ReceivedMessageTest extends SmackTestSuite {
     }
 
     /**
+     * Without a connection, only the keys in the store are used.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created or processed.
+     */
+    @Test
+    public void messageIsDecryptedWithoutConnectionTest() throws IOException, PGPException {
+        byte[] content = signcrypt();
+        byte[] message = encryptToBob(concat(signature(alice, content, now), literalData(content)));
+        assertTrue(decrypt(message, ALICE, null).isVerified());
+
+        // The key is stored, but not announced.
+        store.setAnnouncedFingerprintsOf(ALICE, Collections.emptyMap());
+        assertTrue(decrypt(message, ALICE, null).isVerified());
+
+        BareJid unknown = JidCreate.bareFromOrThrowUnchecked("unknown@example.org");
+        PainlessOpenPgpMessage decrypted = decrypt(message, unknown, null);
+        assertFalse(decrypted.isVerified());
+        assertArrayEquals(content, decrypted.getContentBytes());
+    }
+
+    /**
      * Alice signs with a key that is stored, but not announced, and nobody answers the attempt to update her keys.
      *
      * @throws IOException if an I/O error occurs.
@@ -661,13 +685,31 @@ public class ReceivedMessageTest extends SmackTestSuite {
     }
 
     private PainlessOpenPgpMessage decrypt(byte[] message, BareJid sender) throws IOException, PGPException {
-        return decrypt(message, store.getOpenPgpContact(sender));
+        return decrypt(message, sender, connection);
+    }
+
+    private PainlessOpenPgpMessage decrypt(byte[] message, BareJid sender, XMPPConnection connection)
+                    throws IOException, PGPException {
+        OpenPgpDecryptionRequest request = new OpenPgpDecryptionRequest(connection, null,
+                new OpenPgpElement(Base64.encodeToString(message)), sender, BOB);
+        try {
+            return checked(new PainlessOpenPgpProvider(store).decryptAndOrVerify(request));
+        } catch (OpenPgpException e) {
+            // The tests check why a message is refused.
+            if (e.getCause() instanceof PGPException) {
+                throw (PGPException) e.getCause();
+            }
+            throw assertInstanceOf(IOException.class, e.getCause());
+        }
     }
 
     private PainlessOpenPgpMessage decrypt(byte[] message, OpenPgpContact sender) throws IOException, PGPException {
-        PainlessOpenPgpMessage decrypted = new PainlessOpenPgpProvider(store).decryptAndOrVerify(connection,
+        return checked(new PainlessOpenPgpProvider(store).decryptAndOrVerify(connection,
                 new OpenPgpElement(Base64.encodeToString(message)),
-                new OpenPgpSelf(BOB, store), sender);
+                new OpenPgpSelf(BOB, store), sender));
+    }
+
+    private static PainlessOpenPgpMessage checked(PainlessOpenPgpMessage decrypted) {
         // OpenPgpManager only looks at the former.
         assertEquals(decrypted.isVerified(), decrypted.getMetadata().isVerifiedSigned());
         return decrypted;

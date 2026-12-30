@@ -38,12 +38,14 @@ import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.OpenPgpSelf;
 import org.jivesoftware.smackx.ox.element.CryptElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.pubsub.PubSubException.NotALeafNodeException;
@@ -223,7 +225,41 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         return new OpenPgpElementAndMetadata(openPgpElement, cipherStream.getResult());
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The cause of the exception is a {@link PGPException} or an {@link IOException}. This includes the case that the own keys
+     * can not be read from the store.
+     * </p>
+     */
     @Override
+    public PainlessOpenPgpMessage decryptAndOrVerify(OpenPgpDecryptionRequest request) throws OpenPgpException {
+        OpenPgpStore store = getStore();
+        try {
+            return decryptAndOrVerify(request.getConnection(), request.getElement(),
+                            new OpenPgpSelf(request.getOwnJid(), store), request.getSenderContact(store));
+        } catch (IOException | PGPException e) {
+            throw new OpenPgpException("Could not process the OpenPGP message", e);
+        }
+    }
+
+    /**
+     * Decrypt and/or verify signatures on an incoming {@link OpenPgpElement}.
+     * If the message is encrypted, this method decrypts it. If it is (also) signed, the signature will be checked.
+     * The resulting {@link PainlessOpenPgpMessage} contains the original content element, as well as information about the
+     * encryption/signing.
+     *
+     * @param connection XMPP connection used to fetch any missing keys, or <code>null</code> if only the keys in the store
+     * should be used.
+     * @param element signed and or encrypted {@link OpenPgpElement}.
+     * @param self our OpenPGP identity.
+     * @param sender OpenPGP identity of the sender.
+     *
+     * @return decrypted message as {@link PainlessOpenPgpMessage}.
+     *
+     * @throws IOException IO is dangerous
+     * @throws PGPException PGP is brittle
+     */
     public PainlessOpenPgpMessage decryptAndOrVerify(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         try {
             return decryptAndOrVerifyInternal(connection, element, self, sender);
@@ -241,7 +277,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
 
         PGPPublicKeyRingCollection announcedPublicKeys = sender.getAnnouncedPublicKeys();
         final boolean areKeysUpToDate = announcedPublicKeys == null;
-        if (announcedPublicKeys == null) {
+        if (announcedPublicKeys == null && connection != null) {
             try {
                 sender.updateKeys(connection);
             } catch (NotALeafNodeException | NotAPubSubNodeException | XMPPErrorException | IOException e) {
@@ -267,7 +303,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
             private int signatures;
 
             // Only try to fetch the keys once, and also only read them once from the store.
-            private boolean updateKeys = !areKeysUpToDate;
+            private boolean updateKeys = !areKeysUpToDate && connection != null;
             private PGPPublicKeyRingCollection anyKeys;
 
             // Evaluating a key is expensive, hence only do so once per key and message. The value is null if the key does not
