@@ -33,7 +33,7 @@ import org.jxmpp.jid.Jid;
  */
 public class SignElement extends OpenPgpContentElement {
 
-    public SignElement(Set<Jid> to, Date timestamp, List<? extends XmlElement> payload) {
+    public SignElement(Set<? extends Jid> to, Date timestamp, List<? extends XmlElement> payload) {
         super(to, timestamp, payload);
     }
 
