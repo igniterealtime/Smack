@@ -118,10 +118,9 @@ public class OpenPgpContact {
         Map<OpenPgpV4Fingerprint, Date> announced = store.getAnnouncedFingerprintsOf(jid);
 
         PGPPublicKeyRingCollection announcedKeysCollection = null;
-        for (OpenPgpV4Fingerprint announcedFingerprint : announced.keySet()) {
-            PGPPublicKeyRing ring = anyKeys.getPublicKeyRing(announcedFingerprint.getKeyId());
-
-            if (ring == null) continue;
+        for (PGPPublicKeyRing ring : anyKeys) {
+            // Do not search for a key ID, as it could also be the one of a subkey.
+            if (!isOneOf(announced.keySet(), ring)) continue;
 
             if (!OpenPgpKeyUtil.hasUserIdOf(ring, getJid())) {
                 LOGGER.log(Level.WARNING, "Ignore key " + Long.toHexString(ring.getPublicKey().getKeyID()) +
@@ -137,6 +136,17 @@ public class OpenPgpContact {
         }
 
         return announcedKeysCollection;
+    }
+
+    /**
+     * Check if a key is identified by one of the given fingerprints.
+     *
+     * @param fingerprints the fingerprints of primary keys.
+     * @param keyRing the key.
+     * @return <code>true</code> if one of the fingerprints is the one of the primary key.
+     */
+    private static boolean isOneOf(Set<OpenPgpV4Fingerprint> fingerprints, PGPPublicKeyRing keyRing) {
+        return keyRing.getPublicKey().getVersion() == 4 && fingerprints.contains(new OpenPgpV4Fingerprint(keyRing));
     }
 
     /**
@@ -427,6 +437,9 @@ public class OpenPgpContact {
                         continue;
                     }
                     PGPPublicKeyRing keyRing = new PGPPublicKeyRing(Base64.decode(key.getDataElement().getB64Data()), new BcKeyFingerprintCalculator());
+                    if (!isOneOf(Collections.singleton(fingerprint), keyRing)) {
+                        throw new PGPException("The node of the key contains another one");
+                    }
                     store.importPublicKey(getJid(), keyRing);
                 } catch (PubSubException.NotAPubSubNodeException | PubSubException.NotALeafNodeException |
                         XMPPException.XMPPErrorException e) {
