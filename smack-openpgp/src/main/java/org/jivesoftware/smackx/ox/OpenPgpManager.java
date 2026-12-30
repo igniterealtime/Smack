@@ -38,8 +38,10 @@ import org.jivesoftware.smack.Manager;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
-import org.jivesoftware.smack.chat2.Chat;
-import org.jivesoftware.smack.chat2.ChatManager;
+import org.jivesoftware.smack.filter.AndFilter;
+import org.jivesoftware.smack.filter.MessageTypeFilter;
+import org.jivesoftware.smack.filter.StanzaExtensionFilter;
+import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smack.xml.XmlPullParserException;
@@ -151,6 +153,9 @@ public final class OpenPgpManager extends Manager {
 
     private static final Logger LOGGER = Logger.getLogger(OpenPgpManager.class.getName());
 
+    private static final StanzaFilter INCOMING_MESSAGE_FILTER = new AndFilter(MessageTypeFilter.NORMAL_OR_CHAT,
+                    new StanzaExtensionFilter(OpenPgpElement.ELEMENT, OpenPgpElement.NAMESPACE));
+
     /**
      * Map of instances.
      */
@@ -182,7 +187,8 @@ public final class OpenPgpManager extends Manager {
      */
     private OpenPgpManager(XMPPConnection connection) {
         super(connection);
-        ChatManager.getInstanceFor(connection).addIncomingListener(this::incomingChatMessageListener);
+        // Do not use ChatManager for this, as it ignores messages without a body. XEP-0373 does not require one.
+        connection.addSyncStanzaListener(stanza -> incomingMessageListener((Message) stanza), INCOMING_MESSAGE_FILTER);
         pepManager = PepManager.getInstanceFor(connection);
     }
 
@@ -595,12 +601,13 @@ public final class OpenPgpManager extends Manager {
         return "Its signed recipients " + contentElement.getTo() + " do not contain " + outerTo;
     }
 
-    private void incomingChatMessageListener(final EntityBareJid from, final Message message, Chat chat) {
-        OpenPgpElement element = message.getExtension(OpenPgpElement.class);
-        if (element == null) {
-            // Message does not contain an OpenPgpElement -> discard
+    private void incomingMessageListener(final Message message) {
+        final EntityBareJid from = message.getFrom() != null ? message.getFrom().asEntityBareJidIfPossible() : null;
+        if (from == null) {
+            // Only users have OpenPGP keys.
             return;
         }
+        OpenPgpElement element = message.getExtension(OpenPgpElement.class);
         // The application may replace the provider while messages are waiting.
         final OpenPgpProvider provider = this.provider;
         if (provider == null) {

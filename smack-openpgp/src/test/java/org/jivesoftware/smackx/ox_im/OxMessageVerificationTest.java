@@ -45,7 +45,7 @@ import java.util.logging.LogRecord;
 
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.XMPPConnection;
-import org.jivesoftware.smack.chat2.ChatManager;
+import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.IQ;
 import org.jivesoftware.smack.packet.Message;
@@ -132,6 +132,44 @@ public class OxMessageVerificationTest extends SmackTestSuite {
     @Test
     public void messageForSomeoneElseIsIgnored() throws Exception {
         assertIsIgnored(messageFromAlice(alice, JidCreate.entityBareFrom("carol@example.org"), bob.jid));
+    }
+
+    /**
+     * XEP-0374 § 3.2 only recommends to add a body with a note for clients which do not support OpenPGP.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void messageWithoutBodyIsAccepted() throws InterruptedException, IOException, PGPException {
+        for (Message.Type type : new Message.Type[] { Message.Type.normal, Message.Type.chat }) {
+            for (Jid from : new Jid[] { alice.connection.getUser(), alice.jid }) {
+                bob.connection.processStanza(messageFromAliceWithoutBody(type, from, BODY));
+                assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+            }
+        }
+    }
+
+    @Test
+    public void messageOfOtherTypeIsIgnored() throws InterruptedException, IOException, PGPException {
+        Jid from = alice.connection.getUser();
+        for (Message.Type type : new Message.Type[] { Message.Type.error, Message.Type.groupchat, Message.Type.headline }) {
+            bob.connection.processStanza(messageFromAliceWithoutBody(type, from, "Ignored"));
+        }
+        bob.connection.processStanza(messageFromAliceWithoutBody(Message.Type.chat, from, BODY));
+
+        assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+    }
+
+    private Message messageFromAliceWithoutBody(Message.Type type, Jid from, String text)
+                    throws IOException, PGPException {
+        return StanzaBuilder.buildMessage()
+                        .ofType(type)
+                        .from(from)
+                        .to(bob.jid)
+                        .addExtension(OpenPgpElement.fromStanza(message(alice, alice, bob.jid, bob.jid, text)))
+                        .build();
     }
 
     /**
@@ -346,7 +384,7 @@ public class OxMessageVerificationTest extends SmackTestSuite {
      */
     private void waitForOpenPgpManager(CountDownLatch messages) {
         // This listener is invoked after the one of OpenPgpManager.
-        ChatManager.getInstanceFor(bob.connection).addIncomingListener((from, message, chat) -> messages.countDown());
+        bob.connection.addSyncStanzaListener(stanza -> messages.countDown(), StanzaTypeFilter.MESSAGE);
     }
 
     private static String getBody(SigncryptElement signcryptElement) {
