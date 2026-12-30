@@ -53,6 +53,7 @@ import org.jivesoftware.smackx.ox.element.SigncryptElement;
 
 import org.bouncycastle.openpgp.PGPException;
 import org.jxmpp.jid.BareJid;
+import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
 import org.pgpainless.decryption_verification.OpenPgpMetadata;
 import org.pgpainless.encryption_signing.EncryptionResult;
@@ -272,20 +273,27 @@ public final class OXInstantMessagingManager extends Manager {
      * @throws SmackException.NotConnectedException if we are not connected
      * @throws SmackException.NotLoggedInException if we are not logged in
      * @throws PGPException PGP is brittle
+     * @throws IllegalArgumentException if the JID of the contact is not the one of a user, that is, if it has no localpart.
      */
     public EncryptionResult sendOxMessage(OpenPgpContact contact, CharSequence body)
             throws InterruptedException, IOException,
             SmackException.NotConnectedException, SmackException.NotLoggedInException, PGPException {
+        EntityBareJid jid = contact.getJid().asEntityBareJidIfPossible();
+        if (jid == null) {
+            throw new IllegalArgumentException("Can not send a message to " + contact.getJid() + ", as it has no localpart");
+        }
+
         MessageBuilder messageBuilder = connection()
                 .getStanzaFactory()
                 .buildMessageStanza()
-                .to(contact.getJid());
+                .ofType(Message.Type.chat)
+                .to(jid);
 
         Message.Body mBody = new Message.Body(null, body.toString());
         EncryptionResult metadata = addOxMessage(messageBuilder, contact, Collections.<ExtensionElement>singletonList(mBody));
 
         Message message = messageBuilder.build();
-        ChatManager.getInstanceFor(connection()).chatWith(contact.getJid().asEntityBareJidIfPossible()).send(message);
+        ChatManager.getInstanceFor(connection()).chatWith(jid).send(message);
 
         return metadata;
     }
