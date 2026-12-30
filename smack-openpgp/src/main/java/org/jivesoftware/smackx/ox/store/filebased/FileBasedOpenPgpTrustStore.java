@@ -101,6 +101,7 @@ public class FileBasedOpenPgpTrustStore extends AbstractOpenPgpTrustStore {
 
         if (trust == null || trust == Trust.undecided) {
             FileUtils.maybeDeleteFileOrThrow(file);
+            return;
         }
 
         FileUtils.maybeCreateFileWithParentDirectories(file);

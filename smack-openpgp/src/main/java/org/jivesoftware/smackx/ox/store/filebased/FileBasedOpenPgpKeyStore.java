@@ -112,11 +112,10 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
         if (!file.exists()) {
             return null;
         }
-        FileInputStream inputStream = FileUtils.prepareFileInputStream(file);
 
-        PGPPublicKeyRingCollection collection = PGPainless.readKeyRing().publicKeyRingCollection(inputStream);
-        inputStream.close();
-        return collection;
+        try (FileInputStream inputStream = FileUtils.prepareFileInputStream(file)) {
+            return PGPainless.readKeyRing().publicKeyRingCollection(inputStream);
+        }
     }
 
     @Override
@@ -125,11 +124,10 @@ public class FileBasedOpenPgpKeyStore extends AbstractOpenPgpKeyStore {
         if (!file.exists()) {
             return null;
         }
-        FileInputStream inputStream = FileUtils.prepareFileInputStream(file);
 
-        PGPSecretKeyRingCollection collection = PGPainless.readKeyRing().secretKeyRingCollection(inputStream);
-        inputStream.close();
-        return collection;
+        try (FileInputStream inputStream = FileUtils.prepareFileInputStream(file)) {
+            return PGPainless.readKeyRing().secretKeyRingCollection(inputStream);
+        }
     }
 
     @Override

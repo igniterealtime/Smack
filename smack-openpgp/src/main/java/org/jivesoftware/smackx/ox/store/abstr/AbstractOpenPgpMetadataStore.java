@@ -45,8 +45,8 @@ public abstract class AbstractOpenPgpMetadataStore implements OpenPgpMetadataSto
 
     @Override
     public synchronized void setAnnouncedFingerprintsOf(BareJid contact, Map<OpenPgpV4Fingerprint, Date> data) throws IOException {
-        announcedFingerprints.put(contact, data != null ? new HashMap<>(data) : null);
         writeAnnouncedFingerprintsOf(contact, data);
+        announcedFingerprints.put(contact, data != null ? new HashMap<>(data) : null);
     }
 
     /**

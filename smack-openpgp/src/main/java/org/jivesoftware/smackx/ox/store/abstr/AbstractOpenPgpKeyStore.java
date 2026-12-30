@@ -138,8 +138,8 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
 
     @Override
     public synchronized void setPublicKeyFetchDates(BareJid contact, Map<OpenPgpV4Fingerprint, Date> dates) throws IOException {
-        keyFetchDates.put(contact, dates != null ? new HashMap<>(dates) : null);
         writeKeyFetchDates(contact, dates);
+        keyFetchDates.put(contact, dates != null ? new HashMap<>(dates) : null);
     }
 
     @Override
@@ -235,7 +235,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     @Override
     public synchronized void deletePublicKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
         PGPPublicKeyRingCollection publicKeyRings = getPublicKeysOf(owner);
-        if (publicKeyRings.contains(fingerprint.getKeyId())) {
+        if (publicKeyRings != null && publicKeyRings.contains(fingerprint.getKeyId())) {
             publicKeyRings = PGPPublicKeyRingCollection.removePublicKeyRing(publicKeyRings, publicKeyRings.getPublicKeyRing(fingerprint.getKeyId()));
             if (!publicKeyRings.iterator().hasNext()) {
                 publicKeyRings = null;
@@ -247,7 +247,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     @Override
     public synchronized void deleteSecretKeyRing(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException, PGPException {
         PGPSecretKeyRingCollection secretKeyRings = getSecretKeysOf(owner);
-        if (secretKeyRings.contains(fingerprint.getKeyId())) {
+        if (secretKeyRings != null && secretKeyRings.contains(fingerprint.getKeyId())) {
             secretKeyRings = PGPSecretKeyRingCollection.removeSecretKeyRing(secretKeyRings, secretKeyRings.getSecretKeyRing(fingerprint.getKeyId()));
             if (!secretKeyRings.iterator().hasNext()) {
                 secretKeyRings = null;
@@ -300,13 +300,15 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
     }
 
     private void setPublicKeysOf(BareJid owner, PGPPublicKeyRingCollection publicKeys) throws IOException, PGPException {
-        publicKeyRingCollections.put(owner, publicKeys != null ? copyOf(publicKeys) : null);
+        PGPPublicKeyRingCollection cachedKeys = publicKeys != null ? copyOf(publicKeys) : null;
         writePublicKeysOf(owner, publicKeys);
+        publicKeyRingCollections.put(owner, cachedKeys);
     }
 
     private void setSecretKeysOf(BareJid owner, PGPSecretKeyRingCollection secretKeys) throws IOException, PGPException {
-        secretKeyRingCollections.put(owner, secretKeys != null ? copyOf(secretKeys) : null);
+        PGPSecretKeyRingCollection cachedKeys = secretKeys != null ? copyOf(secretKeys) : null;
         writeSecretKeysOf(owner, secretKeys);
+        secretKeyRingCollections.put(owner, cachedKeys);
     }
 
     private static PGPPublicKeyRingCollection copyOf(PGPPublicKeyRingCollection publicKeys)

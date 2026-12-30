@@ -27,6 +27,10 @@ import org.jxmpp.jid.BareJid;
 
 /**
  * Implementation of the {@link OpenPgpStore} which stores all information in a directory structure.
+ * <p>
+ * The information is cached. Therefore, use only one instance per directory, as instances do not notice the changes made by
+ * others and overwrite them.
+ * </p>
  */
 public class FileBasedOpenPgpStore extends AbstractOpenPgpStore {
 
