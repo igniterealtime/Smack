@@ -279,6 +279,21 @@ public class ReceivedMessageTest extends SmackTestSuite {
         assertThrows(MissingDecryptionMethodException.class, () -> decrypt(message, ALICE));
     }
 
+    @Test
+    public void messageWithoutOwnKeyTest() throws IOException, PGPException, XmlPullParserException {
+        store.deleteSecretKeyRing(BOB, new OpenPgpV4Fingerprint(bob));
+        assertNull(store.getSecretKeysOf(BOB));
+
+        byte[] content = bytes(new SignElement(Collections.singleton(BOB), now, payload()));
+        OpenPgpMessage message = decrypt(concat(signature(alice, content, now), literalData(content)), ALICE);
+        assertEquals(OpenPgpMessage.State.sign, message.getState());
+        assertTrue(message.getMetadata().isVerified());
+
+        // The exception tells the reason.
+        byte[] encrypted = encryptToBob(literalData(signcrypt()));
+        assertThrows(MissingDecryptionMethodException.class, () -> decrypt(encrypted, ALICE));
+    }
+
     /**
      * The clock of the sender may be ahead.
      *

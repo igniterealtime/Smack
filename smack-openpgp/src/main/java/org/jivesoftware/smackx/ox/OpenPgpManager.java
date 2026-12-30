@@ -276,12 +276,18 @@ public final class OpenPgpManager extends Manager {
             primaryFingerprint = generateAndImportKeyPair(getJidOrThrow());
         }
 
+        if (!getOpenPgpSelf().hasUsableSigningKey()) {
+            // Publish it nevertheless, as the contacts have to get to know that it is revoked.
+            LOGGER.warning("The OpenPGP key " + primaryFingerprint + " can not be used to sign");
+        }
+
         // Create <pubkey/> element
         PubkeyElement pubkeyElement;
         try {
+            importMissingPublicKey(getJidOrThrow(), primaryFingerprint);
             pubkeyElement = createPubkeyElement(getJidOrThrow(), primaryFingerprint, new Date());
-        } catch (MissingOpenPgpKeyException e) {
-            throw new AssertionError("Cannot publish our public key, since it is missing (MUST NOT happen!)");
+        } catch (MissingOpenPgpKeyException | MissingUserIdOnKeyException e) {
+            throw new PGPException("Cannot publish our public key", e);
         }
 
         // publish it
@@ -335,6 +341,27 @@ public final class OpenPgpManager extends Manager {
         } catch (MissingUserIdOnKeyException e) {
             // This should never throw, since we set our jid literally one line above this comment.
             throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * Import the public part of our key in case that only the secret key was imported.
+     *
+     * @param ourJid our {@link BareJid}.
+     * @param fingerprint the fingerprint of our key.
+     * @throws IOException IO is dangerous.
+     * @throws PGPException PGP is brittle.
+     * @throws MissingUserIdOnKeyException if the key has no valid User ID with our JID.
+     */
+    private void importMissingPublicKey(BareJid ourJid, OpenPgpV4Fingerprint fingerprint)
+            throws IOException, PGPException, MissingUserIdOnKeyException {
+        OpenPgpStore store = provider.getStore();
+        if (store.getPublicKeyRing(ourJid, fingerprint) != null) {
+            return;
+        }
+        PGPSecretKeyRing secretKeys = store.getSecretKeyRing(ourJid, fingerprint);
+        if (secretKeys != null) {
+            store.importPublicKey(ourJid, KeyRingUtils.publicKeyRingFrom(secretKeys));
         }
     }
 

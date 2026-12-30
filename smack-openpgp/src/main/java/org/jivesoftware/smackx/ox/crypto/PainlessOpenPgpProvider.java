@@ -54,6 +54,7 @@ import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKey;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
+import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSignature;
 import org.bouncycastle.util.io.Streams;
 import org.pgpainless.PGPainless;
@@ -118,13 +119,14 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         InputStream plainText = element.toInputStream();
         ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
 
+        // Do this first, so that a missing own key is reported as such.
+        SigningOptions signOpts = createSigningOptions(self);
+
         EncryptionOptions encOpts = EncryptionOptions.encryptCommunications();
         for (OpenPgpContact contact : recipients) {
             addRecipient(encOpts, contact);
         }
         addRecipient(encOpts, self);
-
-        SigningOptions signOpts = createSigningOptions(self);
 
         EncryptionStream cipherStream = PGPainless.encryptAndOrSign()
                 .onOutputStream(cipherText)
@@ -318,9 +320,13 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         };
 
         ConsumerOptions consumerOptions = new ConsumerOptions()
-                .addDecryptionKeys(self.getSecretKeys(), getStore().getKeyRingProtector())
                 .verifyNotAfter(OpenPgpKeyUtil.getLatestAcceptedDate())
                 .setMissingCertificateCallback(rememberingCallback);
+        // A message that is only signed can be verified without an own key.
+        PGPSecretKeyRingCollection secretKeys = self.getSecretKeys();
+        if (secretKeys != null) {
+            consumerOptions.addDecryptionKeys(secretKeys, getStore().getKeyRingProtector());
+        }
 
         DecryptionStream cipherStream = PGPainless.decryptAndOrVerify()
                 .onInputStream(cipherText)

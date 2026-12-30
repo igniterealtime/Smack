@@ -29,6 +29,7 @@ import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.pgpainless.key.util.KeyRingUtils;
 
 /**
  * This class acts as our own OpenPGP identity. It can be seen as a special view on the {@link OpenPgpStore}, giving
@@ -47,13 +48,14 @@ public class OpenPgpSelf extends OpenPgpContact {
     }
 
     /**
-     * Return true, if we have a usable secret key available.
+     * Return true, if we have a secret key available. It might not be possible to use it to sign, see
+     * {@link #getSigningKeyRing()}.
      * @return true if we have secret key, otherwise false.
      * @throws IOException IO is dangerous
      * @throws PGPException PGP is brittle
      */
     public boolean hasSecretKeyAvailable() throws IOException, PGPException {
-        return getSecretKeys() != null;
+        return getSigningKeyRing() != null;
     }
 
     /**
@@ -95,6 +97,18 @@ public class OpenPgpSelf extends OpenPgpContact {
         return signingKeyRing;
     }
 
+    /**
+     * Check if the key returned by {@link #getSigningKeyRing()} can be used to sign.
+     *
+     * @return <code>true</code> if there is a key that is neither expired nor revoked.
+     * @throws IOException IO is dangerous
+     * @throws PGPException PGP is brittle
+     */
+    boolean hasUsableSigningKey() throws IOException, PGPException {
+        PGPSecretKeyRing signingKeyRing = getSigningKeyRing();
+        return signingKeyRing != null && isUsableForSigning(signingKeyRing);
+    }
+
     private boolean isUsableForSigning(PGPSecretKeyRing ring) {
         try {
             return OpenPgpKeyUtil.hasUserIdOf(ring, jid) && !OpenPgpKeyUtil.getUsableSigningKeys(ring).isEmpty();
@@ -119,7 +133,7 @@ public class OpenPgpSelf extends OpenPgpContact {
      * Return a {@link PGPPublicKeyRingCollection} containing only the public keys belonging to our signing key ring.
      * TODO: Add support for public keys of other devices of the owner.
      *
-     * @return public keys
+     * @return public keys, or <code>null</code> if we have no secret key.
      *
      * @throws IOException IO is dangerous.
      * @throws PGPException PGP is brittle.
@@ -127,7 +141,17 @@ public class OpenPgpSelf extends OpenPgpContact {
     @Override
     public PGPPublicKeyRingCollection getAnnouncedPublicKeys() throws IOException, PGPException {
         PGPSecretKeyRing secretKeys = getSigningKeyRing();
-        PGPPublicKeyRing publicKeys = getAnyPublicKeys().getPublicKeyRing(secretKeys.getPublicKey().getKeyID());
+        if (secretKeys == null) {
+            return null;
+        }
+
+        PGPPublicKeyRingCollection anyPublicKeys = getAnyPublicKeys();
+        PGPPublicKeyRing publicKeys = anyPublicKeys != null
+                ? anyPublicKeys.getPublicKeyRing(secretKeys.getPublicKey().getKeyID()) : null;
+        if (publicKeys == null) {
+            // Only the secret key was imported.
+            publicKeys = KeyRingUtils.publicKeyRingFrom(secretKeys);
+        }
         return new PGPPublicKeyRingCollection(Collections.singleton(publicKeys));
     }
 }
