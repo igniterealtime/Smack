@@ -1,0 +1,1 @@
+`OpenPgpManager.announceSupportAndPublish()` now publishes changes of the own OpenPGP key, for example a new expiration date or a revocation. It merges the key with the published version first, and no longer announces an unchanged key again at each call, which made the contacts fetch it again.

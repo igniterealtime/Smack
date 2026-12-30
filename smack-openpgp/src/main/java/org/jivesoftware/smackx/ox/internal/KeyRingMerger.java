@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.jivesoftware.smackx.ox.store.abstr;
+package org.jivesoftware.smackx.ox.internal;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -26,8 +26,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-
-import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 
 import org.bouncycastle.bcpg.KeyIdentifier;
 import org.bouncycastle.bcpg.sig.KeyFlags;
@@ -55,7 +53,7 @@ import org.pgpainless.key.info.KeyRingInfo;
  * be able to undo a revocation.
  * </p>
  */
-final class KeyRingMerger {
+public final class KeyRingMerger {
 
     private static final Logger LOGGER = Logger.getLogger(KeyRingMerger.class.getName());
 
@@ -100,7 +98,7 @@ final class KeyRingMerger {
      * @throws IOException if the merged version is malformed.
      * @throws PGPException if the versions could not be merged.
      */
-    static PGPPublicKeyRing merge(PGPPublicKeyRing storedKeys, PGPPublicKeyRing importedKeys)
+    public static PGPPublicKeyRing merge(PGPPublicKeyRing storedKeys, PGPPublicKeyRing importedKeys)
             throws IOException, PGPException {
         PGPPublicKey primaryKey = (storedKeys != null ? storedKeys : importedKeys).getPublicKey();
         // Do not use the first version as it is. If it was manipulated, then this could make all later versions ineffective.
@@ -153,7 +151,7 @@ final class KeyRingMerger {
      * @throws IOException if the merged version is malformed.
      * @throws PGPException if the versions could not be merged.
      */
-    static PGPSecretKeyRing merge(PGPSecretKeyRing storedKeys, PGPSecretKeyRing importedKeys)
+    public static PGPSecretKeyRing merge(PGPSecretKeyRing storedKeys, PGPSecretKeyRing importedKeys)
             throws IOException, PGPException {
         // Never remove a stored secret key, not even if it is not signed correctly.
         PGPPublicKeyRing publicKeys = evaluate(add(storedKeys.toCertificate(), importedKeys.toCertificate()));
@@ -181,7 +179,7 @@ final class KeyRingMerger {
      * @throws IOException if the merged version is malformed.
      * @throws PGPException if the versions could not be merged.
      */
-    static PGPSecretKeyRing merge(PGPSecretKeyRing storedKeys, PGPPublicKeyRing importedKeys)
+    public static PGPSecretKeyRing merge(PGPSecretKeyRing storedKeys, PGPPublicKeyRing importedKeys)
             throws IOException, PGPException {
         return withPublicKeys(storedKeys, evaluate(add(storedKeys.toCertificate(), importedKeys)));
     }

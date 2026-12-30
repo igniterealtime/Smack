@@ -43,6 +43,7 @@ import org.jivesoftware.smack.filter.MessageTypeFilter;
 import org.jivesoftware.smack.filter.StanzaExtensionFilter;
 import org.jivesoftware.smack.filter.StanzaFilter;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
@@ -80,6 +81,7 @@ import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
+import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
@@ -247,6 +249,8 @@ public final class OpenPgpManager extends Manager {
     /**
      * Generate a fresh OpenPGP key pair, given we don't have one already.
      * Publish the public key to the Public Key Node and update the Public Key Metadata Node with our keys fingerprint.
+     * If the published version of our key differs from the one in the store, for example because another client changed it,
+     * then both are merged first. Nothing is published if our contacts already have access to this version of the key.
      * Lastly register a {@link PepListener} which listens for updates to Public Key Metadata Nodes.
      *
      * @throws NoSuchAlgorithmException if we are missing an algorithm to generate a fresh key pair.
@@ -276,15 +280,23 @@ public final class OpenPgpManager extends Manager {
             primaryFingerprint = generateAndImportKeyPair(getJidOrThrow());
         }
 
-        if (!getOpenPgpSelf().hasUsableSigningKey()) {
-            // Publish it nevertheless, as the contacts have to get to know that it is revoked.
-            LOGGER.warning("The OpenPGP key " + primaryFingerprint + " can not be used to sign");
-        }
-
         // Create <pubkey/> element
         PubkeyElement pubkeyElement;
         try {
-            importMissingPublicKey(getJidOrThrow(), primaryFingerprint);
+            OpenPgpV4Fingerprint mergedFingerprint;
+            do {
+                mergedFingerprint = primaryFingerprint;
+                importPublicPartOfSecretKey(getJidOrThrow(), mergedFingerprint);
+                importPublishedPublicKey(getJidOrThrow(), mergedFingerprint);
+                // The key may have been revoked by another client. Then another one of our keys is used, if there is one.
+                primaryFingerprint = getOurFingerprint();
+            } while (!mergedFingerprint.equals(primaryFingerprint));
+
+            if (!getOpenPgpSelf().hasUsableSigningKey()) {
+                // Publish it nevertheless, as the contacts have to get to know that it is revoked.
+                LOGGER.warning("The OpenPGP key " + primaryFingerprint + " can not be used to sign");
+            }
+
             pubkeyElement = createPubkeyElement(getJidOrThrow(), primaryFingerprint, new Date());
         } catch (MissingOpenPgpKeyException | MissingUserIdOnKeyException e) {
             throw new PGPException("Cannot publish our public key", e);
@@ -345,7 +357,8 @@ public final class OpenPgpManager extends Manager {
     }
 
     /**
-     * Import the public part of our key in case that only the secret key was imported.
+     * Import the public part of our secret key. It is missing, or lacks the latest changes, if only the secret key was
+     * imported.
      *
      * @param ourJid our {@link BareJid}.
      * @param fingerprint the fingerprint of our key.
@@ -353,15 +366,66 @@ public final class OpenPgpManager extends Manager {
      * @throws PGPException PGP is brittle.
      * @throws MissingUserIdOnKeyException if the key has no valid User ID with our JID.
      */
-    private void importMissingPublicKey(BareJid ourJid, OpenPgpV4Fingerprint fingerprint)
+    private void importPublicPartOfSecretKey(BareJid ourJid, OpenPgpV4Fingerprint fingerprint)
             throws IOException, PGPException, MissingUserIdOnKeyException {
         OpenPgpStore store = provider.getStore();
-        if (store.getPublicKeyRing(ourJid, fingerprint) != null) {
-            return;
-        }
         PGPSecretKeyRing secretKeys = store.getSecretKeyRing(ourJid, fingerprint);
         if (secretKeys != null) {
             store.importPublicKey(ourJid, KeyRingUtils.publicKeyRingFrom(secretKeys));
+        }
+    }
+
+    /**
+     * Merge the published version of our key with the one in the store. Otherwise we would not know, for example, that our
+     * key was revoked by another client.
+     *
+     * @param ourJid our {@link BareJid}.
+     * @param fingerprint the fingerprint of our key.
+     * @throws InterruptedException if the thread gets interrupted.
+     * @throws PubSubException.NotALeafNodeException if the node of the key is not a {@link LeafNode}.
+     * @throws SmackException.NotConnectedException if we are not connected.
+     * @throws SmackException.NoResponseException if the server doesn't respond.
+     * @throws XMPPException.XMPPErrorException if the server returned an error, unless the key is not yet published.
+     * @throws IOException if the key can not be stored.
+     */
+    private void importPublishedPublicKey(BareJid ourJid, OpenPgpV4Fingerprint fingerprint)
+            throws InterruptedException, PubSubException.NotALeafNodeException, SmackException.NotConnectedException,
+            SmackException.NoResponseException, XMPPException.XMPPErrorException, IOException {
+        PubkeyElement publishedKey;
+        try {
+            publishedKey = OpenPgpPubSubUtil.fetchPubkey(connection(), ourJid, fingerprint);
+        } catch (PubSubException.NotAPubSubNodeException e) {
+            LOGGER.log(Level.FINE, "Our key " + fingerprint + " is not yet published", e);
+            return;
+        } catch (XMPPException.XMPPErrorException e) {
+            if (e.getStanzaError().getCondition() != StanzaError.Condition.item_not_found) {
+                // There may be a published version, but we do not know it.
+                throw e;
+            }
+            LOGGER.log(Level.FINE, "Our key " + fingerprint + " is not yet published", e);
+            return;
+        }
+        if (publishedKey == null) {
+            return;
+        }
+
+        PGPPublicKeyRing publicKeys;
+        try {
+            publicKeys = new PGPPublicKeyRing(Base64.decode(publishedKey.getDataElement().getB64Data()),
+                    new BcKeyFingerprintCalculator());
+            if (!fingerprint.equals(new OpenPgpV4Fingerprint(publicKeys))) {
+                LOGGER.log(Level.FINE, "The node of our key " + fingerprint + " contains another key");
+                return;
+            }
+        } catch (IOException | RuntimeException e) {
+            LOGGER.log(Level.FINE, "Our published key " + fingerprint + " is malformed", e);
+            return;
+        }
+
+        try {
+            provider.getStore().importPublicKey(ourJid, publicKeys);
+        } catch (PGPException | MissingUserIdOnKeyException | RuntimeException e) {
+            LOGGER.log(Level.FINE, "Our published key " + fingerprint + " can not be imported", e);
         }
     }
 
