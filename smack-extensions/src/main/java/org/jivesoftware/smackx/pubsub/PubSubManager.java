@@ -85,7 +85,8 @@ public final class PubSubManager extends Manager {
 
     /**
      * A map of node IDs to Nodes, used to cache those Nodes. This does only cache the type of Node,
-     * i.e. {@link CollectionNode} or {@link LeafNode}.
+     * i.e. {@link CollectionNode} or {@link LeafNode}. A node is removed if the service answers a request for it that the
+     * node does not exist, for example because it was deleted by another client.
      */
     private final Map<String, Node> nodeMap = new ConcurrentHashMap<>();
 
@@ -256,6 +257,10 @@ public final class PubSubManager extends Manager {
     /**
      * Retrieves the requested node, if it exists.  It will throw an
      * exception if it does not.
+     * <p>
+     * Listeners belong to the returned object. Keep it to remove them later, as this method returns another object if the
+     * node was deleted in the meantime.
+     * </p>
      *
      * @param id - The unique id of the node
      *
@@ -641,7 +646,39 @@ public final class PubSubManager extends Manager {
 
     PubSub sendPubsubPacket(PubSub packet) throws NoResponseException, XMPPErrorException,
                     NotConnectedException, InterruptedException {
-        IQ resultIQ = connection().sendIqRequestAndWaitForResponse(packet);
+        return toPubSub(connection().sendIqRequestAndWaitForResponse(packet));
+    }
+
+    /**
+     * Send a request for an existing node. If the service answers that the node does not exist, then the node is removed
+     * from the cache, so that it is looked up again the next time.
+     * <p>
+     * Do not use this method for requests that name an item, as the service may also return this error because the item does
+     * not exist.
+     * </p>
+     *
+     * @param nodeId the ID of the node.
+     * @param request the request.
+     * @return the result.
+     * @throws XMPPErrorException if there was an XMPP error returned.
+     * @throws NoResponseException if there was no response from the remote entity.
+     * @throws NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    IQ sendNodeRequest(String nodeId, PubSub request) throws NoResponseException, XMPPErrorException,
+                    NotConnectedException, InterruptedException {
+        try {
+            return connection().sendIqRequestAndWaitForResponse(request);
+        }
+        catch (XMPPErrorException e) {
+            if (e.getStanzaError().getCondition() == Condition.item_not_found) {
+                nodeMap.remove(nodeId);
+            }
+            throw e;
+        }
+    }
+
+    static PubSub toPubSub(IQ resultIQ) {
         if (resultIQ instanceof EmptyResultIQ) {
             return null;
         }

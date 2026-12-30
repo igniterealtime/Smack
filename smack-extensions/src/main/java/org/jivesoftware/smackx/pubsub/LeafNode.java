@@ -117,7 +117,8 @@ public class LeafNode extends Node {
             itemList.add(new Item(id));
         }
         PubSub request = createPubsubPacket(IQ.Type.get, new ItemsExtension(ItemsExtension.ItemsElementType.items, getId(), itemList));
-        return getItems(request);
+        // The service may return an error if the items do not exist, hence this does not tell if the node exists.
+        return getItemsFromResult(pubSubManager.getConnection().<PubSub>sendIqRequestAndWaitForResponse(request), null);
     }
 
     /**
@@ -182,19 +183,16 @@ public class LeafNode extends Node {
                     XMPPErrorException, NotConnectedException, InterruptedException {
         PubSub request = createPubsubPacket(IQ.Type.get, new GetItemsRequest(getId()));
         request.addExtensions(additionalExtensions);
-        return getItems(request, returnedExtensions);
+        return getItemsFromResult((PubSub) pubSubManager.sendNodeRequest(getId(), request), returnedExtensions);
     }
 
     private <T extends Item> List<T> getItems(PubSub request) throws NoResponseException,
                     XMPPErrorException, NotConnectedException, InterruptedException {
-        return getItems(request, null);
+        return getItemsFromResult((PubSub) pubSubManager.sendNodeRequest(getId(), request), null);
     }
 
     @SuppressWarnings("unchecked")
-    private <T extends Item> List<T> getItems(PubSub request,
-                    List<XmlElement> returnedExtensions) throws NoResponseException,
-                    XMPPErrorException, NotConnectedException, InterruptedException {
-        PubSub result = pubSubManager.getConnection().sendIqRequestAndWaitForResponse(request);
+    private static <T extends Item> List<T> getItemsFromResult(PubSub result, List<XmlElement> returnedExtensions) {
         ItemsExtension itemsElem = result.getExtension(PubSubElementType.ITEMS);
         if (returnedExtensions != null) {
             returnedExtensions.addAll(result.getExtensions());
@@ -278,7 +276,7 @@ public class LeafNode extends Node {
     public void publish() throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException {
         PubSub packet = createPubsubPacket(IQ.Type.set, new NodeExtension(PubSubElementType.PUBLISH, getId()));
 
-        pubSubManager.getConnection().sendIqRequestAndWaitForResponse(packet);
+        pubSubManager.sendNodeRequest(getId(), packet);
     }
 
     /**
@@ -327,7 +325,7 @@ public class LeafNode extends Node {
     public <T extends Item> void publish(Collection<T> items) throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException {
         PubSub packet = createPubsubPacket(IQ.Type.set, new PublishItem<>(getId(), items));
 
-        pubSubManager.getConnection().sendIqRequestAndWaitForResponse(packet);
+        pubSubManager.sendNodeRequest(getId(), packet);
     }
 
     /**
@@ -343,7 +341,7 @@ public class LeafNode extends Node {
     public void deleteAllItems() throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException {
         PubSub request = createPubsubPacket(IQ.Type.set, new NodeExtension(PubSubElementType.PURGE_OWNER, getId()));
 
-        pubSubManager.getConnection().sendIqRequestAndWaitForResponse(request);
+        pubSubManager.sendNodeRequest(getId(), request);
     }
 
     /**
@@ -377,6 +375,7 @@ public class LeafNode extends Node {
              items.add(new Item(id));
         }
         PubSub request = createPubsubPacket(IQ.Type.set, new ItemsExtension(ItemsExtension.ItemsElementType.retract, getId(), items));
+        // The service also returns an error if an item does not exist, hence this does not tell if the node exists.
         pubSubManager.getConnection().sendIqRequestAndWaitForResponse(request);
     }
 }
