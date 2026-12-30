@@ -613,13 +613,14 @@ public final class OpenPgpManager extends Manager {
 
         // Determine our JID now, and not once it is the turn of this message. Otherwise all messages that are waiting would
         // get lost if the connection is lost.
-        final OpenPgpSelf self;
-        try {
-            self = new OpenPgpSelf(getJidOrThrow(), provider.getStore());
-        } catch (SmackException.NotLoggedInException e) {
-            LOGGER.warning("Ignoring OpenPGP message from " + from + ", since we are not logged in");
+        // Do not require that we are logged in. If a stream is resumed, then the server sends the missed messages right away,
+        // and they may be processed before the login is finished.
+        final Jid ourJid = connection().getUser();
+        if (ourJid == null) {
+            LOGGER.warning("Ignoring OpenPGP message from " + from + ", since our JID is not known");
             return;
         }
+        final OpenPgpSelf self = new OpenPgpSelf(ourJid.asBareJid(), provider.getStore());
 
         OpenPgpContact contact = provider.getStore().getOpenPgpContact(from);
         OpenPgpContact sender = new OpenPgpMessageSender(contact);

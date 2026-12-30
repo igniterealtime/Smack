@@ -46,8 +46,10 @@ import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
 import org.jivesoftware.smack.DummyConnection;
+import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotLoggedInException;
 import org.jivesoftware.smack.XMPPConnection;
+import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
 import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.IQ;
@@ -332,6 +334,33 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         connectionLost.countDown();
         assertEquals("Message 1", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
         assertEquals("Message 2", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+    }
+
+    /**
+     * After a stream was resumed, the server immediately sends the messages again that got lost. The thread that performs the
+     * login may not have noticed the resumption yet.
+     *
+     * @throws SmackException if the test fails.
+     * @throws XMPPException if the test fails.
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void messageIsReceivedBeforeLoginIsFinished()
+                    throws SmackException, XMPPException, InterruptedException, IOException, PGPException {
+        // The user is already known, like the one of the resumed stream.
+        DummyConnection connection = new DummyConnection("bob", "password", "example.org");
+        connection.connect();
+        assertFalse(connection.isAuthenticated());
+        assertEquals(bob.jid, connection.getUser().asEntityBareJid());
+
+        OpenPgpManager.getInstanceFor(connection).setOpenPgpProvider(bob.openPgpManager.getOpenPgpProvider());
+        OXInstantMessagingManager.getInstanceFor(connection).addOxMessageListener(
+                        (contact, originalMessage, signcryptElement, metadata) -> receivedByBob.add(signcryptElement));
+
+        connection.processStanza(messageFromAlice(alice, bob.jid, bob.jid));
+        assertEquals(BODY, getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
     }
 
     /**
