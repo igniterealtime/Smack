@@ -62,3 +62,10 @@ spotless {
         scalafmt('3.11.5').configFile(rootProject.file('.scalafmt.conf'))
     }
 }
+
+scalafix {
+    // The test fixtures have no Scala code, and no Scala library, hence
+    // scalafix can not determine their Scala version. Without this, the
+    // configuration cache can not be stored for 'check'.
+    ignoreSourceSets = ['testFixtures']
+}
