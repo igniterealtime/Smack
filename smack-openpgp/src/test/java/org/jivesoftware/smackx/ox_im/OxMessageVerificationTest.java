@@ -189,9 +189,8 @@ public class OxMessageVerificationTest extends SmackTestSuite {
                             }
                         });
 
-        // This listener is invoked after the one of OpenPgpManager.
         CountDownLatch allWaiting = new CountDownLatch(3);
-        ChatManager.getInstanceFor(bob.connection).addIncomingListener((from, message, chat) -> allWaiting.countDown());
+        waitForOpenPgpManager(allWaiting);
 
         for (int i = 0; i < 3; i++) {
             bob.connection.processStanza(message(alice, alice, bob.jid, bob.jid, "Message " + i));
@@ -203,6 +202,66 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         connectionLost.countDown();
         assertEquals("Message 1", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
         assertEquals("Message 2", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+    }
+
+    /**
+     * The application removes the provider while a message waits for its turn.
+     *
+     * @throws InterruptedException if the thread is interrupted.
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a message can not be created.
+     */
+    @Test
+    public void waitingMessageIsReceivedIfProviderIsRemoved() throws InterruptedException, IOException, PGPException {
+        CountDownLatch providerRemoved = new CountDownLatch(1);
+        OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
+                        (contact, originalMessage, signcryptElement, metadata) -> {
+                            try {
+                                providerRemoved.await();
+                            } catch (InterruptedException e) {
+                                throw new AssertionError(e);
+                            }
+                        });
+
+        CountDownLatch isWaiting = new CountDownLatch(2);
+        waitForOpenPgpManager(isWaiting);
+        for (int i = 0; i < 2; i++) {
+            bob.connection.processStanza(message(alice, alice, bob.jid, bob.jid, "Message " + i));
+        }
+        assertEquals("Message 0", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+        assertTrue(isWaiting.await(30, TimeUnit.SECONDS));
+
+        bob.openPgpManager.setOpenPgpProvider(null);
+        providerRemoved.countDown();
+        assertEquals("Message 1", getBody(receivedByBob.poll(30, TimeUnit.SECONDS)));
+    }
+
+    @Test
+    public void throwingListenerDoesNotStopTheOthers() throws InterruptedException, IOException, PGPException {
+        List<Integer> invocations = new CopyOnWriteArrayList<>();
+        CountDownLatch allInvoked = new CountDownLatch(4);
+        for (int i = 0; i < 2; i++) {
+            int listener = i;
+            OXInstantMessagingManager.getInstanceFor(bob.connection).addOxMessageListener(
+                            (contact, originalMessage, signcryptElement, metadata) -> {
+                                invocations.add(listener);
+                                allInvoked.countDown();
+                                throw new IllegalStateException("Thrown by the test");
+                            });
+        }
+        for (int i = 2; i < 4; i++) {
+            int listener = i;
+            bob.openPgpManager.registerSigncryptReceivedListener(
+                            (contact, originalMessage, signcryptElement, metadata) -> {
+                                invocations.add(listener);
+                                allInvoked.countDown();
+                                throw new IllegalStateException("Thrown by the test");
+                            });
+        }
+
+        Message message = messageFromAlice(alice, bob.jid, bob.jid);
+        bob.connection.processStanza(message);
+        assertTrue(allInvoked.await(30, TimeUnit.SECONDS), () -> "Only invoked " + invocations);
     }
 
     /**
@@ -278,6 +337,16 @@ public class OxMessageVerificationTest extends SmackTestSuite {
         OpenPgpMessage message = decryption.get();
         assertEquals(BODY, getBody((SigncryptElement) message.getOpenPgpContentElement()));
         assertFalse(message.getMetadata().isVerified());
+    }
+
+    /**
+     * Count down once a message was processed by the listener of the OpenPgpManager of Bob.
+     *
+     * @param messages the number of messages.
+     */
+    private void waitForOpenPgpManager(CountDownLatch messages) {
+        // This listener is invoked after the one of OpenPgpManager.
+        ChatManager.getInstanceFor(bob.connection).addIncomingListener((from, message, chat) -> messages.countDown());
     }
 
     private static String getBody(SigncryptElement signcryptElement) {

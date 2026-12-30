@@ -24,6 +24,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import org.jivesoftware.smack.Manager;
 import org.jivesoftware.smack.SmackException;
@@ -118,6 +120,8 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  *     XEP-0374: OpenPGP for XMPP: Instant Messaging</a>
  */
 public final class OXInstantMessagingManager extends Manager {
+
+    private static final Logger LOGGER = Logger.getLogger(OXInstantMessagingManager.class.getName());
 
     public static final String NAMESPACE_0 = "urn:xmpp:openpgp:im:0";
 
@@ -358,7 +362,11 @@ public final class OXInstantMessagingManager extends Manager {
 
     private void signcryptElementReceivedListener(OpenPgpContact contact, Message originalMessage, SigncryptElement signcryptElement, OpenPgpMetadata metadata) {
         for (OxMessageListener listener : oxMessageListeners) {
-            listener.newIncomingOxMessage(contact, originalMessage, signcryptElement, metadata);
+            try {
+                listener.newIncomingOxMessage(contact, originalMessage, signcryptElement, metadata);
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "An OxMessageListener threw an exception", e);
+            }
         }
     }
 }

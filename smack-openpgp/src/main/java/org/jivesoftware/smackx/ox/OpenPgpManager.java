@@ -159,7 +159,7 @@ public final class OpenPgpManager extends Manager {
     /**
      * {@link OpenPgpProvider} responsible for processing keys, encrypting and decrypting messages and so on.
      */
-    private OpenPgpProvider provider;
+    private volatile OpenPgpProvider provider;
 
     private final PepManager pepManager;
 
@@ -601,6 +601,8 @@ public final class OpenPgpManager extends Manager {
             // Message does not contain an OpenPgpElement -> discard
             return;
         }
+        // The application may replace the provider while messages are waiting.
+        final OpenPgpProvider provider = this.provider;
         if (provider == null) {
             LOGGER.warning("Ignoring OpenPGP message from " + from + ", since no OpenPgpProvider is set");
             return;
@@ -610,20 +612,20 @@ public final class OpenPgpManager extends Manager {
         // get lost if the connection is lost.
         final OpenPgpSelf self;
         try {
-            self = getOpenPgpSelf();
+            self = new OpenPgpSelf(getJidOrThrow(), provider.getStore());
         } catch (SmackException.NotLoggedInException e) {
             LOGGER.log(Level.WARNING, "Cannot determine our JID, since we are not logged in.", e);
             return;
         }
 
-        OpenPgpContact contact = getOpenPgpContact(from);
+        OpenPgpContact contact = provider.getStore().getOpenPgpContact(from);
         OpenPgpContact sender = new OpenPgpMessageSender(contact);
         asyncButOrdered.performAsyncButOrdered(from,
-                () -> processOpenPgpElement(self, contact, sender, message, element));
+                () -> processOpenPgpElement(provider, self, contact, sender, message, element));
     }
 
-    private void processOpenPgpElement(OpenPgpSelf self, OpenPgpContact contact, OpenPgpContact sender, Message message,
-                    OpenPgpElement element) {
+    private void processOpenPgpElement(OpenPgpProvider provider, OpenPgpSelf self, OpenPgpContact contact,
+                    OpenPgpContact sender, Message message, OpenPgpElement element) {
         final OpenPgpMessage decrypted;
         final OpenPgpContentElement contentElement;
         try {
@@ -647,29 +649,38 @@ public final class OpenPgpManager extends Manager {
 
         if (contentElement instanceof SigncryptElement) {
             for (SigncryptElementReceivedListener l : signcryptElementReceivedListeners) {
-                l.signcryptElementReceived(contact, message, (SigncryptElement) contentElement,
-                        decrypted.getMetadata());
+                notifyListener(() -> l.signcryptElementReceived(contact, message, (SigncryptElement) contentElement,
+                        decrypted.getMetadata()));
             }
             return;
         }
 
         if (contentElement instanceof SignElement) {
             for (SignElementReceivedListener l : signElementReceivedListeners) {
-                l.signElementReceived(contact, message, (SignElement) contentElement, decrypted.getMetadata());
+                notifyListener(() -> l.signElementReceived(contact, message, (SignElement) contentElement,
+                        decrypted.getMetadata()));
             }
             return;
         }
 
         if (contentElement instanceof CryptElement) {
             for (CryptElementReceivedListener l : cryptElementReceivedListeners) {
-                l.cryptElementReceived(contact, message, (CryptElement) contentElement,
-                        decrypted.getMetadata());
+                notifyListener(() -> l.cryptElementReceived(contact, message, (CryptElement) contentElement,
+                        decrypted.getMetadata()));
             }
             return;
         }
 
         else {
             throw new AssertionError("Invalid element received: " + contentElement.getClass().getName());
+        }
+    }
+
+    private static void notifyListener(Runnable invocation) {
+        try {
+            invocation.run();
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "A listener for OpenPGP messages threw an exception", e);
         }
     }
 
