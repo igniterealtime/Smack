@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -55,6 +56,7 @@ import org.pgpainless.algorithm.DocumentSignatureType;
 import org.pgpainless.algorithm.EncryptionPurpose;
 import org.pgpainless.decryption_verification.ConsumerOptions;
 import org.pgpainless.decryption_verification.DecryptionStream;
+import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.decryption_verification.MissingPublicKeyCallback;
 import org.pgpainless.decryption_verification.OpenPgpMetadata;
 import org.pgpainless.encryption_signing.EncryptionOptions;
@@ -219,6 +221,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     private OpenPgpMessage decryptAndOrVerifyInternal(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         ByteArrayOutputStream plainText = new ByteArrayOutputStream();
         InputStream cipherText = element.toInputStream();
+        throwIfNotBinary(cipherText);
 
         PGPPublicKeyRingCollection announcedPublicKeys = sender.getAnnouncedPublicKeys();
         final boolean areKeysUpToDate = announcedPublicKeys == null;
@@ -292,7 +295,9 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         cipherStream.close();
         plainText.close();
 
-        OpenPgpMetadata info = cipherStream.getMetadata().toLegacyMetadata();
+        MessageMetadata metadata = cipherStream.getMetadata();
+        throwIfSignedOutsideOfEncryption(metadata);
+        OpenPgpMetadata info = metadata.toLegacyMetadata();
 
         OpenPgpMessage.State state;
         if (info.isSigned()) {
@@ -308,6 +313,58 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         }
 
         return new OpenPgpMessage(plainText.toByteArray(), state, info);
+    }
+
+    /**
+     * PGPainless also processes ASCII armored messages, and messages which use the cleartext signature framework. But
+     * XEP-0373 § 3.1 only allows binary messages, whose first byte is the header of a packet.
+     *
+     * @param message the message.
+     * @throws IOException if the message can not be read.
+     * @throws PGPException if this is not a binary message.
+     */
+    private static void throwIfNotBinary(InputStream message) throws IOException, PGPException {
+        message.mark(1);
+        int firstByte = message.read();
+        message.reset();
+        if (firstByte < 0x80) {
+            throw new PGPException("This is not a binary OpenPGP message");
+        }
+    }
+
+    /**
+     * Everybody who knows the content of an encrypted message is able to put a signature in front of it, but only the
+     * author is able to put one inside of the encryption. PGPainless does not distinguish them.
+     *
+     * @param metadata the metadata of the message.
+     * @throws PGPException if there is a signature outside of the encryption, or if the message is encrypted more than once.
+     */
+    private static void throwIfSignedOutsideOfEncryption(MessageMetadata metadata) throws PGPException {
+        Iterator<MessageMetadata.EncryptedData> encryptionLayers = metadata.getEncryptionLayers();
+        if (!encryptionLayers.hasNext()) {
+            return;
+        }
+
+        int signaturesInside = 0;
+        MessageMetadata.Packet packet = encryptionLayers.next();
+        if (encryptionLayers.hasNext()) {
+            // There could be a signature between the two, which everybody who knows the content is able to create, too.
+            throw new PGPException("The message is encrypted more than once");
+        }
+
+        while (packet instanceof MessageMetadata.Layer) {
+            MessageMetadata.Layer layer = (MessageMetadata.Layer) packet;
+            signaturesInside += layer.getVerifiedOnePassSignatures().size() + layer.getRejectedOnePassSignatures().size()
+                    + layer.getVerifiedPrependedSignatures().size() + layer.getRejectedPrependedSignatures().size();
+            packet = layer.getChild();
+        }
+
+        // This includes signatures that were not verified. Otherwise the result would tell the sender whether the content
+        // was guessed correctly.
+        int signatures = metadata.getVerifiedInlineSignatures().size() + metadata.getRejectedInlineSignatures().size();
+        if (signatures != signaturesInside) {
+            throw new PGPException("The message has a signature outside of the encryption");
+        }
     }
 
     private static PGPPublicKeyRing find(PGPPublicKeyRingCollection keys, long keyId) {
