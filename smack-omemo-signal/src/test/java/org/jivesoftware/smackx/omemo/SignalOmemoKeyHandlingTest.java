@@ -21,19 +21,33 @@
 package org.jivesoftware.smackx.omemo;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.packet.IQ;
+import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.parsing.SmackParsingException;
@@ -42,6 +56,8 @@ import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.disco.packet.DiscoverInfo;
+import org.jivesoftware.smackx.omemo.element.OmemoBundleElement;
+import org.jivesoftware.smackx.omemo.element.OmemoBundleElement_VAxolotl;
 import org.jivesoftware.smackx.omemo.element.OmemoElement;
 import org.jivesoftware.smackx.omemo.element.OmemoElement_VAxolotl;
 import org.jivesoftware.smackx.omemo.element.OmemoHeaderElement_VAxolotl;
@@ -55,7 +71,10 @@ import org.jivesoftware.smackx.omemo.signal.SignalFileBasedOmemoStore;
 import org.jivesoftware.smackx.omemo.signal.SignalOmemoKeyUtil;
 import org.jivesoftware.smackx.omemo.signal.SignalOmemoService;
 import org.jivesoftware.smackx.omemo.signal.SignalOmemoStoreConnector;
+import org.jivesoftware.smackx.omemo.util.MessageOrOmemoMessage;
 import org.jivesoftware.smackx.omemo.util.OmemoConstants;
+import org.jivesoftware.smackx.pubsub.NodeExtension;
+import org.jivesoftware.smackx.pubsub.packet.PubSub;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -73,6 +92,8 @@ import org.whispersystems.libsignal.SessionCipher;
 import org.whispersystems.libsignal.UntrustedIdentityException;
 import org.whispersystems.libsignal.protocol.PreKeySignalMessage;
 import org.whispersystems.libsignal.protocol.SignalMessage;
+import org.whispersystems.libsignal.state.PreKeyRecord;
+import org.whispersystems.libsignal.state.SignedPreKeyRecord;
 import org.whispersystems.libsignal.state.impl.InMemorySignalProtocolStore;
 
 /**
@@ -162,6 +183,56 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
         assertFalse(hasPreKey(2), "The preKey was not removed after it was used");
     }
 
+    @Test
+    public void managerIsLockedBeforeLibsignal() throws SmackException, IOException, CorruptedOmemoKeyException,
+            InterruptedException {
+        alice.startSession(1);
+        OmemoElement element = alice.createElement(alice.encrypt());
+        Message message = alice.createMessage(alice.encrypt());
+        connection.bundles.put(alice.device.getBundleNodeName(), alice.createBundle());
+
+        assertManagerIsLockedBeforeLibsignal(() -> manager.decrypt(alice.device.getJid(), element));
+        assertManagerIsLockedBeforeLibsignal(() -> decryptMamMessages(message));
+        assertManagerIsLockedBeforeLibsignal(() -> {
+            manager.rebuildSessionWith(alice.device);
+            return null;
+        });
+    }
+
+    /**
+     * libsignal requires the manager while it holds a global lock. So waiting for that lock without holding the monitor
+     * of the manager means that there can be a deadlock.
+     *
+     * @param callable something that uses libsignal.
+     * @throws InterruptedException if the test is interrupted.
+     */
+    private void assertManagerIsLockedBeforeLibsignal(Callable<?> callable) throws InterruptedException {
+        FutureTask<?> task = new FutureTask<>(callable);
+        Thread thread = new Thread(task);
+        ThreadInfo info;
+        synchronized (SessionCipher.SESSION_LOCK) {
+            thread.start();
+            do {
+                Thread.sleep(1);
+                info = ManagementFactory.getThreadMXBean().getThreadInfo(new long[] { thread.getId() }, true, false)[0];
+                if (task.isDone()) {
+                    fail("libsignal was not used, the result is " + assertDoesNotThrow(() -> task.get()));
+                }
+            } while (info == null || info.getLockInfo() == null
+                    || info.getLockInfo().getIdentityHashCode() != System.identityHashCode(SessionCipher.SESSION_LOCK));
+        }
+        thread.join();
+        assertDoesNotThrow(() -> task.get());
+        assertTrue(Arrays.stream(info.getLockedMonitors())
+                .anyMatch(monitor -> monitor.getIdentityHashCode() == System.identityHashCode(manager)));
+    }
+
+    private List<MessageOrOmemoMessage> decryptMamMessages(Message... messages) throws SmackException.NotLoggedInException,
+            IOException {
+        return OmemoService.getInstance().decryptMamMessages(new OmemoManager.LoggedInOmemoManager(manager),
+                Arrays.asList(messages));
+    }
+
     /**
      * A device of somebody else, which does not use Smack.
      */
@@ -178,6 +249,20 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
 
         private Peer(BareJid jid) {
             device = new OmemoDevice(jid, NEXT_DEVICE_ID.incrementAndGet());
+        }
+
+        OmemoBundleElement createBundle() throws CorruptedOmemoKeyException {
+            SignedPreKeyRecord signedPreKey = KEY_UTIL.generateOmemoSignedPreKey(store.getIdentityKeyPair(), 1);
+            store.storeSignedPreKey(1, signedPreKey);
+            TreeMap<Integer, PreKeyRecord> preKeys = KEY_UTIL.generateOmemoPreKeys(1, 5);
+            preKeys.forEach(store::storePreKey);
+            return new OmemoBundleElement_VAxolotl(1, KEY_UTIL.signedPreKeyPublicForBundle(signedPreKey),
+                    signedPreKey.getSignature(), KEY_UTIL.identityKeyForBundle(store.getIdentityKeyPair().getPublicKey()),
+                    KEY_UTIL.preKeyPublicKeysForBundle(preKeys));
+        }
+
+        Message createMessage(byte[] encryptedKey) {
+            return StanzaBuilder.buildMessage().from(device.getJid()).addExtension(createElement(encryptedKey)).build();
         }
 
         /**
@@ -234,6 +319,8 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
      */
     private static final class PubSubConnection extends DummyConnection {
 
+        private final Map<String, OmemoBundleElement> bundles = new HashMap<>();
+
         @Override
         protected void sendInternal(TopLevelStreamElement element) {
             if (!(element instanceof IQ) || !((IQ) element).isRequestIQ()) {
@@ -245,7 +332,11 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
             if (request instanceof DiscoverInfo) {
                 result = "<query xmlns='http://jabber.org/protocol/disco#info'><identity category='pubsub' type='leaf'/></query>";
             } else {
-                result = "<pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='node'/></pubsub>";
+                String node = ((NodeExtension) ((PubSub) request).getExtensions().get(0)).getNode();
+                OmemoBundleElement bundle = bundles.get(node);
+                String item = bundle != null ? "<item id='1'>" + bundle.toXML() + "</item>" : "";
+                result = "<pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='" + node + "'>" + item
+                        + "</items></pubsub>";
             }
             String response = "<iq xmlns='jabber:client' type='result' id='" + request.getStanzaId() + "'"
                     + (request.getTo() != null ? " from='" + request.getTo() + "'" : "") + " to='" + getUser() + "'>" + result + "</iq>";

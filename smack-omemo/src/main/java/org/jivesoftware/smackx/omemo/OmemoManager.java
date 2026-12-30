@@ -426,7 +426,9 @@ public final class OmemoManager extends Manager {
             throws SmackException.NotLoggedInException, CorruptedOmemoKeyException, NoRawSessionException,
             CryptoFailedException, IOException {
         LoggedInOmemoManager managerGuard = new LoggedInOmemoManager(this);
-        return getOmemoService().decryptMessage(managerGuard, sender, omemoElement);
+        synchronized (this) {
+            return getOmemoService().decryptMessage(managerGuard, sender, omemoElement);
+        }
     }
 
     /**

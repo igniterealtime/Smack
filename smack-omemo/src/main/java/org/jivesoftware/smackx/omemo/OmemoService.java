@@ -442,6 +442,8 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
 
     /**
      * Decrypt an OMEMO message.
+     * The caller has to hold the monitor of the manager. libsignal calls back into the manager, which then requires that
+     * monitor, while it holds a lock that is shared by all sessions. So taking them in another order causes a deadlock.
      *
      * @param managerGuard authenticated OmemoManager.
      * @param senderJid BareJid of the sender.
@@ -835,7 +837,10 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
 
         // build the session
         OmemoManager omemoManager = OmemoManager.getInstanceFor(connection, userDevice.getDeviceId());
-        processBundle(omemoManager, randomPreKeyBundle, contactsDevice);
+        // See decryptMessage() for the order of the locks.
+        synchronized (omemoManager) {
+            processBundle(omemoManager, randomPreKeyBundle, contactsDevice);
+        }
     }
 
     /**
@@ -1103,14 +1108,22 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      */
     List<MessageOrOmemoMessage> decryptMamQueryResult(OmemoManager.LoggedInOmemoManager managerGuard,
                                                       MamManager.MamQuery mamQuery) throws IOException {
+        return decryptMamMessages(managerGuard, mamQuery.getMessages());
+    }
+
+    List<MessageOrOmemoMessage> decryptMamMessages(OmemoManager.LoggedInOmemoManager managerGuard,
+                                                   List<Message> messages) throws IOException {
         List<MessageOrOmemoMessage> result = new ArrayList<>();
-        for (Message message : mamQuery.getMessages()) {
+        for (Message message : messages) {
             if (OmemoManager.stanzaContainsOmemoElement(message)) {
                 OmemoElement element =
                         (OmemoElement) message.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoConstants.OMEMO_NAMESPACE_V_AXOLOTL);
                 // Decrypt OMEMO messages
                 try {
-                    OmemoMessage.Received omemoMessage = decryptMessage(managerGuard, message.getFrom().asBareJid(), element);
+                    OmemoMessage.Received omemoMessage;
+                    synchronized (managerGuard.get()) {
+                        omemoMessage = decryptMessage(managerGuard, message.getFrom().asBareJid(), element);
+                    }
                     result.add(new MessageOrOmemoMessage(omemoMessage));
                 } catch (NoRawSessionException | CorruptedOmemoKeyException | CryptoFailedException e) {
                     LOGGER.log(Level.WARNING, "decryptMamQueryResult failed to decrypt message from "
