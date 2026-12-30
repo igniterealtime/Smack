@@ -82,6 +82,21 @@ Every commit should contain one logical change, and has to compile and pass the 
 Do not mix changes of the behavior with refactoring or formatting.
 Squash corrections of your own commits, for example after a review, into the commits they belong to.
 
+# AI-Assisted Contributions
+
+You may use AI tools for your contribution, but it is *your* contribution, and you are responsible for it.
+
+- Review everything that you submit. You have to understand it, and be able to explain and defend it in the review.
+- Verify that a bug is real, and that your change fixes it, ideally with a test. State what you could not test.
+- Say so in the pull request if a meaningful part of it was created by a tool.
+
+Contributions whose author can not answer questions about them may be closed without a detailed review.
+
+# Security Issues
+
+Report security issues to [security@igniterealtime.org](mailto:security@igniterealtime.org).
+Do not open a public issue, forum thread or pull request for them, and do not discuss them in the public chat room.
+
 # Changelog
 
 Do not edit `CHANGELOG.md` directly.
@@ -99,6 +114,15 @@ Import IDE settings from `./resources/eclipse/` to configure proper ordering of 
 Import Java Code Style settings from `./resources/intellij/smack_formatter.xml` to configure import optimisation and code formatting to pass the CheckStyle rules when building or submitting PRs.
 
 _We've noticed, at time of writing, that IntelliJ often requires a restart when applying new rules - no amount of OK/Apply will do the trick._
+
+# Adding Support for a XEP
+
+- Choose the subproject: `smack-extensions`, or `smack-experimental` if the XEP is experimental or its API is likely to change.
+- Use a package below `org.jivesoftware.smackx` that is named after the short name of the XEP.
+- Register the providers in the `*.providers` file of the subproject, and managers that have to be initialized at startup in its `*.xml` file. Both are in `src/main/resources`.
+- Add the XEP to `resources/smack.doap`, with the subproject as note and the version of the XEP that you implemented. Also update the version there if you adapt the code to a newer version of a XEP.
+- Add unit tests, ideally with the examples of the XEP, and an integration test if the feature involves the server or another client.
+- Add a changelog fragment, see above.
 
 # Modularity and Layering
 
