@@ -6,7 +6,8 @@ Read the latter before you make a change: it describes how to choose the branch,
 
 ## Commands
 
-- `./gradlew check` compiles everything, and runs the unit tests, Checkstyle, Animal Sniffer and the Javadoc checks. Run it before you finish, and report failures as they are. It requires `ANDROID_HOME` with the SDK platform for API level 26.
+- `./gradlew check` compiles everything, and runs the unit tests, Checkstyle, Animal Sniffer and the Javadoc checks. Run it before you finish, and report failures as they are. It requires `ANDROID_HOME` with the SDK platforms for API level 26 and 33, and a JDK 25 for `smack-java25`.
+- `make check` also runs the test in `resources/included-build-test`. Use it if you changed the build.
 - `./gradlew :smack-core:check` does the same for a single subproject.
 - `./gradlew :smack-core:test --tests '*MessageTest'` runs a single test class.
 - `./gradlew javadocAll` creates the Javadoc of all subprojects.
