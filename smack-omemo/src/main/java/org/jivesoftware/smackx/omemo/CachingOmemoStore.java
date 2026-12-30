@@ -271,13 +271,14 @@ public class CachingOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Se
     @Override
     @SuppressWarnings("NonApiType")
     public TreeMap<Integer, T_PreKey> loadOmemoPreKeys(OmemoDevice userDevice) throws IOException {
-        Map<Integer, T_PreKey> preKeys = getCache(userDevice).preKeys;
+        KeyCache<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess> cache = getCache(userDevice);
 
-        if (preKeys.isEmpty() && persistent != null) {
-            preKeys.putAll(persistent.loadOmemoPreKeys(userDevice));
+        if (!cache.allPreKeysLoaded && persistent != null) {
+            cache.preKeys.putAll(persistent.loadOmemoPreKeys(userDevice));
+            cache.allPreKeysLoaded = true;
         }
 
-        return new TreeMap<>(preKeys);
+        return new TreeMap<>(cache.preKeys);
     }
 
     @Override
@@ -297,13 +298,14 @@ public class CachingOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Se
     @Override
     @SuppressWarnings("NonApiType")
     public TreeMap<Integer, T_SigPreKey> loadOmemoSignedPreKeys(OmemoDevice userDevice) throws IOException {
-        Map<Integer, T_SigPreKey> sigPreKeys = getCache(userDevice).signedPreKeys;
+        KeyCache<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess> cache = getCache(userDevice);
 
-        if (sigPreKeys.isEmpty() && persistent != null) {
-            sigPreKeys.putAll(persistent.loadOmemoSignedPreKeys(userDevice));
+        if (!cache.allSignedPreKeysLoaded && persistent != null) {
+            cache.signedPreKeys.putAll(persistent.loadOmemoSignedPreKeys(userDevice));
+            cache.allSignedPreKeysLoaded = true;
         }
 
-        return new TreeMap<>(sigPreKeys);
+        return new TreeMap<>(cache.signedPreKeys);
     }
 
     @Override
@@ -471,7 +473,9 @@ public class CachingOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Se
     private static final class KeyCache<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess> {
         private T_IdKeyPair identityKeyPair;
         private final TreeMap<Integer, T_PreKey> preKeys = new TreeMap<>();
+        private boolean allPreKeysLoaded;
         private final TreeMap<Integer, T_SigPreKey> signedPreKeys = new TreeMap<>();
+        private boolean allSignedPreKeysLoaded;
         private final HashMap<BareJid, HashMap<Integer, T_Sess>> sessions = new HashMap<>();
         private final HashMap<OmemoDevice, T_IdKey> identityKeys = new HashMap<>();
         private final HashMap<OmemoDevice, Date> lastMessagesDates = new HashMap<>();

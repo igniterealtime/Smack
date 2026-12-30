@@ -186,17 +186,15 @@ public class SignalOmemoStoreConnector
             throw new AssertionError(e);
         }
 
-        SessionRecord record;
         try {
-            record = omemoStore.loadRawSession(getOurDevice(), device);
+            SessionRecord record = omemoStore.loadRawSession(getOurDevice(), device);
+            if (record == null) {
+                return new SessionRecord();
+            }
+            // libsignal modifies the record before it knows if the message is authentic, and requires a copy therefore.
+            return new SessionRecord(record.serialize());
         } catch (IOException e) {
             throw new IllegalStateException(e);
-        }
-
-        if (record != null) {
-            return record;
-        } else {
-            return new SessionRecord();
         }
     }
 

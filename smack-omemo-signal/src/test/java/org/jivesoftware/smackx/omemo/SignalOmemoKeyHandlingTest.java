@@ -1,0 +1,260 @@
+/*
+ *
+ * Copyright 2026 Florian Schmaus
+ *
+ * This file is part of smack-omemo-signal.
+ *
+ * smack-omemo-signal is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
+ */
+package org.jivesoftware.smackx.omemo;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.jivesoftware.smack.DummyConnection;
+import org.jivesoftware.smack.SmackException;
+import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.packet.IQ;
+import org.jivesoftware.smack.packet.TopLevelStreamElement;
+import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.parsing.SmackParsingException;
+import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.util.PacketParserUtils;
+import org.jivesoftware.smack.xml.XmlPullParserException;
+
+import org.jivesoftware.smackx.disco.packet.DiscoverInfo;
+import org.jivesoftware.smackx.omemo.element.OmemoElement;
+import org.jivesoftware.smackx.omemo.element.OmemoElement_VAxolotl;
+import org.jivesoftware.smackx.omemo.element.OmemoHeaderElement_VAxolotl;
+import org.jivesoftware.smackx.omemo.element.OmemoKeyElement;
+import org.jivesoftware.smackx.omemo.exceptions.CorruptedOmemoKeyException;
+import org.jivesoftware.smackx.omemo.exceptions.CryptoFailedException;
+import org.jivesoftware.smackx.omemo.exceptions.NoRawSessionException;
+import org.jivesoftware.smackx.omemo.internal.OmemoDevice;
+import org.jivesoftware.smackx.omemo.signal.SignalCachingOmemoStore;
+import org.jivesoftware.smackx.omemo.signal.SignalFileBasedOmemoStore;
+import org.jivesoftware.smackx.omemo.signal.SignalOmemoKeyUtil;
+import org.jivesoftware.smackx.omemo.signal.SignalOmemoService;
+import org.jivesoftware.smackx.omemo.signal.SignalOmemoStoreConnector;
+import org.jivesoftware.smackx.omemo.util.OmemoConstants;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.jxmpp.JxmppContext;
+import org.jxmpp.jid.BareJid;
+import org.jxmpp.jid.JidTestUtil;
+import org.whispersystems.libsignal.InvalidKeyException;
+import org.whispersystems.libsignal.InvalidMessageException;
+import org.whispersystems.libsignal.InvalidVersionException;
+import org.whispersystems.libsignal.LegacyMessageException;
+import org.whispersystems.libsignal.SessionBuilder;
+import org.whispersystems.libsignal.SessionCipher;
+import org.whispersystems.libsignal.UntrustedIdentityException;
+import org.whispersystems.libsignal.protocol.PreKeySignalMessage;
+import org.whispersystems.libsignal.protocol.SignalMessage;
+import org.whispersystems.libsignal.state.impl.InMemorySignalProtocolStore;
+
+/**
+ * Test how the keys of our device are used and replaced.
+ */
+public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
+
+    private static final AtomicInteger NEXT_DEVICE_ID = new AtomicInteger(5000);
+
+    private static final SignalOmemoKeyUtil KEY_UTIL = new SignalOmemoKeyUtil();
+
+    private final Peer alice = new Peer(JidTestUtil.BARE_JID_1);
+
+    @TempDir
+    Path directory;
+
+    private PubSubConnection connection;
+    private OmemoManager manager;
+    private boolean serviceRegistered;
+
+    @BeforeEach
+    public void setUp() throws SmackException, IOException, XMPPException, InterruptedException,
+            CorruptedOmemoKeyException {
+        if (!OmemoService.isServiceRegistered()) {
+            SignalOmemoService.acknowledgeLicense();
+            SignalOmemoService.setup();
+            serviceRegistered = true;
+        }
+        connection = new PubSubConnection();
+        connection.connect();
+        connection.login();
+        manager = OmemoManager.getInstanceFor(connection, NEXT_DEVICE_ID.incrementAndGet());
+        store().replenishKeys(manager.getOwnDevice());
+    }
+
+    @AfterEach
+    public void tearDown() {
+        // Other tests register the service themselves.
+        if (serviceRegistered) {
+            OmemoService.resetInstance();
+        }
+    }
+
+    private static OmemoStore<?, ?, ?, ?, ?, ?, ?, ?, ?> store() {
+        return OmemoService.getInstance().getOmemoStoreBackend();
+    }
+
+    private boolean hasPreKey(int id) throws IOException {
+        return store().loadOmemoPreKeys(manager.getOwnDevice()).containsKey(id);
+    }
+
+    @Test
+    public void partiallyFilledCacheIsNotComplete() throws IOException, CorruptedOmemoKeyException {
+        OmemoDevice device = alice.device;
+        SignalFileBasedOmemoStore persistent = new SignalFileBasedOmemoStore(directory.toFile());
+        persistent.replenishKeys(device);
+        ((OmemoStore<?, ?, ?, ?, ?, ?, ?, ?, ?>) persistent).changeSignedPreKey(device);
+        byte[] key = persistent.loadOmemoPreKey(device, 60).serialize();
+
+        SignalCachingOmemoStore store = new SignalCachingOmemoStore(persistent);
+        store.loadOmemoPreKey(device, 1);
+        store.loadOmemoSignedPreKey(device, 1);
+
+        assertEquals(OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE, store.loadOmemoPreKeys(device).size());
+        assertEquals(2, store.loadCurrentOmemoSignedPreKeyId(device));
+        store.replenishKeys(device);
+        assertArrayEquals(key, persistent.loadOmemoPreKey(device, 60).serialize());
+    }
+
+    @Test
+    public void rejectedMessageDoesNotChangeSession() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InvalidMessageException, InvalidVersionException,
+            LegacyMessageException {
+        alice.startSession(1);
+        alice.assertDecrypted(alice.encrypt());
+
+        alice.startSession(2);
+        PreKeySignalMessage message = new PreKeySignalMessage(alice.encrypt());
+        byte[] wrongMac = message.getWhisperMessage().serialize();
+        wrongMac[wrongMac.length - 1] ^= 1;
+        byte[] rejected = new PreKeySignalMessage(message.getMessageVersion(), message.getRegistrationId(),
+                message.getPreKeyId(), message.getSignedPreKeyId(), message.getBaseKey(), message.getIdentityKey(),
+                new SignalMessage(wrongMac)).serialize();
+        assertThrows(NoRawSessionException.class, () -> alice.decrypt(rejected));
+
+        alice.assertDecrypted(message.serialize());
+        assertFalse(hasPreKey(2), "The preKey was not removed after it was used");
+    }
+
+    /**
+     * A device of somebody else, which does not use Smack.
+     */
+    private final class Peer {
+
+        private final OmemoDevice device;
+        private final InMemorySignalProtocolStore store = new InMemorySignalProtocolStore(
+                KEY_UTIL.generateOmemoIdentityKeyPair(), 0);
+
+        /**
+         * The unencrypted key and authentication tag.
+         */
+        private final byte[] messageKey = new byte[32];
+
+        private Peer(BareJid jid) {
+            device = new OmemoDevice(jid, NEXT_DEVICE_ID.incrementAndGet());
+        }
+
+        /**
+         * Start a new session using the keys our device currently offers.
+         *
+         * @param preKeyId the preKey to use.
+         * @throws IOException if an I/O error occurs.
+         * @throws CorruptedOmemoKeyException if a key is corrupted.
+         */
+        void startSession(int preKeyId) throws IOException, CorruptedOmemoKeyException {
+            OmemoDevice ourDevice = manager.getOwnDevice();
+            try {
+                new SessionBuilder(store, SignalOmemoStoreConnector.asAddress(ourDevice)).process(
+                        KEY_UTIL.bundleFromOmemoBundle(store().packOmemoBundle(ourDevice), ourDevice, preKeyId));
+            } catch (InvalidKeyException | UntrustedIdentityException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        byte[] encrypt() {
+            try {
+                return new SessionCipher(store, SignalOmemoStoreConnector.asAddress(manager.getOwnDevice()))
+                        .encrypt(messageKey).serialize();
+            } catch (UntrustedIdentityException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        OmemoElement createElement(byte[] encryptedKey) {
+            boolean preKey = true;
+            try {
+                new PreKeySignalMessage(encryptedKey);
+            } catch (InvalidMessageException | InvalidVersionException e) {
+                preKey = false;
+            }
+            return new OmemoElement_VAxolotl(new OmemoHeaderElement_VAxolotl(device.getDeviceId(),
+                    Collections.singletonList(new OmemoKeyElement(encryptedKey, manager.getDeviceId(), preKey)),
+                    new byte[12]), null);
+        }
+
+        OmemoMessage.Received decrypt(byte[] encryptedKey) throws SmackException.NotLoggedInException, IOException,
+                CorruptedOmemoKeyException, NoRawSessionException, CryptoFailedException {
+            return manager.decrypt(device.getJid(), createElement(encryptedKey));
+        }
+
+        void assertDecrypted(byte[] encryptedKey) throws SmackException.NotLoggedInException, IOException,
+                CorruptedOmemoKeyException, NoRawSessionException, CryptoFailedException {
+            assertArrayEquals(new byte[16], decrypt(encryptedKey).getKey());
+        }
+    }
+
+    /**
+     * A connection to a PubSub service.
+     */
+    private static final class PubSubConnection extends DummyConnection {
+
+        @Override
+        protected void sendInternal(TopLevelStreamElement element) {
+            if (!(element instanceof IQ) || !((IQ) element).isRequestIQ()) {
+                return;
+            }
+
+            IQ request = (IQ) element;
+            String result;
+            if (request instanceof DiscoverInfo) {
+                result = "<query xmlns='http://jabber.org/protocol/disco#info'><identity category='pubsub' type='leaf'/></query>";
+            } else {
+                result = "<pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='node'/></pubsub>";
+            }
+            String response = "<iq xmlns='jabber:client' type='result' id='" + request.getStanzaId() + "'"
+                    + (request.getTo() != null ? " from='" + request.getTo() + "'" : "") + " to='" + getUser() + "'>" + result + "</iq>";
+            try {
+                processStanza(PacketParserUtils.parseStanza(PacketParserUtils.getParserFor(response), XmlEnvironment.EMPTY,
+                        JxmppContext.getDefaultContext()));
+            } catch (XmlPullParserException | IOException | SmackParsingException e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
+}
