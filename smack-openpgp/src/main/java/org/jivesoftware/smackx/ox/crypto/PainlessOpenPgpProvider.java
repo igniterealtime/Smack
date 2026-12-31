@@ -20,6 +20,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -40,6 +41,7 @@ import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
+import org.jivesoftware.smackx.ox.OpenPgpEncryptionRequest;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.OpenPgpSelf;
 import org.jivesoftware.smackx.ox.element.CryptElement;
@@ -120,16 +122,17 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
      * </p>
      */
     @Override
-    public OpenPgpElement signAndEncrypt(byte[] signcryptContent, BareJid ownJid, Collection<? extends BareJid> recipients)
-            throws OpenPgpException {
+    public byte[] signAndEncrypt(OpenPgpEncryptionRequest request) throws OpenPgpException {
         try {
             OpenPgpStore store = getStore();
-            List<OpenPgpContact> contacts = new ArrayList<>(recipients.size());
-            for (BareJid recipient : recipients) {
+            List<OpenPgpContact> contacts = new ArrayList<>(request.getRecipients().size());
+            for (BareJid recipient : request.getRecipients()) {
                 contacts.add(store.getOpenPgpContact(recipient));
             }
-            return signAndEncryptInternal(new ByteArrayInputStream(signcryptContent), new OpenPgpSelf(ownJid, store), contacts)
-                    .getElement();
+            ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
+            signAndEncryptInternal(new ByteArrayInputStream(request.getContent()), cipherText,
+                    new OpenPgpSelf(request.getOwnJid(), store), contacts);
+            return cipherText.toByteArray();
         } catch (PGPException e) {
             // Tells, for example, which recipient has no trusted key.
             throw new OpenPgpException(e.getMessage(), e);
@@ -155,17 +158,18 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     public OpenPgpElementAndMetadata signAndEncrypt(SigncryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
             throws IOException, PGPException {
         try {
-            return signAndEncryptInternal(element.toInputStream(), self, recipients);
+            ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
+            EncryptionResult result = signAndEncryptInternal(element.toInputStream(), cipherText, self, recipients);
+            return new OpenPgpElementAndMetadata(new OpenPgpElement(cipherText.toByteArray()), result);
         } catch (RuntimeException e) {
             // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
             throw new PGPException("Could not create OpenPGP message", e);
         }
     }
 
-    private OpenPgpElementAndMetadata signAndEncryptInternal(InputStream plainText, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
-            throws IOException, PGPException {
+    private EncryptionResult signAndEncryptInternal(InputStream plainText, OutputStream cipherText, OpenPgpSelf self,
+            Collection<OpenPgpContact> recipients) throws IOException, PGPException {
         PGPainless api = PGPainless.getInstance();
-        ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
 
         // Do this first, so that a missing own key is reported as such.
         SigningOptions signOpts = createSigningOptions(api, self);
@@ -185,10 +189,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         cipherStream.close();
         cipherText.close();
 
-        String base64 = Base64.encodeToString(cipherText.toByteArray());
-        OpenPgpElement openPgpElement = new OpenPgpElement(base64);
-
-        return new OpenPgpElementAndMetadata(openPgpElement, cipherStream.getResult());
+        return cipherStream.getResult();
     }
 
     /**

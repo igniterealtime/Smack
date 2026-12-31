@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
@@ -151,8 +150,9 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
         assertEquals(body.getMessage(), decryptedSignCrypt.<Message.Body>getExtension(Message.Body.ELEMENT, Message.Body.NAMESPACE).getMessage());
 
         // The methods that do not use types of PGPainless
-        byte[] content = signcryptElement.toXML().toString().getBytes(StandardCharsets.UTF_8);
-        OpenPgpElement element = aliceProvider.signAndEncrypt(content, alice, Collections.singleton(bob));
+        byte[] content = signcryptElement.toBytes();
+        OpenPgpElement element = new OpenPgpElement(aliceProvider.signAndEncrypt(
+                        new OpenPgpEncryptionRequest(content, alice, Collections.singleton(bob))));
         decrypted = bobProvider.decryptAndOrVerify(new OpenPgpDecryptionRequest(bobConnection, null, element, alice, bob));
         assertEquals(OpenPgpMessage.State.signcrypt, decrypted.getState());
         assertTrue(decrypted.isVerified());

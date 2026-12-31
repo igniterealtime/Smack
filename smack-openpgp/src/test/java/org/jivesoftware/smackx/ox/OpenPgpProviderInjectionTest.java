@@ -28,7 +28,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -51,6 +50,7 @@ import org.jivesoftware.smack.packet.MessageBuilder;
 import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.test.util.LogRecordCounter;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.eme.element.ExplicitMessageEncryptionElement;
@@ -70,7 +70,6 @@ import org.jivesoftware.smackx.ox_im.OXInstantMessagingManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
 import org.jxmpp.jid.impl.JidCreate;
@@ -160,9 +159,9 @@ public class OpenPgpProviderInjectionTest extends SmackTestSuite {
         OXInstantMessagingManager.getInstanceFor(connection).addOxMessage(messageBuilder, recipients,
                         Collections.singletonList(new Message.Body(null, "Hello World!")));
 
-        assertEquals(BOB, provider.ownJid);
-        assertEquals(recipients, new HashSet<>(provider.recipients));
-        OpenPgpContentElement content = new OpenPgpMessage(provider.signcryptContent, OpenPgpMessage.State.signcrypt,
+        assertEquals(BOB, provider.encryptionRequest.getOwnJid());
+        assertEquals(recipients, provider.encryptionRequest.getRecipients());
+        OpenPgpContentElement content = new OpenPgpMessage(provider.encryptionRequest.getContent(), OpenPgpMessage.State.signcrypt,
                         Collections.emptyList()).getOpenPgpContentElement();
         assertEquals(new HashSet<Jid>(Arrays.asList(ALICE, BOB)), new HashSet<Jid>(content.getTo()));
         assertEquals("Hello World!", getBody(content));
@@ -180,17 +179,19 @@ public class OpenPgpProviderInjectionTest extends SmackTestSuite {
         OXInstantMessagingManager oxManager = OXInstantMessagingManager.getInstanceFor(connection);
         List<Message.Body> payload = Collections.singletonList(new Message.Body(null, "\u00e4\ud83d\ude00"));
         oxManager.signAndEncrypt(Collections.singleton(ALICE), payload);
-        String content = new String(provider.signcryptContent, StandardCharsets.UTF_8);
+        String content = new String(provider.encryptionRequest.getContent(), StandardCharsets.UTF_8);
         assertTrue(content.contains("\u00e4\ud83d\ude00"), content);
-        assertArrayEquals(content.getBytes(StandardCharsets.UTF_8), provider.signcryptContent);
+        assertArrayEquals(content.getBytes(StandardCharsets.UTF_8), provider.encryptionRequest.getContent());
     }
 
     @Test
     public void messageCanNotBeCreatedTest() {
         OXInstantMessagingManager oxManager = OXInstantMessagingManager.getInstanceFor(connection);
 
-        provider.encrypted = null;
-        assertThrows(OpenPgpException.class, () -> oxManager.sendOxMessage(ALICE, "Hello World!"));
+        for (byte[] noMessage : new byte[][] { null, {} }) {
+            provider.encrypted = noMessage;
+            assertThrows(OpenPgpException.class, () -> oxManager.sendOxMessage(ALICE, "Hello World!"));
+        }
 
         manager.setOpenPgpProvider(null);
         assertThrows(IllegalStateException.class, () -> oxManager.sendOxMessage(ALICE, "Hello World!"));
@@ -571,10 +572,8 @@ public class OpenPgpProviderInjectionTest extends SmackTestSuite {
 
         private volatile Decryption decryption;
 
-        private OpenPgpElement encrypted = new OpenPgpElement(ELEMENT_CONTENT);
-        private byte[] signcryptContent;
-        private BareJid ownJid;
-        private List<BareJid> recipients;
+        private byte[] encrypted = Base64.decode(ELEMENT_CONTENT);
+        private OpenPgpEncryptionRequest encryptionRequest;
 
         @Override
         public OpenPgpMessage decryptAndOrVerify(OpenPgpDecryptionRequest request) throws OpenPgpException {
@@ -583,11 +582,8 @@ public class OpenPgpProviderInjectionTest extends SmackTestSuite {
         }
 
         @Override
-        public OpenPgpElement signAndEncrypt(byte[] signcryptContent, BareJid ownJid,
-                        Collection<? extends BareJid> recipients) {
-            this.signcryptContent = signcryptContent;
-            this.ownJid = ownJid;
-            this.recipients = new ArrayList<>(recipients);
+        public byte[] signAndEncrypt(OpenPgpEncryptionRequest request) {
+            encryptionRequest = request;
             return encrypted;
         }
     }

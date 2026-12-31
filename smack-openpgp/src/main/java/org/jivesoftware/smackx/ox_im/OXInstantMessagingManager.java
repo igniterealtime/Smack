@@ -43,6 +43,7 @@ import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.eme.element.ExplicitMessageEncryptionElement;
 import org.jivesoftware.smackx.hints.element.StoreHint;
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpEncryptionRequest;
 import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
@@ -348,12 +349,12 @@ public final class OXInstantMessagingManager extends Manager {
         jids.add(ourJid);
 
         SigncryptElement signcryptElement = new SigncryptElement(jids, payload);
-        byte[] content = signcryptElement.toBytes();
-        OpenPgpElement encrypted = provider.signAndEncrypt(content, ourJid, recipients);
-        if (encrypted == null) {
-            throw new OpenPgpException("The OpenPgpProvider returned null");
+        byte[] encrypted = provider.signAndEncrypt(
+                        new OpenPgpEncryptionRequest(signcryptElement.toBytes(), ourJid, recipients));
+        if (encrypted == null || encrypted.length == 0) {
+            throw new OpenPgpException("The OpenPgpProvider did not return a message");
         }
-        return encrypted;
+        return new OpenPgpElement(encrypted);
     }
 
     /**

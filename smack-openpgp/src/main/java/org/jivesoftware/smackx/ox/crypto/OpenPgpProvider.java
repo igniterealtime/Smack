@@ -16,18 +16,13 @@
  */
 package org.jivesoftware.smackx.ox.crypto;
 
-import java.util.Collection;
-
 import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
+import org.jivesoftware.smackx.ox.OpenPgpEncryptionRequest;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
-import org.jivesoftware.smackx.ox.element.OpenPgpElement;
-import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.listener.OpenPgpMessageFailedListener;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
-
-import org.jxmpp.jid.BareJid;
 
 /**
  * Decrypts, verifies, signs and encrypts the messages of {@link OpenPgpManager}.
@@ -104,14 +99,11 @@ public interface OpenPgpProvider {
      * message for our signing key, too.
      * </p>
      *
-     * @param signcryptContent the UTF-8 encoded XML representation of a {@link SigncryptElement}. It must be signed as it is.
-     * @param ownJid the JID of our account.
-     * @param recipients the JIDs of the recipients.
-     * @return the element with the OpenPGP message, never <code>null</code>.
+     * @param request the content, which must be signed as it is, and the JIDs of the recipients.
+     * @return the binary OpenPGP message, without an ASCII armor, never <code>null</code>.
      *
      * @throws OpenPgpException if there is no key that can be used, or if the message can not be created. Its message should
      * tell the user what to do.
      */
-    OpenPgpElement signAndEncrypt(byte[] signcryptContent, BareJid ownJid, Collection<? extends BareJid> recipients)
-                    throws OpenPgpException;
+    byte[] signAndEncrypt(OpenPgpEncryptionRequest request) throws OpenPgpException;
 }
