@@ -152,6 +152,10 @@ public abstract class ScramMechanism extends SASLMechanism {
             if (salt == null) {
                 throw new SmackSaslException("SALT not send");
             }
+            final byte[] saltBytes = Base64.decode(salt);
+            if (saltBytes == null) {
+                throw new SmackSaslException("The salt sent by the server is not valid Base64");
+            }
 
             // Parsing and error checking is done, we can now begin to calculate the values
 
@@ -173,7 +177,7 @@ public abstract class ScramMechanism extends SASLMechanism {
             Keys keys = CACHE.lookup(cacheKey);
             if (keys == null) {
                 // SaltedPassword := Hi(Normalize(password), salt, i)
-                byte[] saltedPassword = hi(saslPrep(password), Base64.decode(salt), iterations);
+                byte[] saltedPassword = hi(saslPrep(password), saltBytes, iterations);
 
                 // ServerKey := HMAC(SaltedPassword, "Server Key")
                 serverKey = hmac(saltedPassword, SERVER_KEY_BYTES);

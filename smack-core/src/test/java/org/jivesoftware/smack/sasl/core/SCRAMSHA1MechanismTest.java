@@ -17,10 +17,12 @@
 package org.jivesoftware.smack.sasl.core;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.NotConnectedException;
+import org.jivesoftware.smack.SmackException.SmackSaslException;
 import org.jivesoftware.smack.sasl.packet.SaslNonza.AuthMechanism;
 import org.jivesoftware.smack.sasl.packet.SaslNonza.Response;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
@@ -55,16 +57,38 @@ public class SCRAMSHA1MechanismTest extends SmackTestSuite {
         exchange(SERVER_FIRST_MESSAGE, CLIENT_FINAL_MESSAGE, SERVER_FINAL_MESSAGE);
     }
 
-    private static void exchange(String serverFirstMessage, String clientFinalMessage, String serverFinalMessage)
-                    throws NotConnectedException, SmackException, InterruptedException {
-        final DummyConnection con = new DummyConnection();
-        SCRAMSHA1Mechanism mech = new SCRAMSHA1Mechanism() {
+    /**
+     * The server must not be able to cause an unchecked exception by sending an empty or a malformed challenge.
+     *
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    @Test
+    public void emptyAndMalformedChallengesAreRejected() throws SmackException, InterruptedException {
+        String malformedSalt = Base64.encode("r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,s=not base64!,i=4096");
+        for (String challenge : new String[] { null, "=", "not base64!", malformedSalt }) {
+            DummyConnection connection = new DummyConnection();
+            SCRAMSHA1Mechanism mechanism = createMechanism(connection);
+            mechanism.authenticate(USERNAME, "unusedFoo", JidTestUtil.DOMAIN_BARE_JID_1, PASSWORD, null, null);
+
+            assertThrows(SmackSaslException.class, () -> mechanism.challengeReceived(challenge, false));
+        }
+    }
+
+    private static SCRAMSHA1Mechanism createMechanism(DummyConnection dummyConnection) {
+        return new SCRAMSHA1Mechanism() {
             @Override
             public String getRandomAscii() {
-                this.connection = con;
+                this.connection = dummyConnection;
                 return "fyko+d2lbbFgONRv9qkxdawL";
             }
         };
+    }
+
+    private static void exchange(String serverFirstMessage, String clientFinalMessage, String serverFinalMessage)
+                    throws NotConnectedException, SmackException, InterruptedException {
+        final DummyConnection con = new DummyConnection();
+        SCRAMSHA1Mechanism mech = createMechanism(con);
 
         mech.authenticate(USERNAME, "unusedFoo", JidTestUtil.DOMAIN_BARE_JID_1, PASSWORD, null, null);
         AuthMechanism authMechanism = con.getSentPacket();

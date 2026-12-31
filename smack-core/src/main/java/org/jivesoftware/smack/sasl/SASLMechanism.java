@@ -237,7 +237,18 @@ public abstract class SASLMechanism implements Comparable<SASLMechanism> {
      * @throws NotConnectedException if the XMPP connection is not connected.
      */
     public final void challengeReceived(String challengeString, boolean finalChallenge) throws SmackSaslException, InterruptedException, NotConnectedException {
-        byte[] challenge = Base64.decode((challengeString != null && challengeString.equals("=")) ? "" : challengeString);
+        final byte[] challenge;
+        if (challengeString == null || challengeString.equals("=")) {
+            // The server may send a challenge without any data, for example if the mechanism requires that the client
+            // sends first, but there was no initial response (RFC 4422 § 3). An element without character data is an empty
+            // challenge, and RFC 6120 § 6.4 uses a single equals sign for data of zero length.
+            challenge = new byte[0];
+        } else {
+            challenge = Base64.decode(challengeString);
+            if (challenge == null) {
+                throw new SmackSaslException("The SASL data sent by the server is not valid Base64");
+            }
+        }
         byte[] response = evaluateChallenge(challenge);
         if (finalChallenge) {
             return;
