@@ -652,8 +652,9 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
     }
 
     /**
-     * Login with the given username (authorization identity). You may omit the password if a callback handler is used.
-     * If resource is null, then the server will generate one.
+     * Login with the given username (authorization identity). You may omit the password if a SASL mechanism is used that
+     * does not require one, for example EXTERNAL. If a callback handler is set, then such a mechanism uses it if there is
+     * no password. If resource is null, then the server will generate one.
      *
      * @param username TODO javadoc me please
      * @param password TODO javadoc me please
