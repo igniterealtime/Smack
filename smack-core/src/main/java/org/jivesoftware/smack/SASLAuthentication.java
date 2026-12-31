@@ -261,7 +261,9 @@ public final class SASLAuthentication {
                     throws XMPPErrorException, SASLErrorException, IOException,
                     InterruptedException, SmackSaslException, NotConnectedException, NoResponseException {
         final SASLMechanism mechanism = selectMechanism(authzid, password, sslSession);
-        final CallbackHandler callbackHandler = configuration.getCallbackHandler();
+        // The callback handler is only used if there is no password, see ConnectionConfiguration.getCallbackHandler(). Note
+        // that not every mechanism supports callback handlers.
+        final CallbackHandler callbackHandler = StringUtils.isNullOrEmpty(password) ? configuration.getCallbackHandler() : null;
         final String host = connection.getHost();
         final DomainBareJid xmppServiceDomain = connection.getXMPPServiceDomain();
 

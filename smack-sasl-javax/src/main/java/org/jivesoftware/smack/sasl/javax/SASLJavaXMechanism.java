@@ -143,6 +143,10 @@ public abstract class SASLJavaXMechanism extends SASLMechanism {
         catch (SaslException e) {
             throw new SmackJavaxSaslException(e);
         }
+        catch (IllegalStateException e) {
+            // Thrown if the authentication is already completed, which means that the server sent an unexpected challenge.
+            throw new SmackJavaxSaslException(new SaslException("Unexpected challenge from the server", e));
+        }
     }
 
     protected Map<String, String> getSaslProps() {

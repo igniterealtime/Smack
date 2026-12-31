@@ -1,0 +1,1 @@
+Only use the `CallbackHandler` of the connection configuration for the authentication if there is no password, as documented. Previously, the login failed with an `UnsupportedOperationException` if there was a password and a SASL mechanism without support for callback handlers was selected, for example one of the SCRAM mechanisms.
