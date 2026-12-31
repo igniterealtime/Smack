@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
 
+import javax.security.auth.callback.CallbackHandler;
 import javax.xml.namespace.QName;
 
 import org.jivesoftware.smack.SASLAuthentication;
@@ -61,6 +62,7 @@ public class Sasl2Authentication {
 
     private final ModularXmppClientToServerConnectionInternal connectionInternal;
     private final List<Sasl2AuthenticationHook> hooks;
+    private final Runnable streamNotReusableCallback;
 
     public Sasl2Authentication(ModularXmppClientToServerConnectionInternal connectionInternal) {
         this(connectionInternal, Collections.emptyList());
@@ -68,6 +70,21 @@ public class Sasl2Authentication {
 
     public Sasl2Authentication(ModularXmppClientToServerConnectionInternal connectionInternal,
                                List<Sasl2AuthenticationHook> hooks) {
+        this(connectionInternal, hooks, () -> { });
+    }
+
+    /**
+     * Create a new SASL2 authentication.
+     *
+     * @param connectionInternal the connection.
+     * @param hooks the hooks, may be <code>null</code>.
+     * @param streamNotReusableCallback called if the stream can not be used for another authentication. This is the case
+     *        once the server reported success, even if the authentication fails later on for the client, and if the
+     *        exchange ended without the server reporting its outcome.
+     */
+    Sasl2Authentication(ModularXmppClientToServerConnectionInternal connectionInternal,
+                               List<Sasl2AuthenticationHook> hooks, Runnable streamNotReusableCallback) {
+        this.streamNotReusableCallback = streamNotReusableCallback;
         this.connectionInternal = Objects.requireNonNull(connectionInternal, "connectionInternal must not be null");
         if (hooks != null) {
             this.hooks = new ArrayList<>(hooks);
@@ -188,7 +205,14 @@ public class Sasl2Authentication {
         var xmppServiceDomain = connection.getXMPPServiceDomain();
         var host = connection.getHost();
         var sslSession = connectionInternal.getSslSession();
-        var callbackHandler = configuration.getCallbackHandler();
+        // The callback handler is only used if there is no password, see ConnectionConfiguration.getCallbackHandler(). And it
+        // is of no use for mechanisms that authenticate with a token.
+        final CallbackHandler callbackHandler;
+        if (StringUtils.isNullOrEmpty(password) && !(mechanism instanceof SaslTokenMechanism)) {
+            callbackHandler = configuration.getCallbackHandler();
+        } else {
+            callbackHandler = null;
+        }
         var authzid = configuration.getAuthzid();
 
         for (Sasl2AuthenticationHook hook : hooks) {
@@ -219,31 +243,27 @@ public class Sasl2Authentication {
             extensions
         );
 
-        var responseNonza = sendAndWaitForResponse(authenticate, mechanism);
-
-        while (responseNonza instanceof Sasl2Nonza.Challenge) {
-            var challenge = (Sasl2Nonza.Challenge) responseNonza;
-            var challengeResponseBytes = mechanism.evaluateChallengeString(challenge.getData());
-            var challengeResponseString = challengeResponseBytes != null ? Base64.encodeToString(challengeResponseBytes) : null;
-            var clientResponse = new Sasl2Nonza.Response(challengeResponseString);
-
-            responseNonza = sendAndWaitForResponse(clientResponse, mechanism);
+        Sasl2Nonza.Success success;
+        boolean failureReceived = false;
+        try {
+            success = performExchange(authenticate, mechanism);
+        } catch (SASLErrorException e) {
+            failureReceived = true;
+            throw e;
+        } finally {
+            // Only a failure reported by the server leaves the state of the stream unchanged (XEP-0388 § 2.6). In every
+            // other case, the server either considers the stream as authenticated, or the authentication is still in
+            // progress for it, and then it must disconnect a client that tries to authenticate again (XEP-0388 § 2.4).
+            if (!failureReceived) {
+                streamNotReusableCallback.run();
+            }
         }
 
-        if (responseNonza instanceof Sasl2Nonza.Continue) {
-            var continueElement = (Sasl2Nonza.Continue) responseNonza;
-            throw new SmackSaslException("SASL2 continue task not supported: " + continueElement.getTasks());
-        }
-
-        if (!(responseNonza instanceof Sasl2Nonza.Success)) {
-            throw new SmackSaslException("Unexpected SASL2 response nonza: " + responseNonza);
-        }
-
-        var success = (Sasl2Nonza.Success) responseNonza;
         if (StringUtils.isNotEmpty(success.getAdditionalData())) {
             mechanism.evaluateChallengeString(success.getAdditionalData());
         }
         mechanism.afterFinalSaslChallenge();
+        connectionInternal.setUsedSaslMechanism(mechanism);
 
         EntityFullJid boundFullJid = null;
         Resourcepart boundResource = null;
@@ -266,6 +286,44 @@ public class Sasl2Authentication {
         }
 
         return result;
+    }
+
+    /**
+     * Perform the authentication exchange with the server.
+     *
+     * @param authenticate the element that initiates the exchange.
+     * @param mechanism the SASL mechanism.
+     * @return the success element sent by the server.
+     * @throws SASLErrorException if the server reported a failure, which is the only reason for this exception.
+     * @throws SmackSaslException if a SASL specific error occurred.
+     * @throws NoResponseException if there was no response from the remote entity.
+     * @throws NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private Sasl2Nonza.Success performExchange(Sasl2Nonza.Authenticate authenticate, SASLMechanism mechanism)
+                    throws SASLErrorException, SmackSaslException, NoResponseException, NotConnectedException,
+                    InterruptedException {
+        var responseNonza = sendAndWaitForResponse(authenticate, mechanism);
+
+        while (responseNonza instanceof Sasl2Nonza.Challenge) {
+            var challenge = (Sasl2Nonza.Challenge) responseNonza;
+            var challengeResponseBytes = mechanism.evaluateChallengeString(challenge.getData());
+            var challengeResponseString = challengeResponseBytes != null ? Base64.encodeToString(challengeResponseBytes) : null;
+            var clientResponse = new Sasl2Nonza.Response(challengeResponseString);
+
+            responseNonza = sendAndWaitForResponse(clientResponse, mechanism);
+        }
+
+        if (responseNonza instanceof Sasl2Nonza.Continue) {
+            var continueElement = (Sasl2Nonza.Continue) responseNonza;
+            throw new SmackSaslException("SASL2 continue task not supported: " + continueElement.getTasks());
+        }
+
+        if (!(responseNonza instanceof Sasl2Nonza.Success)) {
+            throw new SmackSaslException("Unexpected SASL2 response nonza: " + responseNonza);
+        }
+
+        return (Sasl2Nonza.Success) responseNonza;
     }
 
     private Sasl2Nonza sendAndWaitForResponse(Nonza nonza, SASLMechanism mechanism)

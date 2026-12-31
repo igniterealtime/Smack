@@ -469,24 +469,12 @@ public class XmppConnectionManager {
             throw new IllegalArgumentException(e);
         }
 
-        if (customConnectionConfigurationAppliers == null) {
-            customConnectionConfigurationAppliers = new ArrayList<>();
-        }
-
-        ConnectionConfigurationBuilderApplier usernameAndPasswordApplier = configurationBuilder -> {
-            configurationBuilder.setUsernameAndPassword(username, password);
-        };
-        customConnectionConfigurationAppliers.add(usernameAndPasswordApplier);
-
-        SinttestDebugger sinttestDebugger = sinttestFramework.sinttestDebugger;
-        if (sinttestDebugger != null) {
-            var applier = sinttestDebugger.getConnectionConfigurationBuilderApplier();
-            customConnectionConfigurationAppliers.add(applier);
-        }
+        var connectionConfigurationAppliers = createConnectionConfigurationAppliers(username, password,
+                        sinttestFramework.sinttestDebugger, customConnectionConfigurationAppliers);
 
         C connection;
         try {
-            connection = connectionDescriptor.construct(sinttestConfiguration, customConnectionConfigurationAppliers);
+            connection = connectionDescriptor.construct(sinttestConfiguration, connectionConfigurationAppliers);
         } catch (InstantiationException | IllegalAccessException | IllegalArgumentException
                         | InvocationTargetException e) {
             throw new IllegalStateException(e);
@@ -495,6 +483,30 @@ public class XmppConnectionManager {
         connections.put(connection, connectionDescriptor);
 
         return connection;
+    }
+
+    /**
+     * Create the appliers for a new connection. The appliers of the test come first, so that they can not override the
+     * credentials and the debugger. The provided collection is not modified, as it belongs to the test.
+     *
+     * @param username the username.
+     * @param password the password.
+     * @param sinttestDebugger the debugger or <code>null</code>.
+     * @param customConnectionConfigurationAppliers the appliers of the test or <code>null</code>.
+     * @return the appliers.
+     */
+    static List<ConnectionConfigurationBuilderApplier> createConnectionConfigurationAppliers(String username,
+                    String password, SinttestDebugger sinttestDebugger,
+                    Collection<ConnectionConfigurationBuilderApplier> customConnectionConfigurationAppliers) {
+        List<ConnectionConfigurationBuilderApplier> appliers = new ArrayList<>();
+        if (customConnectionConfigurationAppliers != null) {
+            appliers.addAll(customConnectionConfigurationAppliers);
+        }
+        appliers.add(configurationBuilder -> configurationBuilder.setUsernameAndPassword(username, password));
+        if (sinttestDebugger != null) {
+            appliers.add(sinttestDebugger.getConnectionConfigurationBuilderApplier());
+        }
+        return appliers;
     }
 
     void recycle(Collection<? extends AbstractXMPPConnection> connections) {

@@ -112,21 +112,11 @@ abstract class AbstractSaslChannelBindingIntegrationTest<C extends AbstractXMPPC
                 connection.connect();
                 connection.login();
                 assertTrue(connection.isAuthenticated(), "Expected to be authenticated using " + mechanism + " on login #" + i);
-                assertEquals(mechanism, getUsedMechanism(connection), "Unexpected mechanism on login #" + i);
+                assertEquals(mechanism, connection.getUsedSaslMechansism(), "Unexpected mechanism on login #" + i);
             } finally {
                 connection.disconnect();
             }
         }
-    }
-
-    /**
-     * Get the name of the mechanism the given connection used to authenticate.
-     *
-     * @param connection the connection.
-     * @return the name of the mechanism.
-     */
-    String getUsedMechanism(C connection) {
-        return connection.getUsedSaslMechansism();
     }
 
     interface ConfigurationApplier {

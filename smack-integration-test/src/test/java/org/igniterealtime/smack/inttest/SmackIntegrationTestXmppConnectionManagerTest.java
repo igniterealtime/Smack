@@ -92,4 +92,25 @@ public class SmackIntegrationTestXmppConnectionManagerTest {
         assertSame(debuggerFactory, connection.getConfiguration().getDebuggerFactory());
         assertNotEquals(ReflectionDebuggerFactory.INSTANCE, connection.getConfiguration().getDebuggerFactory());
     }
+
+    @Test
+    public void providedConnectionConfigurationAppliersAreNotModified() throws XmppStringprepException {
+        ConnectionConfigurationBuilderApplier customApplier = builder -> builder.setUsernameAndPassword("custom", "custom")
+                        .setPort(5223);
+        // This collection is immutable.
+        List<ConnectionConfigurationBuilderApplier> customAppliers = List.of(customApplier);
+
+        List<ConnectionConfigurationBuilderApplier> appliers = XmppConnectionManager.createConnectionConfigurationAppliers(
+                        "user", "password", null, customAppliers);
+
+        ModularXmppClientToServerConnectionConfiguration.Builder builder = ModularXmppClientToServerConnectionConfiguration.builder()
+                        .setXmppDomain("example.org");
+        for (ConnectionConfigurationBuilderApplier applier : appliers) {
+            applier.applyConfigurationTo(builder);
+        }
+        ModularXmppClientToServerConnectionConfiguration configuration = builder.build();
+        assertEquals("user", configuration.getUsername().toString());
+        assertEquals("password", configuration.getPassword());
+        assertEquals(5223, configuration.getPort().intValue());
+    }
 }

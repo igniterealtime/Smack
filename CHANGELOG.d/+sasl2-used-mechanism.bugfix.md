@@ -1,0 +1,1 @@
+Fix `getUsedSaslMechansism()` and `isAnonymous()` of `AbstractXMPPConnection` if SASL2 (XEP-0388) was used: the mechanism was not reported, or the one of a previous login. Furthermore, the mechanism of a failed login is no longer reported.

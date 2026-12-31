@@ -54,8 +54,7 @@ public abstract class AbstractSmackSpecificLowLevelIntegrationTest<C extends Abs
 
     protected C getSpecificUnconnectedConnection(ConnectionConfigurationBuilderApplier customConnectionConfigurationApplier)
                     throws NoResponseException, XMPPErrorException, NotConnectedException, InterruptedException {
-        var appliers = new ArrayList<>(List.of(customConnectionConfigurationApplier));
-        return getSpecificUnconnectedConnection(appliers);
+        return getSpecificUnconnectedConnection(List.of(customConnectionConfigurationApplier));
     }
 
     protected C getSpecificUnconnectedConnection(

@@ -529,6 +529,11 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                 ModularXmppClientToServerConnection.this.xmppServiceDomain = boundUser.asDomainBareJid();
                 ModularXmppClientToServerConnection.this.resourceBound = true;
             }
+
+            @Override
+            public void setUsedSaslMechanism(SASLMechanism mechanism) {
+                ModularXmppClientToServerConnection.this.setUsedSaslMechanism(mechanism);
+            }
         };
 
         // Construct the modules from the module descriptor. We do this before constructing the state graph, as the
@@ -566,18 +571,18 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         streamEstablishingThread = Thread.currentThread();
         try {
             walkStateGraph(walkStateGraphContext);
-        } catch (IOException | SmackException | InterruptedException | XMPPException e) {
+        } catch (IOException | SmackException | InterruptedException | XMPPException | RuntimeException e) {
             // Note that the connection is not shut down here if a connection error was reported, which is typically
             // what made the walk fail then. The thread which reported the error shuts the connection down once we
             // released the monitor of the connection, with the error as cause, and notifies the connection listeners.
             // If we shut the connection down first, then the connection shutdown hooks would not learn the cause, for
-            // example a stream error, and the listeners would possibly not be notified. Likewise, if the connection
-            // was lost after the server closed its stream, then the thread which onStreamClosed() started disconnects
-            // the connection.
-            if (walkStateGraphContext.isInstantShutdownIfWalkFailsRequested() && !hasCurrentConnectionException()) {
+            // example a stream error, and the listeners would possibly not be notified. Likewise, if the server closed
+            // its stream, then the thread which onStreamClosed() started disconnects the connection.
+            if (walkStateGraphContext.isInstantShutdownIfWalkFailsRequested() && !hasCurrentConnectionException()
+                            && !closingStreamReceived) {
                 // The walk went back to the state in which the connection is connected but not authenticated, while
-                // the server considers the stream as authenticated. Such a stream can not be used for another attempt
-                // to log in.
+                // the server considers the stream as authenticated, or the authentication as still in progress. Such a
+                // stream can not be used for another attempt to log in.
                 instantShutdown(e);
             }
             throw e;
@@ -611,7 +616,10 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         final boolean isStartStateOfWalk = walkStateGraphContext.getWalkLength() == 0;
         try {
             walkStateGraphInternal(walkStateGraphContext);
-        } catch (IOException | SmackException | InterruptedException | XMPPException e) {
+        } catch (IOException | SmackException | InterruptedException | XMPPException | RuntimeException e) {
+            // Note that this also has to be done for a RuntimeException, which is potentially thrown by code that is
+            // not part of Smack, for example by a SASL mechanism. Otherwise the connection would stay in a state from
+            // which no further attempt to log in is possible.
             currentStateVertex = previousStateVertex;
             // Unwind the state. But only if it was entered by this walk, which is not the case for the state where the
             // walk started. For example, a failed login must not revert the "connected but unauthenticated" state, as
@@ -748,7 +756,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
             invokeConnectionStateMachineListener(
                             new ConnectionStateEvent.AboutToTransitionInto(initialState, successorState));
             transitionAttemptResult = successorState.transitionInto(walkStateGraphContext);
-        } catch (SmackException | IOException | InterruptedException | XMPPException e) {
+        } catch (SmackException | IOException | InterruptedException | XMPPException | RuntimeException e) {
             // Unwind the state here too, since this state will not be unwound by walkStateGraph(), as it will not
             // become a predecessor state in the walk.
             unwindState(successorState);
@@ -1440,7 +1448,13 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                             walkFromDisconnectToAuthenticated.size());
             while (it.hasPrevious()) {
                 State stateToReset = it.previous();
-                stateToReset.resetState();
+                try {
+                    stateToReset.resetState();
+                } catch (RuntimeException e) {
+                    // The connection is already closed. Hence the walk must not be unwound, and the remaining states have
+                    // to be reset too, otherwise it would not be possible to use the connection again.
+                    LOGGER.log(Level.WARNING, "Could not reset " + stateToReset, e);
+                }
             }
             walkFromDisconnectToAuthenticated = null;
 
@@ -1975,7 +1989,7 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
         streamEstablishingThread = Thread.currentThread();
         try {
             walkStateGraph(walkStateGraphContext);
-        } catch (IOException | SmackException | InterruptedException | XMPPException e) {
+        } catch (IOException | SmackException | InterruptedException | XMPPException | RuntimeException e) {
             if (isCurrentStateDisconnected()) {
                 afterFailedWalkFromDisconnected();
             }

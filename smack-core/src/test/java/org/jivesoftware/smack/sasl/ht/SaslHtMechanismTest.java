@@ -19,9 +19,12 @@ package org.jivesoftware.smack.sasl.ht;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.charset.StandardCharsets;
+import java.security.NoSuchAlgorithmException;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -90,5 +93,31 @@ public class SaslHtMechanismTest {
 
         assertEquals(61, new HtSha256EndpointMechanism().getPriority());
         assertEquals(66, new HtSha256NoneMechanism().getPriority());
+    }
+
+    @Test
+    public void testMissingHmacAlgorithmIsDetected() {
+        assertNotNull(SaslHtMechanism.getHmacNotAvailableReason("HmacDoesNotExist"));
+        assertNull(SaslHtMechanism.getHmacNotAvailableReason("HmacSHA256"));
+    }
+
+    /**
+     * Not every platform supports HMAC with SHA-3. For example, Java does so since version 15.
+     */
+    @Test
+    public void testMechanismIsNotSupportedIfHmacIsNotAvailable() {
+        for (SaslHtMechanism mechanism : new SaslHtMechanism[] {
+            new HtSha256NoneMechanism(), new HtSha512NoneMechanism(),
+            new HtSha3_256NoneMechanism(), new HtSha3_512NoneMechanism(),
+        }) {
+            boolean hmacAvailable;
+            try {
+                Mac.getInstance(mechanism.getHashAlgorithm().getHmacAlgorithm());
+                hmacAvailable = true;
+            } catch (NoSuchAlgorithmException e) {
+                hmacAvailable = false;
+            }
+            assertEquals(hmacAvailable, mechanism.getNotSupportedReason(null) == null, mechanism.getName());
+        }
     }
 }

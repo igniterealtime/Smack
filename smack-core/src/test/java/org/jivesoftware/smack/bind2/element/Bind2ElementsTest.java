@@ -214,4 +214,15 @@ public class Bind2ElementsTest {
 
         assertXmlSimilar(xml, new Bind2Elements.Bound(bound.getMamMetadata(), bound.getExtensionElements()).toXML(XmlEnvironment.EMPTY));
     }
+
+    @Test
+    public void testBindIsNotAffectedByLaterChangesOfTheFeatures() throws Exception {
+        Set<String> features = new LinkedHashSet<>();
+        Bind2Elements.Bind bind = new Bind2Elements.Bind(features, "AwesomeXMPP", null);
+        features.add("urn:xmpp:carbons:2");
+
+        assertTrue(bind.getInlineFeatures().isEmpty());
+        assertXmlSimilar("<bind xmlns='urn:xmpp:bind:0'><tag>AwesomeXMPP</tag></bind>",
+                        bind.toXML(XmlEnvironment.EMPTY).toString());
+    }
 }

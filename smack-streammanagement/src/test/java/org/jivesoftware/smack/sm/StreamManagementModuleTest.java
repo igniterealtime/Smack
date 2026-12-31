@@ -70,6 +70,7 @@ import org.jivesoftware.smack.packet.StreamError;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.sasl.SASLMechanism;
 import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
 import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication.Sasl2AuthenticationResult;
@@ -2197,6 +2198,10 @@ public class StreamManagementModuleTest extends SmackTestSuite {
         @Override
         public void setBoundUser(EntityFullJid boundUser) {
             this.boundUser = boundUser;
+        }
+
+        @Override
+        public void setUsedSaslMechanism(SASLMechanism mechanism) {
         }
 
         @Override

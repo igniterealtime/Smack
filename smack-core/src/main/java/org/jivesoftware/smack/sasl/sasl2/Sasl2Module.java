@@ -152,17 +152,16 @@ public class Sasl2Module extends ModularXmppClientToServerConnectionModule<Sasl2
 
             connectionInternal.prepareToWaitForFeaturesReceived();
 
-            Sasl2Authentication sasl2Authentication = new Sasl2Authentication(connectionInternal, hooks);
+            // Once the authentication was initiated, the stream can only be used for another attempt to log in if the server
+            // reported a failure. This also applies if the walk fails after the server reported success, for example
+            // because a hook throws, or because the stream features of the authenticated stream are not received in time.
+            Sasl2Authentication sasl2Authentication = new Sasl2Authentication(connectionInternal, hooks,
+                            walkStateGraphContext::requestInstantShutdownIfWalkFails);
             Sasl2AuthenticationResult result = sasl2Authentication.authenticate(
                 loginContext,
                 sasl2Feature,
                 sasl2Extensions
             );
-
-            // From now on the server considers the stream as authenticated. If the walk fails later on, for example
-            // because the stream features of the authenticated stream are not received in time, then the stream can
-            // not be used for another attempt to log in.
-            walkStateGraphContext.requestInstantShutdownIfWalkFails();
 
             sasl2AuthenticationResult = result;
 

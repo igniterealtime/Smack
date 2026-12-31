@@ -1,0 +1,1 @@
+Do not request or use FAST (XEP-0484) tokens for mechanisms whose HMAC algorithm is not available on the platform, for example `HT-SHA3-256-NONE` with Java 14 or lower and on Android. Otherwise every login failed once such a token was received.

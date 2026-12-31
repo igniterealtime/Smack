@@ -20,7 +20,6 @@ import org.jivesoftware.smack.bind2.Bind2ModuleDescriptor;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
 import org.jivesoftware.smack.fast.FastModuleDescriptor;
-import org.jivesoftware.smack.sasl.sasl2.Sasl2Module;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2ModuleDescriptor;
 
 import org.igniterealtime.smack.inttest.SmackIntegrationTestEnvironment;
@@ -51,14 +50,5 @@ public class ModularConnectionSaslChannelBindingIntegrationTest
     @SmackIntegrationTest
     public void loginWithSasl2() throws Exception {
         loginWithEveryMechanism(builder -> { });
-    }
-
-    @Override
-    String getUsedMechanism(ModularXmppClientToServerConnection connection) {
-        Sasl2Module sasl2Module = connection.getConnectionModuleFor(Sasl2ModuleDescriptor.class);
-        if (sasl2Module != null && sasl2Module.getSasl2AuthenticationResult() != null) {
-            return sasl2Module.getSasl2AuthenticationResult().getUsedSaslMechanism().getName();
-        }
-        return super.getUsedMechanism(connection);
     }
 }

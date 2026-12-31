@@ -17,7 +17,9 @@
 package org.jivesoftware.smack.fast;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -68,8 +70,10 @@ import org.jivesoftware.smack.packet.Nonza;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.sasl.SASLError;
+import org.jivesoftware.smack.sasl.SASLMechanism;
 import org.jivesoftware.smack.sasl.core.SASLAnonymous;
 import org.jivesoftware.smack.sasl.ht.HtSha256NoneMechanism;
+import org.jivesoftware.smack.sasl.ht.SaslHtMechanism;
 import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
 import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication;
@@ -105,6 +109,7 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
 
     private static final class MockConnectionInternal extends ModularXmppClientToServerConnectionInternal {
         private final List<Nonza> sentNonzas = new ArrayList<>();
+        private final List<String> usedSaslMechanisms = new ArrayList<>();
         private final Queue<Function<Nonza, Nonza>> responseHandlers = new ArrayDeque<>();
         private final SSLSession sslSession;
 
@@ -312,6 +317,11 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         @Override
         public void setBoundUser(EntityFullJid boundUser) {
         }
+
+        @Override
+        public void setUsedSaslMechanism(SASLMechanism mechanism) {
+            usedSaslMechanisms.add(mechanism.getName());
+        }
     }
 
     public static final class DummyTransportModuleDescriptor extends ModularXmppClientToServerConnectionModuleDescriptor {
@@ -417,10 +427,8 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         });
 
         LoginContext loginContext = new LoginContext("alice", "secret", Resourcepart.from("res"));
-        List<org.jivesoftware.smack.packet.XmlElement> extensions = new ArrayList<>();
-        extensions.add(new FastElements.RequestToken("HT-SHA-256-NONE"));
-
         FastModule fastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
+        var extensions = getAuthenticateExtensions(fastModule, sasl2Feature, loginContext);
         Sasl2Authentication sasl2Auth = createSasl2Authentication(mockInternal, fastModule);
         Sasl2AuthenticationResult result = sasl2Auth.authenticate(loginContext, sasl2Feature, extensions);
 
@@ -525,6 +533,7 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             assertTrue(req instanceof Sasl2Nonza.Authenticate);
             Sasl2Nonza.Authenticate auth = (Sasl2Nonza.Authenticate) req;
             assertEquals("HT-SHA-256-NONE", auth.getMechanism());
+            assertNotNull(getExtension(auth.getExtensionElements(), FastElements.Fast.class));
 
             return new Sasl2Nonza.Failure(SASLError.credentials_expired, null, null);
         });
@@ -534,6 +543,8 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             assertTrue(req instanceof Sasl2Nonza.Authenticate);
             Sasl2Nonza.Authenticate auth = (Sasl2Nonza.Authenticate) req;
             assertEquals("ANONYMOUS", auth.getMechanism());
+            assertNull(getExtension(auth.getExtensionElements(), FastElements.Fast.class));
+            assertEquals("HT-SHA-256-NONE", getExtension(auth.getExtensionElements(), FastElements.RequestToken.class).getMechanism());
 
             FastElements.Token newIssuedToken = new FastElements.Token("brand-new-token-456", null);
             return new Sasl2Nonza.Success(null, "alice@example.org/res", Collections.singletonList(newIssuedToken));
@@ -557,6 +568,9 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         FastToken savedToken = fastModule.getFastToken();
         assertNotNull(savedToken);
         assertEquals("brand-new-token-456", savedToken.getToken());
+
+        // The mechanism of the failed attempt must not be reported.
+        assertEquals(Collections.singletonList("ANONYMOUS"), mockInternal.usedSaslMechanisms);
     }
 
     @Test
@@ -940,7 +954,6 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             .addModule(DummyTransportModuleDescriptor.class)
             .with(FastModuleDescriptor.Builder.class)
                 .setFastToken(new FastToken("token-for-endp", "HT-SHA-256-ENDP"))
-                .setPreferredFastMechanism("HT-SHA-256-NONE")
                 .setAutoRequestToken(true)
                 .buildModule()
             .build();
@@ -948,10 +961,10 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         var connection = new ModularXmppClientToServerConnection(config);
         var mockInternal = new MockConnectionInternal(connection);
 
-        // Server advertises SASL2 with ANONYMOUS and FAST inline with HT-SHA-256-NONE
-        FastElements.Fast fastFeature = new FastElements.Fast(Collections.singletonList("HT-SHA-256-NONE"), true);
+        // The server supports the mechanism of the stored token, which is also the preferred mechanism.
+        FastElements.Fast fastFeature = new FastElements.Fast(Arrays.asList("HT-SHA-256-ENDP", "HT-SHA-256-NONE"), true);
         Sasl2Feature sasl2Feature = new Sasl2Feature(
-            Arrays.asList("HT-SHA-256-NONE", "ANONYMOUS"),
+            Arrays.asList("HT-SHA-256-ENDP", "HT-SHA-256-NONE", "ANONYMOUS"),
             Collections.singletonList(fastFeature)
         );
 
@@ -979,29 +992,19 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         });
 
         LoginContext loginContext = new LoginContext("alice", "secret", Resourcepart.from("res"));
-        Sasl2Module sasl2Module = connection.getConnectionModuleFor(Sasl2ModuleDescriptor.class);
-        assertNotNull(sasl2Module);
-
-        // Invoke selectBestAdvertisedFastMechanism flow via extensions check
         FastModule fastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
-        assertNotNull(fastModule);
-        FastToken token = fastModule.getFastToken();
-        assertNotNull(token);
-
         Sasl2Authentication sasl2Auth = createSasl2Authentication(mockInternal, fastModule);
-
-        // Transition with autoRequestToken enabled and ineligible token
-        List<org.jivesoftware.smack.packet.XmlElement> extensions = new ArrayList<>();
-        extensions.add(new FastElements.RequestToken("HT-SHA-256-NONE"));
+        var extensions = getAuthenticateExtensions(fastModule, sasl2Feature, loginContext);
 
         Sasl2AuthenticationResult result = sasl2Auth.authenticate(loginContext, sasl2Feature, extensions);
         assertNotNull(result);
         assertEquals("ANONYMOUS", result.getUsedSaslMechanism().getName());
         assertEquals("new-token-none", fastModule.getFastToken().getToken());
+        assertEquals("HT-SHA-256-NONE", fastModule.getFastToken().getMechanism());
     }
 
     @Test
-    public void testIntelligentSelectionOfAdvertisedFastMechanism() throws Exception {
+    public void testTokenForChannelBindingFastMechanismIsRequestedAndStored() throws Exception {
         var config = ModularXmppClientToServerConnectionConfiguration.builder()
             .setUsernameAndPassword("alice", "secret")
             .setXmppDomain("example.org")
@@ -1013,9 +1016,10 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             .build();
 
         var connection = new ModularXmppClientToServerConnection(config);
-        var mockInternal = new MockConnectionInternal(connection);
+        SSLSession sslSession = TlsTestUtil.createSslSession(TLSUtils.PROTO_TLSV1_3,
+                        TlsTestUtil.createCertificate("SHA256withRSA"));
+        var mockInternal = new MockConnectionInternal(connection, sslSession);
 
-        // Server advertises NONE (prio 66) and ENDP (prio 61)
         FastElements.Fast fastFeature = new FastElements.Fast(
             Arrays.asList("HT-SHA-256-NONE", "HT-SHA-256-ENDP"),
             true
@@ -1037,36 +1041,24 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
                 }
             }
             assertNotNull(requestTokenExt);
-            // Verify that HT-SHA-256-ENDP (higher priority) is requested over HT-SHA-256-NONE
+            // XEP-0484 § 6 requires that mechanisms with channel binding are preferred.
             assertEquals("HT-SHA-256-ENDP", requestTokenExt.getMechanism());
 
             return new Sasl2Nonza.Success(null, "alice@example.org/res",
                 Collections.singletonList(new FastElements.Token("token-for-endp", null)));
         });
 
-        FastModule fastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
-        assertNotNull(fastModule);
-
-        // Verify selectBestAdvertisedFastMechanism picks ENDP over NONE based on priority
-        org.jivesoftware.smack.sasl.SASLMechanism bestMech = null;
-        for (org.jivesoftware.smack.sasl.SASLMechanism reg : SASLAuthentication.getRegisteredSASLMechanisms()) {
-            if (reg instanceof org.jivesoftware.smack.sasl.ht.SaslHtMechanism && fastFeature.getMechanisms().contains(reg.getName())) {
-                bestMech = reg;
-                break;
-            }
-        }
-        assertNotNull(bestMech);
-        assertEquals("HT-SHA-256-ENDP", bestMech.getName());
+        FastModule connectionFastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
+        FastModule fastModule = new FastModule(connectionFastModule.getModuleDescriptor(), mockInternal);
 
         LoginContext loginContext = new LoginContext("alice", "secret", Resourcepart.from("res"));
         Sasl2Authentication sasl2Auth = createSasl2Authentication(mockInternal, fastModule);
-        List<org.jivesoftware.smack.packet.XmlElement> extensions = Collections.singletonList(
-            new FastElements.RequestToken("HT-SHA-256-ENDP")
-        );
+        var extensions = getAuthenticateExtensions(fastModule, sasl2Feature, loginContext);
         Sasl2AuthenticationResult result = sasl2Auth.authenticate(loginContext, sasl2Feature, extensions);
         assertNotNull(result);
         assertEquals("ANONYMOUS", result.getUsedSaslMechanism().getName());
         assertEquals("token-for-endp", fastModule.getFastToken().getToken());
+        assertEquals("HT-SHA-256-ENDP", fastModule.getFastToken().getMechanism());
     }
 
     private static List<org.jivesoftware.smack.packet.XmlElement> getAuthenticateExtensions(FastModule fastModule,
@@ -1287,5 +1279,154 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         FastElements.RequestToken requestToken = getExtension(extensions, FastElements.RequestToken.class);
         assertNotNull(requestToken);
         return requestToken.getMechanism();
+    }
+
+    /**
+     * A mechanism which is preferred, but which is not supported on the current platform.
+     */
+    private static final class UnsupportedHtMechanism extends SaslHtMechanism {
+        private static final String NAME = "HT-TEST-NONE";
+
+        private UnsupportedHtMechanism() {
+            super(HashAlgorithm.SHA_256, ChannelBindingType.NONE, 1);
+        }
+
+        @Override
+        public String getName() {
+            return NAME;
+        }
+
+        @Override
+        public String getNotSupportedReason(SSLSession sslSession) {
+            return "it is not supported by the platform";
+        }
+
+        @Override
+        protected SASLMechanism newInstance() {
+            return new UnsupportedHtMechanism();
+        }
+    }
+
+    /**
+     * A token for a mechanism that can not be used would make every login fail.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testMechanismNotSupportedByPlatformIsNotUsed() throws Exception {
+        SASLAuthentication.registerSASLMechanism(new UnsupportedHtMechanism());
+        try {
+            var config = ModularXmppClientToServerConnectionConfiguration.builder()
+                .setUsernameAndPassword("alice", "secret")
+                .setXmppDomain("example.org")
+                .addModule(DummyTransportModuleDescriptor.class)
+                .with(FastModuleDescriptor.Builder.class)
+                    .setPreferredFastMechanism(UnsupportedHtMechanism.NAME)
+                    .setFastToken(new FastToken("token", UnsupportedHtMechanism.NAME))
+                    .buildModule()
+                .build();
+            var connection = new ModularXmppClientToServerConnection(config);
+            FastModule fastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
+
+            FastElements.Fast fastFeature = new FastElements.Fast(
+                            Arrays.asList(UnsupportedHtMechanism.NAME, "HT-SHA-256-NONE"), true);
+            Sasl2Feature sasl2Feature = new Sasl2Feature(
+                Collections.singletonList("ANONYMOUS"),
+                Collections.singletonList(fastFeature)
+            );
+
+            assertFalse(fastModule.hasUsableToken(sasl2Feature));
+            Sasl2AuthenticationHook hook = fastModule.getSasl2AuthenticationHook();
+            assertNull(hook.getSkipReason(new SASLAnonymous(), sasl2Feature, config));
+
+            LoginContext loginContext = new LoginContext("alice", "secret", Resourcepart.from("res"));
+            var extensions = getAuthenticateExtensions(fastModule, sasl2Feature, loginContext);
+            assertNull(getExtension(extensions, FastElements.Fast.class));
+            assertEquals("HT-SHA-256-NONE", getExtension(extensions, FastElements.RequestToken.class).getMechanism());
+        } finally {
+            SASLAuthentication.unregisterSASLMechanism(UnsupportedHtMechanism.class.getName());
+        }
+    }
+
+    private static final Sasl2Feature HT_SHA_256_NONE_FEATURE = new Sasl2Feature(
+                    Arrays.asList("HT-SHA-256-NONE", "ANONYMOUS"),
+                    Collections.singletonList(new FastElements.Fast(Collections.singletonList("HT-SHA-256-NONE"), true)));
+
+    private static FastModule createFastModule(FastToken fastToken) throws Exception {
+        var config = ModularXmppClientToServerConnectionConfiguration.builder()
+            .setUsernameAndPassword("alice", "secret")
+            .setXmppDomain("example.org")
+            .addModule(DummyTransportModuleDescriptor.class)
+            .with(FastModuleDescriptor.Builder.class)
+                .setFastToken(fastToken)
+                .buildModule()
+            .build();
+        return new ModularXmppClientToServerConnection(config).getConnectionModuleFor(FastModuleDescriptor.class);
+    }
+
+    /**
+     * The application may delete the token at any time, for example if the user logs out while Smack reconnects.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testTokenDeletedWhileMechanismIsSelected() throws Exception {
+        FastModule fastModule = createFastModule(new FastToken("token", "HT-SHA-256-NONE"));
+        Sasl2AuthenticationHook hook = fastModule.getSasl2AuthenticationHook();
+        Sasl2Feature sasl2Feature = new Sasl2Feature(HT_SHA_256_NONE_FEATURE.getMechanisms(),
+                        HT_SHA_256_NONE_FEATURE.getInline()) {
+            @Override
+            public boolean isMechanismAvailable(String mechanism) {
+                fastModule.deleteFastToken();
+                return super.isMechanismAvailable(mechanism);
+            }
+        };
+
+        // The decision is still based on the token that was present at the beginning.
+        assertNotNull(hook.getSkipReason(new SASLAnonymous(), sasl2Feature, null));
+        // And now there is no token.
+        assertNull(hook.getSkipReason(new SASLAnonymous(), sasl2Feature, null));
+    }
+
+    @Test
+    public void testTokenDeletedWhileMechanismIsPrepared() throws Exception {
+        FastModule fastModule = createFastModule(new FastToken("token", "HT-SHA-256-NONE"));
+        List<String> tokens = new ArrayList<>();
+        HtSha256NoneMechanism mechanism = new HtSha256NoneMechanism() {
+            @Override
+            public String getToken() {
+                fastModule.deleteFastToken();
+                return null;
+            }
+
+            @Override
+            public void setToken(String token) {
+                tokens.add(token);
+            }
+        };
+
+        fastModule.getSasl2AuthenticationHook().prepareSelectedMechanism(mechanism, HT_SHA_256_NONE_FEATURE);
+        assertEquals(Collections.singletonList("token"), tokens);
+    }
+
+    /**
+     * A token mechanism of the application, which is not related to FAST, must not get the FAST token.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testTokenIsOnlyProvidedForItsMechanism() throws Exception {
+        FastModule fastModule = createFastModule(new FastToken("token", "HT-SHA-256-NONE"));
+        Sasl2AuthenticationHook hook = fastModule.getSasl2AuthenticationHook();
+
+        UnsupportedHtMechanism otherMechanism = new UnsupportedHtMechanism();
+        assertFalse(hook.providesTokenFor(otherMechanism, HT_SHA_256_NONE_FEATURE));
+        hook.prepareSelectedMechanism(otherMechanism, HT_SHA_256_NONE_FEATURE);
+        assertNull(otherMechanism.getToken());
+
+        HtSha256NoneMechanism mechanism = new HtSha256NoneMechanism();
+        assertTrue(hook.providesTokenFor(mechanism, HT_SHA_256_NONE_FEATURE));
+        hook.prepareSelectedMechanism(mechanism, HT_SHA_256_NONE_FEATURE);
+        assertEquals("token", mechanism.getToken());
     }
 }

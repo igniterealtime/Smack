@@ -250,8 +250,16 @@ final class ScriptedServerConnection implements Closeable {
      * @throws IOException if an I/O error occurs.
      */
     String authenticateWithSasl2(String inlineFeatures, String successContent, String afterSuccess) throws IOException {
+        openStreamWithSasl2(inlineFeatures);
+        return acceptSasl2Authentication(successContent, afterSuccess);
+    }
+
+    void openStreamWithSasl2(String inlineFeatures) throws IOException {
         openStream("<authentication xmlns='urn:xmpp:sasl:2'><mechanism>ANONYMOUS</mechanism><inline>" + inlineFeatures
                         + "</inline></authentication>");
+    }
+
+    String acceptSasl2Authentication(String successContent, String afterSuccess) throws IOException {
         String authenticate = expect("</authenticate>");
         send("<success xmlns='urn:xmpp:sasl:2'><authorization-identifier>alice@example.org/bind2</authorization-identifier>"
                         + successContent + "</success>" + afterSuccess);

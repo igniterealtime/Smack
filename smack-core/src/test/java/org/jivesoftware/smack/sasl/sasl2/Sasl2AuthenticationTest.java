@@ -76,6 +76,7 @@ import org.jivesoftware.smack.sasl.SASLError;
 import org.jivesoftware.smack.sasl.SASLErrorException;
 import org.jivesoftware.smack.sasl.SASLMechanism;
 import org.jivesoftware.smack.sasl.core.SASLAnonymous;
+import org.jivesoftware.smack.sasl.ht.HtSha256NoneMechanism;
 import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
 import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication.Sasl2AuthenticationResult;
@@ -94,6 +95,7 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
 
     private static final class MockConnectionInternal extends ModularXmppClientToServerConnectionInternal {
         private final List<Nonza> sentNonzas = new ArrayList<>();
+        private final List<String> usedSaslMechanisms = new ArrayList<>();
         private final Queue<Function<Nonza, Nonza>> responseHandlers = new ArrayDeque<>();
 
         private MockConnectionInternal(ModularXmppClientToServerConnection connection) {
@@ -303,6 +305,11 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
         @Override
         public void setBoundUser(EntityFullJid boundUser) {
         }
+
+        @Override
+        public void setUsedSaslMechanism(SASLMechanism mechanism) {
+            usedSaslMechanisms.add(mechanism.getName());
+        }
     }
 
     public static final class DummyTransportModuleDescriptor extends ModularXmppClientToServerConnectionModuleDescriptor {
@@ -432,6 +439,91 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
         assertEquals(SASLAnonymous.NAME, sentAuth.getMechanism());
     }
 
+    /**
+     * ANONYMOUS is a mechanism where the client sends first, but Smack does not send an initial response as there is no
+     * trace information. In this case the server sends an empty challenge, see RFC 4422 § 3.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testAnonymousAuthenticationWithEmptyChallenge() throws Exception {
+        MockConnectionInternal connectionInternal = createMockConnectionInternal();
+        Sasl2Authentication sasl2Authentication = new Sasl2Authentication(connectionInternal);
+
+        Sasl2Feature sasl2Feature = new Sasl2Feature(Collections.singletonList(SASLAnonymous.NAME), Collections.emptyList());
+        LoginContext loginContext = new LoginContext(null, null, null);
+
+        connectionInternal.queueResponse(new Sasl2Nonza.Challenge(""));
+        connectionInternal.queueHandler(nonza -> {
+            Sasl2Nonza.Response response = (Sasl2Nonza.Response) nonza;
+            assertNull(response.getData());
+            // Additional data that is empty must not be considered as a further challenge.
+            return new Sasl2Nonza.Success("", "anon@example.org", null);
+        });
+
+        Sasl2AuthenticationResult result = sasl2Authentication.authenticate(loginContext, sasl2Feature, (Collection<? extends XmlElement>) null);
+
+        assertEquals(SASLAnonymous.NAME, result.getUsedSaslMechanism().getName());
+        assertEquals(2, connectionInternal.getSentNonzas().size());
+    }
+
+    @SuppressWarnings("deprecation")
+    private static MockConnectionInternal createMockConnectionInternalWithCallbackHandler() throws XmppStringprepException {
+        ModularXmppClientToServerConnectionConfiguration config = ModularXmppClientToServerConnectionConfiguration.builder()
+                        .setUsernameAndPassword("user", "pencil")
+                        .setXmppDomain("example.org")
+                        .addModule(DummyTransportModuleDescriptor.class)
+                        .setCallbackHandler(callbacks -> {
+                            throw new AssertionError("The callback handler must not be used");
+                        })
+                        .build();
+        return new MockConnectionInternal(new ModularXmppClientToServerConnection(config));
+    }
+
+    /**
+     * SCRAM does not support callback handlers, and does not need one as there is a password.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testCallbackHandlerIsNotUsedIfThereIsAPassword() throws Exception {
+        MockConnectionInternal connectionInternal = createMockConnectionInternalWithCallbackHandler();
+        Sasl2Authentication sasl2Authentication = new Sasl2Authentication(connectionInternal);
+
+        Sasl2Feature sasl2Feature = new Sasl2Feature(Arrays.asList("PLAIN", "SCRAM-SHA-256"), Collections.emptyList());
+        LoginContext loginContext = new LoginContext("user", "pencil", null);
+
+        connectionInternal.queueResponse(new Sasl2Nonza.Failure(SASLError.not_authorized, null, null));
+        assertThrows(SASLErrorException.class, () -> sasl2Authentication.authenticate(loginContext, sasl2Feature,
+                        (Collection<? extends XmlElement>) null));
+
+        Sasl2Nonza.Authenticate authenticate = (Sasl2Nonza.Authenticate) connectionInternal.getSentNonzas().get(0);
+        assertEquals("SCRAM-SHA-256", authenticate.getMechanism());
+        assertTrue(Base64.decodeToString(authenticate.getInitialResponse()).contains("n=user"));
+    }
+
+    /**
+     * Mechanisms which use a token do not support callback handlers, and do not require a password.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testCallbackHandlerIsNotUsedIfThereIsAToken() throws Exception {
+        MockConnectionInternal connectionInternal = createMockConnectionInternalWithCallbackHandler();
+        Sasl2Authentication sasl2Authentication = new Sasl2Authentication(connectionInternal);
+
+        HtSha256NoneMechanism mechanism = new HtSha256NoneMechanism();
+        mechanism.setToken("token");
+        LoginContext loginContext = new LoginContext("user", null, null);
+
+        connectionInternal.queueResponse(new Sasl2Nonza.Failure(SASLError.not_authorized, null, null));
+        assertThrows(SASLErrorException.class, () -> sasl2Authentication.authenticate(mechanism, loginContext, null));
+
+        Sasl2Nonza.Authenticate authenticate = (Sasl2Nonza.Authenticate) connectionInternal.getSentNonzas().get(0);
+        assertEquals("HT-SHA-256-NONE", authenticate.getMechanism());
+        assertTrue(Base64.decodeToString(authenticate.getInitialResponse()).startsWith("user"));
+    }
+
     @Test
     public void testAnonymousAuthenticationWithBind2() throws Exception {
         MockConnectionInternal connectionInternal = createMockConnectionInternal();
@@ -464,6 +556,7 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
 
     public static final class TestMultiStepMechanism extends SASLMechanism {
         public static final String NAME = "TEST-MULTI-STEP";
+        private final List<String> challenges = new ArrayList<>();
         private boolean authenticated;
 
         @Override
@@ -473,7 +566,8 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
 
         @Override
         public int getPriority() {
-            return 1000;
+            // This mechanism has to be preferred over ANONYMOUS, see testMechanismFilter().
+            return 100;
         }
 
         @Override
@@ -492,6 +586,7 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
 
         @Override
         protected byte[] evaluateChallenge(byte[] challenge) {
+            challenges.add(new String(challenge, StandardCharsets.UTF_8));
             return "step2-data".getBytes(StandardCharsets.UTF_8);
         }
 
@@ -534,7 +629,10 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
             Sasl2AuthenticationResult result = sasl2Authentication.authenticate(loginContext, sasl2Feature, (Collection<? extends XmlElement>) null);
 
             assertEquals(TestMultiStepMechanism.NAME, result.getUsedSaslMechanism().getName());
-            assertTrue(((TestMultiStepMechanism) result.getUsedSaslMechanism()).isAuthenticated());
+            TestMultiStepMechanism usedMechanism = (TestMultiStepMechanism) result.getUsedSaslMechanism();
+            assertTrue(usedMechanism.isAuthenticated());
+            // The mechanism also has to get the additional data of <success/>, which potentially authenticates the server.
+            assertEquals(Arrays.asList("server-challenge-1", "server-success-data"), usedMechanism.challenges);
             assertEquals(2, connectionInternal.getSentNonzas().size());
             assertTrue(connectionInternal.getSentNonzas().get(0) instanceof Sasl2Nonza.Authenticate);
             assertTrue(connectionInternal.getSentNonzas().get(1) instanceof Sasl2Nonza.Response);
@@ -550,7 +648,7 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
             MockConnectionInternal connectionInternal = createMockConnectionInternal();
             Sasl2Authentication sasl2Authentication = new Sasl2Authentication(connectionInternal);
 
-            // Server announces both TestMultiStepMechanism (prio 1000) and SASLAnonymous (prio 0)
+            // Server announces both TestMultiStepMechanism (priority 100) and SASLAnonymous (priority 500)
             Sasl2Feature sasl2Feature = new Sasl2Feature(
                 Arrays.asList(TestMultiStepMechanism.NAME, SASLAnonymous.NAME),
                 Collections.emptyList()
@@ -558,7 +656,11 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
             LoginContext loginContext = new LoginContext("user", "pencil", Resourcepart.from("smack-res"));
 
             // Filter out TestMultiStepMechanism (allow only mechanisms other than TestMultiStepMechanism)
-            Function<SASLMechanism, String> mechanismFilter = mech -> mech.getName().equals(TestMultiStepMechanism.NAME) ? "excluded by test filter" : null;
+            List<String> filteredMechanisms = new ArrayList<>();
+            Function<SASLMechanism, String> mechanismFilter = mech -> {
+                filteredMechanisms.add(mech.getName());
+                return mech.getName().equals(TestMultiStepMechanism.NAME) ? "excluded by test filter" : null;
+            };
 
             Sasl2Nonza.Success serverSuccess = new Sasl2Nonza.Success(null, "anon@example.org", null);
             connectionInternal.queueResponse(serverSuccess);
@@ -571,6 +673,7 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
             );
 
             // SASLAnonymous should have been selected because TestMultiStepMechanism was filtered out
+            assertEquals(Arrays.asList(TestMultiStepMechanism.NAME, SASLAnonymous.NAME), filteredMechanisms);
             assertEquals(SASLAnonymous.NAME, result.getUsedSaslMechanism().getName());
         } finally {
             SASLAuthentication.unregisterSASLMechanism(TestMultiStepMechanism.class.getName());
@@ -667,6 +770,7 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
 
         assertEquals(SASLAnonymous.NAME, thrown.getMechanism());
         assertSame(failureNonza, thrown.getSASLFailure());
+        assertEquals(Collections.emptyList(), connectionInternal.usedSaslMechanisms);
         assertEquals(SASLError.not_authorized, thrown.getSASLError());
         assertEquals("Invalid credentials", thrown.getSASLFailure().getDescriptiveText());
     }

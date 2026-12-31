@@ -259,6 +259,12 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
      */
     protected EntityFullJid user;
 
+    /**
+     * The name of the SASL mechanism that was used for the last successful authentication, no matter with which protocol, or
+     * <code>null</code> if there was none.
+     */
+    private volatile String usedSaslMechanism;
+
     protected boolean connected = false;
 
     /**
@@ -857,7 +863,17 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
      * @since 4.2
      */
     public final String getUsedSaslMechansism() {
-        return saslAuthentication.getNameOfLastUsedSaslMechansism();
+        return usedSaslMechanism;
+    }
+
+    /**
+     * Set the SASL mechanism with which the connection was authenticated. This has to be called right after the
+     * authentication succeeded.
+     *
+     * @param mechanism the SASL mechanism.
+     */
+    protected final void setUsedSaslMechanism(SASLMechanism mechanism) {
+        usedSaslMechanism = mechanism.getName();
     }
 
     protected DomainBareJid xmppServiceDomain;
@@ -1018,6 +1034,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
                     SSLSession sslSession) throws XMPPErrorException, SASLErrorException, SmackSaslException,
                     NotConnectedException, NoResponseException, IOException, InterruptedException, SmackWrappedException {
         SASLMechanism saslMechanism = saslAuthentication.authenticate(username, password, authzid, sslSession);
+        setUsedSaslMechanism(saslMechanism);
         afterSaslAuthenticationSuccess();
         return saslMechanism;
     }

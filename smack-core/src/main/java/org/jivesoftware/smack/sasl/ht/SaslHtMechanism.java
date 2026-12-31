@@ -138,13 +138,18 @@ public abstract class SaslHtMechanism extends SASLMechanism implements SaslToken
     }
 
     /**
-     * Get the reason why the channel binding type of this mechanism can not be used with the given TLS session.
+     * Get the reason why this mechanism can not be used with the given TLS session on the current platform.
      *
      * @param sslSession the TLS session, or <code>null</code> if there is none, or if it is not known. The latter is the
      *        case if WebSocket is used.
-     * @return the reason why the channel binding type can not be used, or <code>null</code> if it can be used.
+     * @return the reason why the mechanism can not be used, or <code>null</code> if it can be used.
      */
-    public String getChannelBindingNotSupportedReason(SSLSession sslSession) {
+    public String getNotSupportedReason(SSLSession sslSession) {
+        String hmacNotAvailableReason = getHmacNotAvailableReason(hashAlgorithm.getHmacAlgorithm());
+        if (hmacNotAvailableReason != null) {
+            return hmacNotAvailableReason;
+        }
+
         switch (channelBindingType) {
         case NONE:
             return null;
@@ -161,6 +166,17 @@ public abstract class SaslHtMechanism extends SASLMechanism implements SaslToken
         default:
             return "unsupported channel binding type: " + channelBindingType;
         }
+    }
+
+    static String getHmacNotAvailableReason(String hmacAlgorithm) {
+        try {
+            Mac.getInstance(hmacAlgorithm);
+        } catch (NoSuchAlgorithmException e) {
+            // For example, HMAC with SHA-3 is only available since Java 15, and not at all on Android. Note that it is not
+            // sufficient to check this only once, as the application may add a security provider.
+            return "the algorithm " + hmacAlgorithm + " is not available: " + e;
+        }
+        return null;
     }
 
     @Override

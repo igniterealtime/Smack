@@ -47,6 +47,7 @@ import org.jivesoftware.smack.internal.SmackTlsContext;
 import org.jivesoftware.smack.packet.Nonza;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.sasl.SASLMechanism;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
@@ -208,6 +209,14 @@ public abstract class ModularXmppClientToServerConnectionInternal {
      * @param boundUser the full JID bound by the server.
      */
     public abstract void setBoundUser(EntityFullJid boundUser);
+
+    /**
+     * Set the SASL mechanism with which the connection was authenticated. This has to be called right after the
+     * authentication succeeded.
+     *
+     * @param mechanism the SASL mechanism.
+     */
+    public abstract void setUsedSaslMechanism(SASLMechanism mechanism);
 
     public abstract void asyncGo(Runnable runnable);
 

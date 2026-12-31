@@ -16,10 +16,13 @@
  */
 package org.jivesoftware.smack.fast;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jivesoftware.smack.SASLAuthentication;
 import org.jivesoftware.smack.bind2.Bind2Module;
@@ -146,21 +149,42 @@ public class FastIntegrationTest extends AbstractSmackSpecificLowLevelIntegratio
 
     @SmackIntegrationTest
     public void testInvalidFastTokenDegradesGracefully() throws Exception {
+        final String fastMechanism = "HT-SHA-256-NONE";
+        // Counts how often the module discarded the token because the service rejected it.
+        AtomicInteger invalidatedTokens = new AtomicInteger();
+        FastTokenListener fastTokenListener = new FastTokenListener() {
+            @Override
+            public void onFastTokenReceived(FastToken token) {
+            }
+
+            @Override
+            public void onFastTokenInvalidated() {
+                invalidatedTokens.incrementAndGet();
+            }
+        };
         ModularXmppClientToServerConnection testConn = getSpecificUnconnectedConnection(builder -> {
             ModularXmppClientToServerConnectionConfiguration.Builder modularBuilder =
                 (ModularXmppClientToServerConnectionConfiguration.Builder) builder;
             modularBuilder.with(FastModuleDescriptor.Builder.class)
-                .setFastToken(new FastToken("invalid-fast-token-xyz", "HT-SHA-256-NONE"))
+                .setFastToken(new FastToken("invalid-fast-token-xyz", fastMechanism))
+                .addFastTokenListener(fastTokenListener)
                 .setAutoRequestToken(true)
                 .buildModule();
         });
 
         try {
             testConn.connect();
+            if (!testConn.getFeature(Sasl2Feature.class).isMechanismAvailable(fastMechanism)) {
+                throw new TestNotPossibleException(fastMechanism + " not supported by service");
+            }
             // Should not fail, but fall back gracefully
             testConn.login();
 
             assertTrue(testConn.isAuthenticated(), "Connection should be authenticated after graceful fallback");
+            assertEquals(1, invalidatedTokens.get(), "Expected the service to reject the token");
+            Sasl2Module sasl2Module = testConn.getConnectionModuleFor(Sasl2ModuleDescriptor.class);
+            assertFalse(sasl2Module.getSasl2AuthenticationResult().getUsedSaslMechanism() instanceof SaslHtMechanism,
+                            "Expected a non-FAST mechanism to be used after the fallback");
         } finally {
             testConn.disconnect();
         }
