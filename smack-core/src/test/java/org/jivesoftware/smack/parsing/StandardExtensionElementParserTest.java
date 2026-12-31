@@ -19,7 +19,11 @@ package org.jivesoftware.smack.parsing;
 import static org.jivesoftware.smack.util.PacketParserUtils.getParserFor;
 import static org.junit.Assert.assertEquals;
 
+import java.io.IOException;
+
 import org.jivesoftware.smack.packet.StandardExtensionElement;
+import org.jivesoftware.smack.xml.XmlPullParser;
+import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.junit.Test;
 
@@ -64,5 +68,23 @@ public class StandardExtensionElementParserTest {
         assertEquals("bar-ns2-value", barNs2Value);
         String ns2Value = parsedElement.getAttributeValue("xmlns:ns2");
         assertEquals("ns2-value", ns2Value);
+    }
+
+    /**
+     * The element is no longer well-formed if the declaration of the prefix gets lost.
+     *
+     * @throws XmlPullParserException if the XML is invalid.
+     * @throws IOException never.
+     * @throws SmackParsingException if the element is invalid.
+     */
+    @Test
+    public void prefixDeclaredByParentIsKept() throws XmlPullParserException, IOException, SmackParsingException {
+        XmlPullParser parser = getParserFor("<parent xmlns='ns1-value' xmlns:ns2='ns2-value'>"
+                        + "<foo ns2:bar='bar-ns2-value' xml:lang='en'><ns2:child/></foo></parent>");
+        parser.nextTag();
+        StandardExtensionElement parsedElement = StandardExtensionElementProvider.INSTANCE.parse(parser);
+
+        assertEquals("<foo xmlns='ns1-value' xmlns:ns2='ns2-value' ns2:bar='bar-ns2-value' xml:lang='en'>"
+                        + "<child xmlns='ns2-value'></child></foo>", parsedElement.toXML().toString());
     }
 }

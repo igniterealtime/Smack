@@ -77,6 +77,10 @@ public class StandardExtensionElementProvider extends ExtensionElementProvider<S
             }
             else {
                 attributeKey = attributePrefix + ':' + attributeName;
+                if (!attributePrefix.equals("xml")) {
+                    // The prefix may have been declared by a parent element, which is not part of the parsed element.
+                    attributes.putIfAbsent("xmlns:" + attributePrefix, parser.getAttributeNamespace(i));
+                }
             }
             attributes.put(attributeKey, attributeValue);
         }
