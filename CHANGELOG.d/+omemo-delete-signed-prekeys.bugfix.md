@@ -1,0 +1,1 @@
+Replaced signed preKeys were never deleted. They are now deleted after 30 days, which can be changed with `OmemoConfiguration.setKeepOldSignedPreKeysForHours()`. `setMaxNumberOfStoredSignedPreKeys()` only applies if the age of the keys is not known.

@@ -17,6 +17,7 @@
 package org.jivesoftware.smackx.omemo.util;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
@@ -235,6 +236,15 @@ public abstract class OmemoKeyUtil<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      */
     public abstract T_SigPreKey generateOmemoSignedPreKey(T_IdKeyPair identityKeyPair, int signedPreKeyId) throws CorruptedOmemoKeyException;
 
+    /**
+     * Get the time at which a signed preKey was created. The default implementation returns <code>null</code>.
+     *
+     * @param signedPreKey signed preKey
+     * @return the creation time, or <code>null</code> if it is not known
+     */
+    public Instant getSignedPreKeyCreationTime(T_SigPreKey signedPreKey) {
+        return null;
+    }
 
     /**
      * Deserialize a public signedPreKey from bytes.

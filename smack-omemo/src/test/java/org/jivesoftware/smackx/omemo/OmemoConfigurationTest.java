@@ -53,6 +53,7 @@ public class OmemoConfigurationTest {
         }
 
         // Renew signedPreKeys
+        assertTrue(OmemoConfiguration.getRenewOldSignedPreKeys());
         OmemoConfiguration.setRenewOldSignedPreKeys(false);
         assertEquals(false, OmemoConfiguration.getRenewOldSignedPreKeys());
         OmemoConfiguration.setRenewOldSignedPreKeys(true);
@@ -62,6 +63,15 @@ public class OmemoConfigurationTest {
         try {
             OmemoConfiguration.setRenewOldSignedPreKeysAfterHours(0);
             TestCase.fail("OmemoConfiguration.setRenewOldSignedPreKeysAfterHours should not accept values <= 0");
+        } catch (IllegalArgumentException e) {
+            // Expected
+        }
+        assertEquals(24 * 30, OmemoConfiguration.getKeepOldSignedPreKeysForHours());
+        OmemoConfiguration.setKeepOldSignedPreKeysForHours(99);
+        assertEquals(99, OmemoConfiguration.getKeepOldSignedPreKeysForHours());
+        try {
+            OmemoConfiguration.setKeepOldSignedPreKeysForHours(0);
+            TestCase.fail("OmemoConfiguration.setKeepOldSignedPreKeysForHours should not accept values <= 0");
         } catch (IllegalArgumentException e) {
             // Expected
         }

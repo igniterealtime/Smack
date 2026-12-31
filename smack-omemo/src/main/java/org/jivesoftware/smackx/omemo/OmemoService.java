@@ -685,8 +685,8 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
     }
 
     /**
-     * Replace the keys that were used, and publish our bundle if it does not contain our current keys. The latter happens
-     * in the background, and is repeated if it fails. This has to be called after messages were decrypted.
+     * Replace the keys that were used or are too old, and publish our bundle if it does not contain our current keys. The
+     * latter happens in the background, and is repeated if it fails. This has to be called after messages were decrypted.
      *
      * @param manager our OmemoManager.
      */
@@ -697,7 +697,13 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                 if (getOmemoStoreBackend().loadOmemoPreKeys(userDevice).size() < OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE) {
                     getOmemoStoreBackend().replenishKeys(userDevice);
                 }
-                if (!isBundlePublished(manager)) {
+                if (shouldRotateSignedPreKey(userDevice)) {
+                    getOmemoStoreBackend().changeSignedPreKey(userDevice);
+                }
+
+                if (isBundlePublished(manager)) {
+                    getOmemoStoreBackend().removeOldSignedPreKeys(userDevice);
+                } else {
                     scheduleBundlePublication(manager);
                 }
             } catch (CorruptedOmemoKeyException | IOException e) {
@@ -1187,8 +1193,9 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         Date now = new Date();
         Date lastRenewal = getOmemoStoreBackend().getDateOfLastSignedPreKeyRenewal(userDevice);
 
-        if (lastRenewal == null) {
-            lastRenewal = new Date();
+        // If the last renewal is in the future, then the clock was changed.
+        if (lastRenewal == null || lastRenewal.after(now)) {
+            lastRenewal = now;
             getOmemoStoreBackend().setDateOfLastSignedPreKeyRenewal(userDevice, lastRenewal);
         }
 

@@ -35,9 +35,12 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -656,6 +659,98 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
         return sent.getElement();
     }
 
+    @SuppressWarnings("JavaUtilDate")
+    @Test
+    public void oldSignedPreKeyIsReplaced() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InterruptedException {
+        alice.startSession(1);
+        bob.startSession(2);
+        store().setDateOfLastSignedPreKeyRenewal(manager.getOwnDevice(), Date.from(Instant.now().minus(8, ChronoUnit.DAYS)));
+
+        alice.assertDecrypted(alice.encrypt());
+        String bundle = assertPublishedPreKeys(2, 101);
+        assertTrue(bundle.contains("signedPreKeyId='2'"), bundle);
+
+        // This is encrypted using the replaced one.
+        bob.assertDecrypted(bob.encrypt());
+        assertEquals(2, store().loadCurrentOmemoSignedPreKeyId(manager.getOwnDevice()));
+        assertEquals(2, store().loadOmemoSignedPreKeys(manager.getOwnDevice()).size());
+    }
+
+    @Test
+    public void replacedSignedPreKeyIsKeptUntilBundleIsPublished() throws SmackException, IOException, InterruptedException,
+            CorruptedOmemoKeyException {
+        OmemoDevice device = manager.getOwnDevice();
+        SignedPreKeyRecord signedPreKey = new SignedPreKeyRecord(2, Instant.now().minus(31, ChronoUnit.DAYS).toEpochMilli(),
+                Curve.generateKeyPair(), new byte[64]);
+        assertInstanceOf(SignalCachingOmemoStore.class, store()).storeOmemoSignedPreKey(device, 2, signedPreKey);
+        assertEquals(2, store().loadCurrentOmemoSignedPreKeyId(device));
+
+        connection.rejectPublication = true;
+        OmemoService.getInstance().refreshBundle(manager);
+        assertPublishedPreKeys(1, 100);
+        OmemoService.getInstance().refreshBundle(manager);
+        assertEquals(2, store().loadOmemoSignedPreKeys(device).size());
+
+        connection.rejectPublication = false;
+        OmemoService.getInstance().publishOutdatedBundle(manager);
+        assertPublishedPreKeys(1, 100);
+        OmemoService.getInstance().refreshBundle(manager);
+        assertEquals(Collections.singleton(2), store().loadOmemoSignedPreKeys(device).keySet());
+    }
+
+    @Test
+    public void replacedSignedPreKeysAreRemovedByTime() throws IOException {
+        SignalCachingOmemoStore store = new SignalCachingOmemoStore();
+        storeSignedPreKeys(store, 100, 40, 31, 29, 28, 27, 26);
+
+        removeOldSignedPreKeys(store);
+        assertEquals(new HashSet<>(Arrays.asList(3, 4, 5, 6, 7)), store.loadOmemoSignedPreKeys(alice.device).keySet());
+    }
+
+    @Test
+    public void currentSignedPreKeyIsNotRemoved() throws IOException {
+        SignalCachingOmemoStore store = new SignalCachingOmemoStore();
+        storeSignedPreKeys(store, 1000);
+        removeOldSignedPreKeys(store);
+        assertEquals(1, store.loadOmemoSignedPreKeys(alice.device).size());
+
+        // Nor is one that was just replaced.
+        storeSignedPreKeys(store, 1000, 0);
+        removeOldSignedPreKeys(store);
+        assertEquals(2, store.loadOmemoSignedPreKeys(alice.device).size());
+    }
+
+    @Test
+    public void signedPreKeysOfUnknownAgeAreRemovedByNumber() throws IOException {
+        SignalCachingOmemoStore store = new SignalCachingOmemoStore() {
+            @Override
+            public SignalOmemoKeyUtil keyUtil() {
+                return new SignalOmemoKeyUtil() {
+                    @Override
+                    public Instant getSignedPreKeyCreationTime(SignedPreKeyRecord signedPreKey) {
+                        return null;
+                    }
+                };
+            }
+        };
+        storeSignedPreKeys(store, 100, 90, 80, 70, 60, 50);
+
+        removeOldSignedPreKeys(store);
+        assertEquals(new HashSet<>(Arrays.asList(3, 4, 5, 6)), store.loadOmemoSignedPreKeys(alice.device).keySet());
+    }
+
+    private void storeSignedPreKeys(SignalCachingOmemoStore store, int... ages) throws IOException {
+        for (int i = 0; i < ages.length; i++) {
+            store.storeOmemoSignedPreKey(alice.device, i + 1, new SignedPreKeyRecord(i + 1,
+                    Instant.now().minus(ages[i], ChronoUnit.DAYS).toEpochMilli(), Curve.generateKeyPair(), new byte[64]));
+        }
+    }
+
+    private void removeOldSignedPreKeys(OmemoStore<?, ?, ?, ?, ?, ?, ?, ?, ?> store) throws IOException {
+        store.removeOldSignedPreKeys(alice.device);
+    }
+
     @Test
     public void managerIsLockedBeforeLibsignal() throws SmackException, IOException, CorruptedOmemoKeyException,
             InterruptedException {
@@ -717,9 +812,10 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
      *
      * @param firstId the lowest id of the preKeys in the bundle.
      * @param lastId the highest id of the preKeys in the bundle.
+     * @return the published bundle.
      * @throws InterruptedException if the test is interrupted.
      */
-    private void assertPublishedPreKeys(int firstId, int lastId) throws InterruptedException {
+    private String assertPublishedPreKeys(int firstId, int lastId) throws InterruptedException {
         String bundle = connection.publishedBundles.poll(30, TimeUnit.SECONDS);
         assertNotNull(bundle, "The bundle was not published");
         Set<Integer> ids = new HashSet<>();
@@ -728,6 +824,7 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
             ids.add(Integer.valueOf(matcher.group(1)));
         }
         assertEquals(IntStream.rangeClosed(firstId, lastId).boxed().collect(Collectors.toSet()), ids);
+        return bundle;
     }
 
     /**
