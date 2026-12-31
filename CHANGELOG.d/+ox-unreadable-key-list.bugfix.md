@@ -1,0 +1,1 @@
+`OpenPgpManager.announceSupportAndPublish()` no longer replaces the content of the PubSub node with the list of public OpenPGP keys if this is not a list. It throws a `PGPException` instead, or an `IllegalStateException` if the `OpenPgpInitializer` is disabled.

@@ -17,14 +17,12 @@
 package org.jivesoftware.smackx.ox;
 
 import static org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil.PEP_NODE_PUBLIC_KEYS;
-import static org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil.publishPublicKey;
 
 import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -301,16 +299,17 @@ public final class OpenPgpManager extends Manager {
      * @throws IOException IO is dangerous.
      * @throws InvalidAlgorithmParameterException if illegal algorithm parameters are used for key generation.
      * @throws SmackException.NotLoggedInException if we are not logged in.
-     * @throws PGPException if something goes wrong during key loading/generating
+     * @throws PGPException if something goes wrong during key loading/generating, or if the PubSub node for the list of our keys
+     *         contains something else, which is not replaced.
      */
-    @SuppressWarnings("JavaUtilDate")
     public void announceSupportAndPublish()
             throws NoSuchAlgorithmException, NoSuchProviderException, InterruptedException,
             PubSubException.NotALeafNodeException, XMPPException.XMPPErrorException,
             SmackException.NotConnectedException, SmackException.NoResponseException, IOException,
             InvalidAlgorithmParameterException, SmackException.NotLoggedInException, PGPException {
         // The application may replace the provider in the meantime. Do not use the keys of two different stores.
-        final OpenPgpStore store = getStoreOrThrow();
+        final OpenPgpProvider provider = this.provider;
+        final OpenPgpStore store = getStoreOrThrow(provider);
         final BareJid ourJid = getJidOrThrow();
         final OpenPgpSelf self = new OpenPgpSelf(ourJid, store);
 
@@ -320,8 +319,7 @@ public final class OpenPgpManager extends Manager {
             primaryFingerprint = generateAndImportKeyPair(store, ourJid);
         }
 
-        // Create <pubkey/> element
-        PubkeyElement pubkeyElement;
+        byte[] publicKey;
         try {
             OpenPgpV4Fingerprint mergedFingerprint;
             do {
@@ -337,13 +335,20 @@ public final class OpenPgpManager extends Manager {
                 LOGGER.warning("The OpenPGP key " + primaryFingerprint + " can not be used to sign");
             }
 
-            pubkeyElement = createPubkeyElement(store, ourJid, primaryFingerprint, new Date());
+            PGPPublicKeyRing publicKeys = store.getPublicKeyRing(ourJid, primaryFingerprint);
+            if (publicKeys == null) {
+                throw new MissingOpenPgpKeyException(ourJid, primaryFingerprint);
+            }
+            publicKey = publicKeys.getEncoded(true);
         } catch (MissingOpenPgpKeyException | MissingUserIdOnKeyException e) {
             throw new PGPException("Cannot publish our public key", e);
         }
 
-        // publish it
-        publishPublicKey(pepManager, pubkeyElement, primaryFingerprint);
+        try {
+            new OpenPgpKeyNodes(connection()).announce(provider, primaryFingerprint, publicKey);
+        } catch (OpenPgpException e) {
+            throw new PGPException("Cannot publish our public key", e);
+        }
 
         // Subscribe to public key changes. This also announces the required feature.
         pepManager.addPepEventListener(PEP_NODE_PUBLIC_KEYS, PublicKeysListElement.class, pepPublicKeyListElementListener);
@@ -956,43 +961,6 @@ public final class OpenPgpManager extends Manager {
     }
 
     /**
-     * Create a {@link PubkeyElement} which contains the OpenPGP public key of {@code owner} which belongs to
-     * the {@link OpenPgpV4Fingerprint} {@code fingerprint}.
-     *
-     * @param store the store with the public key
-     * @param owner owner of the public key
-     * @param fingerprint fingerprint of the key
-     * @param date date of creation of the element
-     * @return {@link PubkeyElement} containing the key
-     *
-     * @throws MissingOpenPgpKeyException if the public key notated by the fingerprint cannot be found
-     */
-    private static PubkeyElement createPubkeyElement(OpenPgpStore store,
-                                                     BareJid owner,
-                                                     OpenPgpV4Fingerprint fingerprint,
-                                                     Date date)
-            throws MissingOpenPgpKeyException, IOException, PGPException {
-        PGPPublicKeyRing ring = store.getPublicKeyRing(owner, fingerprint);
-        if (ring != null) {
-            byte[] keyBytes = ring.getEncoded(true);
-            return createPubkeyElement(keyBytes, date);
-        }
-        throw new MissingOpenPgpKeyException(owner, fingerprint);
-    }
-
-    /**
-     * Create a {@link PubkeyElement} which contains the given {@code date} base64 encoded.
-     *
-     * @param bytes byte representation of an OpenPGP public key
-     * @param date date of creation of the element
-     * @return {@link PubkeyElement} containing the key
-     */
-    private static PubkeyElement createPubkeyElement(byte[] bytes, Date date) {
-        String base64EncodedOpenPgpPubKey = Base64.encodeToString(bytes);
-        return new PubkeyElement(new PubkeyElement.PubkeyDataElement(base64EncodedOpenPgpPubKey), date);
-    }
-
-    /**
      * Add an {@link OpenPgpMessageFailedListener}. The listener gets notified about received OpenPGP messages which are not
      * accepted, for example because they can not be decrypted. Such messages are only logged if there is no listener.
      * <p>
@@ -1102,7 +1070,10 @@ public final class OpenPgpManager extends Manager {
      * @throws IllegalStateException if no {@link OpenPgpProvider} is set, or if it has no store.
      */
     private OpenPgpStore getStoreOrThrow() {
-        OpenPgpProvider provider = this.provider;
+        return getStoreOrThrow(provider);
+    }
+
+    private static OpenPgpStore getStoreOrThrow(OpenPgpProvider provider) {
         if (provider == null) {
             throw new IllegalStateException("No OpenPgpProvider set!");
         }

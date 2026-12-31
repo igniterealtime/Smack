@@ -16,8 +16,6 @@
  */
 package org.jivesoftware.smackx.ox.util;
 
-import java.util.Arrays;
-import java.util.Date;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -25,7 +23,6 @@ import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.packet.StanzaError;
-import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
@@ -33,7 +30,6 @@ import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.element.PubkeyElement;
 import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
-import org.jivesoftware.smackx.ox.internal.KeyRingMerger;
 import org.jivesoftware.smackx.ox.internal.PubSubNodes;
 import org.jivesoftware.smackx.pep.PepManager;
 import org.jivesoftware.smackx.pubsub.AccessModel;
@@ -102,104 +98,6 @@ public class OpenPgpPubSubUtil {
             throws XMPPException.XMPPErrorException, SmackException.NotConnectedException, InterruptedException,
             SmackException.NoResponseException {
         PubSubNodes.changeAccessModelIfNecessary(node, accessModel);
-    }
-
-    /**
-     * Publish the users OpenPGP public key to the public key node if necessary.
-     * Also announce the key to other users by updating the metadata node.
-     * <p>
-     * If the node contains another version of the key, then it is only replaced if the given version contains something new,
-     * for example a revocation or a later expiration date. In this case both versions are merged, so that a change made by
-     * another client is not reverted. However, the result only contains what is signed by the key itself, hence it lacks
-     * certifications made by others.
-     * </p>
-     * <p>
-     * The date in the metadata node only changes if the key was published, as it causes that the contacts fetch the key again.
-     * </p>
-     *
-     * @see <a href="https://xmpp.org/extensions/xep-0373.html#announcing-pubkey">XEP-0373 §4.1</a>
-     *
-     * @param pepManager The PEP manager.
-     * @param pubkeyElement {@link PubkeyElement} containing the public key
-     * @param fingerprint fingerprint of the public key
-     *
-     * @throws InterruptedException if the thread gets interrupted.
-     * @throws PubSubException.NotALeafNodeException if either the metadata node or the public key node is not a
-     *                                               {@link LeafNode}.
-     * @throws XMPPException.XMPPErrorException in case of an XMPP protocol error.
-     * @throws SmackException.NotConnectedException if we are not connected.
-     * @throws SmackException.NoResponseException if the server doesn't respond.
-     */
-    @SuppressWarnings("JavaUtilDate")
-    public static void publishPublicKey(PepManager pepManager, PubkeyElement pubkeyElement, OpenPgpV4Fingerprint fingerprint)
-            throws InterruptedException, PubSubException.NotALeafNodeException,
-            XMPPException.XMPPErrorException, SmackException.NotConnectedException, SmackException.NoResponseException {
-
-        String keyNodeName = PEP_NODE_PUBLIC_KEY(fingerprint);
-        PubSubManager pm = pepManager.getPepPubSubManager();
-
-        // Check if everything our version of the key contains is available at data node
-        // If not, publish key to data node
-        LeafNode keyNode = getOrCreateNode(pm, keyNodeName, AccessModel.open);
-        PubkeyElement publishedKey = PubSubNodes.getPayload(keyNode, PubkeyElement.class);
-        PubkeyElement changedKey = addChanges(publishedKey, pubkeyElement, fingerprint);
-        if (changedKey == null) {
-            LOGGER.log(Level.FINE, "Node " + keyNodeName + " already contains key. Skip.");
-        } else {
-            LOGGER.log(Level.FINE, "Node " + keyNodeName + " is empty or lacks changes of the key. Publish.");
-            keyNode.publish(new PayloadItem<>(changedKey));
-        }
-
-        // Fetch IDs from metadata node
-        LeafNode metadataNode = getOrCreateNode(pm, PEP_NODE_PUBLIC_KEYS, AccessModel.open);
-        PublicKeysListElement publishedList = PubSubNodes.getPayload(metadataNode, PublicKeysListElement.class);
-
-        PublicKeysListElement.Builder builder = publishedList != null ? publishedList.asBuilder() : PublicKeysListElement.builder();
-        if (publishedList != null) {
-            PublicKeysListElement.PubkeyMetadataElement publishedEntry = publishedList.getMetadata().get(fingerprint);
-            // The entry is older than the key if a previous attempt to publish both was aborted.
-            if (changedKey == null && publishedEntry != null
-                    && (publishedKey.getDate() == null || !publishedEntry.getDate().before(publishedKey.getDate()))) {
-                LOGGER.log(Level.FINE, "The key is already announced. Skip.");
-                return;
-            }
-        }
-
-        if (changedKey == null && publishedKey.getDate() != null && publishedKey.getDate().after(new Date())) {
-            // It was published by a client whose clock is ahead. The new entry would be older than the key again, and hence be
-            // replaced at each call. Fetch the key again, as another client may have changed it in the meantime.
-            publishedKey = PubSubNodes.getPayload(keyNode, PubkeyElement.class);
-            if (publishedKey != null) {
-                keyNode.publish(new PayloadItem<>(new PubkeyElement(publishedKey.getDataElement(), new Date())));
-            }
-        }
-        // All other entries of the list are kept.
-        builder.removeMetadata(fingerprint);
-        builder.addMetadata(new PublicKeysListElement.PubkeyMetadataElement(fingerprint, new Date()));
-
-        // Publish IDs to metadata node
-        metadataNode.publish(new PayloadItem<>(builder.build()));
-    }
-
-    /**
-     * Add the changes of our key to the published version.
-     *
-     * @param publishedKey the published version, may be <code>null</code>.
-     * @param key our version.
-     * @param fingerprint the fingerprint of the key.
-     * @return the version that has to be published, or <code>null</code> if there is nothing to add.
-     */
-    private static PubkeyElement addChanges(PubkeyElement publishedKey, PubkeyElement key, OpenPgpV4Fingerprint fingerprint) {
-        byte[] publishedBytes = publishedKey != null ? Base64.decode(publishedKey.getDataElement().getB64Data()) : null;
-        if (publishedBytes == null) {
-            return key;
-        }
-        byte[] ownBytes = Base64.decode(key.getDataElement().getB64Data());
-        byte[] merged = KeyRingMerger.mergeOwnKey(fingerprint, ownBytes, publishedBytes);
-        if (Arrays.equals(merged, publishedBytes)) {
-            return null;
-        }
-        return new PubkeyElement(new PubkeyElement.PubkeyDataElement(Base64.encodeToString(merged)), key.getDate());
     }
 
     /**
@@ -342,17 +240,15 @@ public class OpenPgpPubSubUtil {
             throw new SmackException.FeatureNotSupportedException("http://jabber.org/protocol/pubsub#access-whitelist");
         }
         PubSubManager pm = PepManager.getInstanceFor(connection).getPepPubSubManager();
-        LeafNode secretKeyNode = getOrCreateNode(pm, PEP_NODE_SECRET_KEY, AccessModel.whitelist);
+        LeafNode secretKeyNode = getOrCreatePrivateSecretKeyNode(pm);
 
         secretKeyNode.publish(new PayloadItem<>(element));
     }
 
     /**
-     * Get one of our nodes, and ensure that it exists and has the given access model.
+     * Get the private backup node, and ensure that it exists and has the whitelist access model.
      *
      * @param pm the PubSub manager of our PEP service.
-     * @param nodeName the name of the node.
-     * @param accessModel the access model.
      * @return the node.
      *
      * @throws InterruptedException if the thread gets interrupted.
@@ -361,20 +257,19 @@ public class OpenPgpPubSubUtil {
      * @throws SmackException.NotConnectedException if we are not connected.
      * @throws SmackException.NoResponseException if the server doesn't respond.
      */
-    private static LeafNode getOrCreateNode(PubSubManager pm, String nodeName, AccessModel accessModel)
+    private static LeafNode getOrCreatePrivateSecretKeyNode(PubSubManager pm)
             throws InterruptedException, PubSubException.NotALeafNodeException, XMPPException.XMPPErrorException,
             SmackException.NotConnectedException, SmackException.NoResponseException {
-        boolean isSecretKeyNode = PEP_NODE_SECRET_KEY.equals(nodeName);
-        LeafNode node = isSecretKeyNode ? getOrCreateSecretKeyNode(pm) : pm.getOrCreateLeafNode(nodeName);
+        LeafNode node = getOrCreateSecretKeyNode(pm);
         try {
-            changeAccessModelIfNecessary(node, accessModel);
+            changeAccessModelIfNecessary(node, AccessModel.whitelist);
         } catch (XMPPException.XMPPErrorException e) {
             if (e.getStanzaError().getCondition() != StanzaError.Condition.item_not_found) {
                 throw e;
             }
             // The PubSubManager still knew a node that was deleted by another client. Now it looks the node up again.
-            node = isSecretKeyNode ? getOrCreateSecretKeyNode(pm) : pm.getOrCreateLeafNode(nodeName);
-            changeAccessModelIfNecessary(node, accessModel);
+            node = getOrCreateSecretKeyNode(pm);
+            changeAccessModelIfNecessary(node, AccessModel.whitelist);
         }
         return node;
     }
