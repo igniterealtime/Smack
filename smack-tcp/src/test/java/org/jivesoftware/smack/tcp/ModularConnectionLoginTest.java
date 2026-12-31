@@ -25,6 +25,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -54,6 +55,7 @@ import org.jivesoftware.smack.fast.FastModuleDescriptor;
 import org.jivesoftware.smack.fast.FastToken;
 import org.jivesoftware.smack.sasl.SASLErrorException;
 import org.jivesoftware.smack.sasl.core.SASLAnonymous;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2ModuleDescriptor;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
 import org.junit.jupiter.api.Test;
@@ -432,11 +434,39 @@ public class ModularConnectionLoginTest extends SmackTestSuite {
     @ValueSource(booleans = { false, true })
     public void fastIsNotUsedWithoutUsername(boolean tokenStored) throws IOException, SmackException, XMPPException,
                     InterruptedException, ExecutionException, TimeoutException {
+        testFastIsNotUsed(ModularXmppClientToServerConnectionConfiguration.builder().allowEmptyOrNullUsernames(),
+                        tokenStored);
+    }
+
+    /**
+     * Clients that use FAST must provide a user-agent with an id (XEP-0484 § 4.1).
+     *
+     * @param tokenStored if there is already a token.
+     * @throws IOException if an I/O error occurs.
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws XMPPException if an XMPP protocol error was received.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws ExecutionException if the scripted server failed.
+     * @throws TimeoutException if the scripted server did not finish in time.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    public void fastIsNotUsedWithoutUserAgentId(boolean tokenStored) throws IOException, SmackException, XMPPException,
+                    InterruptedException, ExecutionException, TimeoutException {
+        testFastIsNotUsed(ModularXmppClientToServerConnectionConfiguration.builder()
+                        .setUsernameAndPassword("alice", "secret")
+                        .with(Sasl2ModuleDescriptor.Builder.class)
+                        .setUserAgent((UUID) null, "Test", null)
+                        .buildModule(), tokenStored);
+    }
+
+    private static void testFastIsNotUsed(ModularXmppClientToServerConnectionConfiguration.Builder builder,
+                    boolean tokenStored) throws IOException, SmackException, XMPPException, InterruptedException,
+                    ExecutionException, TimeoutException {
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             ModularXmppClientToServerConnection connection = createConnection(
-                            ModularXmppClientToServerConnectionConfiguration.builder()
+                            builder
                                             .setXmppDomain("example.org")
-                                            .allowEmptyOrNullUsernames()
                                             .addEnabledSaslMechanism(Arrays.asList("ANONYMOUS", FAST_MECHANISM))
                                             .setHostAddress(serverSocket.getInetAddress())
                                             .setPort(serverSocket.getLocalPort())

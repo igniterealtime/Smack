@@ -44,8 +44,10 @@ import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication.Sasl2AuthenticationResult;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2AuthenticationHook;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Fallback;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2Module;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Module.Sasl2AuthStateDescriptor;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Module.Sasl2InitStateDescriptor;
+import org.jivesoftware.smack.sasl.sasl2.Sasl2ModuleDescriptor;
 import org.jivesoftware.smack.sasl.sasl2.internal.Sasl2AuthenticationContext;
 import org.jivesoftware.smack.util.StringUtils;
 
@@ -407,6 +409,13 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
             // The SASL-HT mechanisms require the username, as the server uses it to look up the token.
             if (StringUtils.isNullOrEmpty(walkStateGraphContext.getLoginContext().username)) {
                 return new StateTransitionResult.TransitionImpossibleReason("FAST requires a username, but none was provided");
+            }
+
+            // The client must identify itself, as tokens are issued per client, see XEP-0484 § 4.1. Note that there is always a
+            // SASL2 module, as this state can only be reached via one of its states.
+            Sasl2Module sasl2Module = connectionInternal.connection.getConnectionModuleFor(Sasl2ModuleDescriptor.class);
+            if (sasl2Module.getUserAgent().getId() == null) {
+                return new StateTransitionResult.TransitionImpossibleReason("FAST requires a SASL2 user-agent with an id");
             }
 
             Sasl2Feature sasl2Feature = connectionInternal.connection.getFeature(Sasl2Feature.class);
