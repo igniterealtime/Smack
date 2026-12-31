@@ -172,6 +172,35 @@ public final class OmemoConfiguration {
         return MAX_NUMBER_OF_STORED_SIGNED_PREKEYS;
     }
 
+    private static int KEEP_USED_PREKEYS_FOR_HOURS = 24;
+
+    /**
+     * Set the time in hours for which a preKey is kept after it was used and replaced in our published bundle. Another
+     * device may have used the same preKey for a message that did not arrive yet, or that is still in the archive of the
+     * server. Such a message can not be decrypted without the preKey.
+     * <p>
+     * Used preKeys are only kept in memory. A greater value means that fewer messages are lost, but weakens forward
+     * secrecy for the first messages of a session.
+     * </p>
+     *
+     * @param hours hours for which used preKeys are kept, or 0 to delete them at once.
+     */
+    public static void setKeepUsedPreKeysForHours(int hours) {
+        if (hours < 0) {
+            throw new IllegalArgumentException("Hours must not be negative.");
+        }
+        KEEP_USED_PREKEYS_FOR_HOURS = hours;
+    }
+
+    /**
+     * Get the time in hours for which a preKey is kept after it was used and replaced in our published bundle.
+     *
+     * @return hours for which used preKeys are kept, or 0 if they are deleted at once.
+     */
+    public static int getKeepUsedPreKeysForHours() {
+        return KEEP_USED_PREKEYS_FOR_HOURS;
+    }
+
     /**
      * Add a plaintext body hint about omemo encryption to the message.
      */

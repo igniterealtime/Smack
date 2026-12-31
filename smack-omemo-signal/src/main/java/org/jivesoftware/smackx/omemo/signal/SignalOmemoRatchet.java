@@ -21,9 +21,12 @@
 package org.jivesoftware.smackx.omemo.signal;
 
 import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smackx.omemo.OmemoConfiguration;
 import org.jivesoftware.smackx.omemo.OmemoManager;
 import org.jivesoftware.smackx.omemo.OmemoRatchet;
 import org.jivesoftware.smackx.omemo.OmemoStore;
@@ -97,6 +100,17 @@ public class SignalOmemoRatchet
                         store.keyUtil().getFingerprintOfIdentityKey(messageIdentityKey));
             }
 
+            int preKeyId = preKeyMessage.getPreKeyId().get();
+            byte[] ratchetKey = preKeyMessage.getWhisperMessage().getSenderRatchetKey().serialize();
+            boolean newSession = !storeConnector.loadSession(SignalOmemoStoreConnector.asAddress(sender))
+                    .hasSessionState(preKeyMessage.getMessageVersion(), preKeyMessage.getBaseKey().serialize());
+            UsedPreKeys usedPreKeys = storeConnector.getUsedPreKeys();
+            if (newSession && usedPreKeys.isRepetition(preKeyId, ratchetKey, sender, previousIdentityKey != null)) {
+                // libsignal only detects this within a session, and relies on the preKey being deleted otherwise.
+                throw new NoRawSessionException(sender,
+                        new InvalidKeyIdException("PreKey " + preKeyId + " was already used for this session"));
+            }
+
             try {
                 decryptedKey = cipher.decrypt(preKeyMessage);
             }
@@ -113,6 +127,10 @@ public class SignalOmemoRatchet
                 LOGGER.log(Level.INFO, "Decryption of PreKeyMessage from " + sender +
                         " failed, since the message has been decrypted before.");
                 return null;
+            }
+
+            if (newSession) {
+                usedPreKeys.addSession(preKeyId, ratchetKey, sender, previousIdentityKey != null);
             }
 
         } catch (InvalidVersionException | InvalidMessageException noPreKeyMessage) {
@@ -153,6 +171,17 @@ public class SignalOmemoRatchet
                 OmemoElement.TYPE_OMEMO_PREKEY_MESSAGE : OmemoElement.TYPE_OMEMO_MESSAGE;
 
         return new CiphertextTuple(ciphertextMessage.serialize(), type);
+    }
+
+    @Override
+    protected void onBundlePublished(Map<Integer, byte[]> publishedPreKeys) {
+        storeConnector.getUsedPreKeys().onBundlePublished(publishedPreKeys,
+                TimeUnit.HOURS.toMillis(OmemoConfiguration.getKeepUsedPreKeysForHours()));
+    }
+
+    @Override
+    protected void removeExpiredPreKeys() {
+        storeConnector.getUsedPreKeys().removeExpired();
     }
 
     private SessionCipher getCipher(OmemoDevice device) {

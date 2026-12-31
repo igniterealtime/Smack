@@ -74,6 +74,19 @@ public class OmemoConfigurationTest {
             // Expected
         }
 
+        // Keep used preKeys
+        assertEquals(24, OmemoConfiguration.getKeepUsedPreKeysForHours());
+        OmemoConfiguration.setKeepUsedPreKeysForHours(0);
+        assertEquals(0, OmemoConfiguration.getKeepUsedPreKeysForHours());
+        OmemoConfiguration.setKeepUsedPreKeysForHours(24);
+        assertEquals(24, OmemoConfiguration.getKeepUsedPreKeysForHours());
+        try {
+            OmemoConfiguration.setKeepUsedPreKeysForHours(-1);
+            TestCase.fail("OmemoConfiguration.setKeepUsedPreKeysForHours should not accept values < 0");
+        } catch (IllegalArgumentException e) {
+            // Expected
+        }
+
         // Repair broken sessions
         OmemoConfiguration.setRepairBrokenSessionsWithPrekeyMessages(false);
         assertFalse(OmemoConfiguration.getRepairBrokenSessionsWithPreKeyMessages());

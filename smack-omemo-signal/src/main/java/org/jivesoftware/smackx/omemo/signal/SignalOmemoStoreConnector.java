@@ -27,6 +27,7 @@ import java.util.TreeMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smackx.omemo.OmemoConfiguration;
 import org.jivesoftware.smackx.omemo.OmemoManager;
 import org.jivesoftware.smackx.omemo.OmemoStore;
 import org.jivesoftware.smackx.omemo.exceptions.CorruptedOmemoKeyException;
@@ -64,6 +65,7 @@ public class SignalOmemoStoreConnector
             SignalProtocolAddress, ECPublicKey, PreKeyBundle, SessionCipher>
             omemoStore;
     private final OmemoManager omemoManager;
+    private final UsedPreKeys usedPreKeys = new UsedPreKeys(System::currentTimeMillis);
 
     public SignalOmemoStoreConnector(OmemoManager omemoManager, OmemoStore<IdentityKeyPair,
             IdentityKey, PreKeyRecord, SignedPreKeyRecord, SessionRecord, SignalProtocolAddress, ECPublicKey,
@@ -143,6 +145,9 @@ public class SignalOmemoStoreConnector
         PreKeyRecord preKey;
         try {
             preKey = omemoStore.loadOmemoPreKey(getOurDevice(), i);
+            if (preKey == null) {
+                preKey = usedPreKeys.get(getIdentityKeyPair().getPublicKey(), i);
+            }
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
@@ -176,6 +181,15 @@ public class SignalOmemoStoreConnector
     public void removePreKey(int i) {
         OmemoDevice ourDevice = getOurDevice();
         try {
+            PreKeyRecord preKey = omemoStore.loadOmemoPreKey(ourDevice, i);
+            if (preKey == null) {
+                // It was used and removed before.
+                return;
+            }
+            if (OmemoConfiguration.getKeepUsedPreKeysForHours() > 0) {
+                usedPreKeys.add(getIdentityKeyPair().getPublicKey(), preKey);
+            }
+
             // New preKeys are numbered after the highest existing one. So that one needs a successor before it is removed,
             // as its id would be used again otherwise.
             TreeMap<Integer, PreKeyRecord> preKeys = omemoStore.loadOmemoPreKeys(ourDevice);
@@ -186,6 +200,10 @@ public class SignalOmemoStoreConnector
             LOGGER.log(Level.SEVERE, "Could not store a new preKey", e);
         }
         omemoStore.removeOmemoPreKey(ourDevice, i);
+    }
+
+    UsedPreKeys getUsedPreKeys() {
+        return usedPreKeys;
     }
 
     @Override

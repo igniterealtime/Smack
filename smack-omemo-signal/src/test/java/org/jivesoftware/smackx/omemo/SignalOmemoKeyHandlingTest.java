@@ -76,6 +76,7 @@ import org.jivesoftware.smackx.omemo.element.OmemoHeaderElement_VAxolotl;
 import org.jivesoftware.smackx.omemo.element.OmemoKeyElement;
 import org.jivesoftware.smackx.omemo.exceptions.CorruptedOmemoKeyException;
 import org.jivesoftware.smackx.omemo.exceptions.CryptoFailedException;
+import org.jivesoftware.smackx.omemo.exceptions.NoIdentityKeyException;
 import org.jivesoftware.smackx.omemo.exceptions.NoRawSessionException;
 import org.jivesoftware.smackx.omemo.internal.OmemoDevice;
 import org.jivesoftware.smackx.omemo.signal.SignalCachingOmemoStore;
@@ -104,6 +105,7 @@ import org.whispersystems.libsignal.LegacyMessageException;
 import org.whispersystems.libsignal.SessionBuilder;
 import org.whispersystems.libsignal.SessionCipher;
 import org.whispersystems.libsignal.UntrustedIdentityException;
+import org.whispersystems.libsignal.ecc.Curve;
 import org.whispersystems.libsignal.protocol.PreKeySignalMessage;
 import org.whispersystems.libsignal.protocol.SignalMessage;
 import org.whispersystems.libsignal.state.PreKeyRecord;
@@ -120,6 +122,7 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
     private static final SignalOmemoKeyUtil KEY_UTIL = new SignalOmemoKeyUtil();
 
     private final Peer alice = new Peer(JidTestUtil.BARE_JID_1);
+    private final Peer bob = new Peer(JidTestUtil.BARE_JID_2);
 
     @TempDir
     Path directory;
@@ -343,6 +346,150 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
         store().purgeOwnDeviceKeys(manager.getOwnDevice());
         OmemoService.getInstance().publishOutdatedBundle(manager);
         assertTrue(connection.publishedBundles.isEmpty());
+    }
+
+    @Test
+    public void preKeyCanBeUsedByTwoDevices() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InterruptedException {
+        alice.startSession(1);
+        bob.startSession(1);
+        assertDecrypted(alice.createMessage(alice.encrypt()), bob.createMessage(bob.encrypt()));
+        assertPublishedPreKeys(2, 101);
+
+        // The preKey is still kept for another result, or another kind of messages.
+        alice.startSession(2);
+        bob.startSession(2);
+        assertDecrypted(alice.createMessage(alice.encrypt()));
+        assertDecrypted(bob.createMessage(bob.encrypt()));
+
+        alice.startSession(3);
+        bob.startSession(3);
+        alice.assertDecrypted(alice.encrypt());
+        assertDecrypted(bob.createMessage(bob.encrypt()));
+
+        alice.assertDecrypted(alice.encrypt());
+        bob.assertDecrypted(bob.encrypt());
+        assertFalse(hasPreKey(1));
+    }
+
+    @Test
+    public void usingAllPreKeysDoesNotAffectOtherDevices() throws SmackException, IOException, CorruptedOmemoKeyException {
+        Message[] messages = new Message[OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE + 1];
+        for (int i = 1; i < messages.length; i++) {
+            alice.startSession(i);
+            messages[i - 1] = alice.createMessage(alice.encrypt());
+        }
+        bob.startSession(42);
+        messages[messages.length - 1] = bob.createMessage(bob.encrypt());
+
+        assertDecrypted(messages);
+    }
+
+    @Test
+    public void usedPreKeyIsNotKeptIfDisabled() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException {
+        alice.startSession(1);
+        bob.startSession(1);
+        int hours = OmemoConfiguration.getKeepUsedPreKeysForHours();
+        OmemoConfiguration.setKeepUsedPreKeysForHours(0);
+        try {
+            alice.assertDecrypted(alice.encrypt());
+            assertThrows(NoRawSessionException.class, () -> bob.decrypt(bob.encrypt()));
+        } finally {
+            OmemoConfiguration.setKeepUsedPreKeysForHours(hours);
+        }
+    }
+
+    @Test
+    public void usedPreKeyExpiresAfterBundleWasPublished() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InterruptedException {
+        Peer carol = new Peer(JidTestUtil.BARE_JID_2);
+        alice.startSession(1);
+        bob.startSession(1);
+        carol.startSession(1);
+        connection.rejectPublication = true;
+        alice.assertDecrypted(alice.encrypt());
+        assertPublishedPreKeys(2, 101);
+        int hours = OmemoConfiguration.getKeepUsedPreKeysForHours();
+        // Applies as soon as the bundle is published.
+        OmemoConfiguration.setKeepUsedPreKeysForHours(0);
+        try {
+            bob.assertDecrypted(bob.encrypt());
+
+            connection.rejectPublication = false;
+            OmemoService.getInstance().publishOutdatedBundle(manager);
+            assertPublishedPreKeys(2, 101);
+            SignalOmemoStoreConnector connector = Whitebox.getInternalState(OmemoService.getInstance().getOmemoRatchet(manager),
+                            "storeConnector", SignalOmemoStoreConnector.class);
+            Object usedPreKeys = Whitebox.getInternalState(connector, "usedPreKeys", Object.class);
+            assertTrue(Whitebox.getInternalState(usedPreKeys, "preKeys", Map.class).isEmpty());
+            assertThrows(NoRawSessionException.class, () -> carol.decrypt(carol.encrypt()));
+        } finally {
+            OmemoConfiguration.setKeepUsedPreKeysForHours(hours);
+        }
+    }
+
+    @Test
+    public void messageCanNotBeRepeated() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InvalidMessageException, InvalidVersionException,
+            LegacyMessageException, InvalidKeyException {
+        alice.startSession(1);
+        byte[] original = alice.encrypt();
+        alice.assertDecrypted(original);
+        assertThrows(CryptoFailedException.class, () -> alice.decrypt(original));
+
+        // The base key is not authenticated, and there is another encoding that is equivalent.
+        PreKeySignalMessage message = new PreKeySignalMessage(original);
+        byte[] baseKey = message.getBaseKey().serialize();
+        baseKey[baseKey.length - 1] ^= (byte) 0x80;
+        byte[] modified = new PreKeySignalMessage(message.getMessageVersion(), message.getRegistrationId(),
+                message.getPreKeyId(), message.getSignedPreKeyId(), Curve.decodePoint(baseKey, 0), message.getIdentityKey(),
+                message.getWhisperMessage()).serialize();
+        assertThrows(NoRawSessionException.class, () -> alice.decrypt(modified));
+
+        // Neither is the device id.
+        for (byte[] copy : Arrays.asList(original, modified)) {
+            OmemoElement element = bob.createElement(copy);
+            assertThrows(NoRawSessionException.class, () -> manager.decrypt(alice.device.getJid(), element));
+            assertThrows(NoRawSessionException.class, () -> manager.decrypt(bob.device.getJid(), element));
+        }
+    }
+
+    @Test
+    public void messageCanNotBeRepeatedByPreparedDevice() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, NoIdentityKeyException, InvalidMessageException,
+            InvalidVersionException, LegacyMessageException, InvalidKeyException {
+        alice.startSession(1);
+        alice.assertDecrypted(alice.encrypt());
+        alice.startSession(2);
+        byte[] original = alice.encrypt();
+        alice.assertDecrypted(original);
+
+        // This message is rejected, but causes the identity key of alice to be stored for the device of bob.
+        PreKeySignalMessage message = new PreKeySignalMessage(original);
+        bob.startSession(3);
+        SignalMessage otherMessage = new PreKeySignalMessage(bob.encrypt()).getWhisperMessage();
+        byte[] forged = new PreKeySignalMessage(message.getMessageVersion(), message.getRegistrationId(),
+                message.getPreKeyId(), message.getSignedPreKeyId(), message.getBaseKey(), message.getIdentityKey(),
+                otherMessage).serialize();
+        assertThrows(NoRawSessionException.class, () -> bob.decrypt(forged));
+        assertEquals(store().getFingerprint(manager.getOwnDevice(), alice.device),
+                store().getFingerprint(manager.getOwnDevice(), bob.device));
+
+        OmemoElement element = bob.createElement(original);
+        assertThrows(NoRawSessionException.class, () -> manager.decrypt(bob.device.getJid(), element));
+    }
+
+    @Test
+    public void copyFromOtherSenderDoesNotAffectOriginal() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException {
+        alice.startSession(1);
+        alice.assertDecrypted(alice.encrypt());
+
+        alice.startSession(2);
+        byte[] message = alice.encrypt();
+        manager.decrypt(bob.device.getJid(), bob.createElement(message));
+        alice.assertDecrypted(message);
     }
 
     @Test

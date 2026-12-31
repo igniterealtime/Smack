@@ -113,7 +113,6 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
     private static OmemoService<?, ?, ?, ?, ?, ?, ?, ?, ?> INSTANCE;
 
     private OmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_Addr, T_ECPub, T_Bundle, T_Ciph> omemoStore;
-    private final HashMap<OmemoManager, OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_Addr, T_ECPub, T_Bundle, T_Ciph>> omemoRatchets = new HashMap<>();
 
     protected OmemoService() {
 
@@ -214,15 +213,14 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      * @param manager OmemoManager we want to have the ratchet for.
      * @return OmemoRatchet instance
      */
+    @SuppressWarnings("unchecked")
     protected OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_Addr, T_ECPub, T_Bundle, T_Ciph>
     getOmemoRatchet(OmemoManager manager) {
-        OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_Addr, T_ECPub, T_Bundle, T_Ciph>
-                omemoRatchet = omemoRatchets.get(manager);
-        if (omemoRatchet == null) {
-            omemoRatchet = instantiateOmemoRatchet(manager, omemoStore);
-            omemoRatchets.put(manager, omemoRatchet);
+        if (manager.ratchet == null) {
+            registerRatchetForManager(manager);
         }
-        return omemoRatchet;
+        return (OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_Addr, T_ECPub, T_Bundle, T_Ciph>)
+                manager.ratchet;
     }
 
     /**
@@ -231,7 +229,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      * @param manager manager.
      */
     void registerRatchetForManager(OmemoManager manager) {
-        omemoRatchets.put(manager, instantiateOmemoRatchet(manager, getOmemoStoreBackend()));
+        manager.ratchet = instantiateOmemoRatchet(manager, getOmemoStoreBackend());
     }
 
     /**
@@ -652,7 +650,18 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             OmemoDevice userDevice = manager.getOwnDevice();
             OmemoBundleElement bundle = getOmemoStoreBackend().packOmemoBundle(userDevice);
             publishBundle(manager.getConnection(), userDevice, bundle);
-            manager.bundleState.setPublished(getOmemoStoreBackend().getFingerprint(userDevice), bundle.getPreKeys().keySet(), bundle.getSignedPreKeyId());
+            manager.bundleState.setPublished(getOmemoStoreBackend().getFingerprint(userDevice), bundle.getPreKeys().keySet(),
+                    bundle.getSignedPreKeyId());
+            getOmemoRatchet(manager).onBundlePublished(bundle.getPreKeys());
+            // They expire at once if they are not to be kept any more.
+            getOmemoRatchet(manager).removeExpiredPreKeys();
+            manager.scheduleRemovalOfExpiredPreKeys();
+        }
+    }
+
+    void removeExpiredPreKeys(OmemoManager manager) {
+        synchronized (manager) {
+            getOmemoRatchet(manager).removeExpiredPreKeys();
         }
     }
 

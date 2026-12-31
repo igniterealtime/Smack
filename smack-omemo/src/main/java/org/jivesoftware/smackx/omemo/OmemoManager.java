@@ -19,6 +19,7 @@ package org.jivesoftware.smackx.omemo;
 import static org.jivesoftware.smackx.omemo.util.OmemoConstants.OMEMO_NAMESPACE_V_AXOLOTL;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -136,6 +137,11 @@ public final class OmemoManager extends Manager {
     private Integer deviceId;
 
     final OmemoBundleState bundleState = new OmemoBundleState();
+
+    /**
+     * This belongs to the {@link OmemoService}. It is stored here, so that it is garbage collected together with this manager.
+     */
+    OmemoRatchet<?, ?, ?, ?, ?, ?, ?, ?, ?> ratchet;
 
     /**
      * Private constructor.
@@ -936,6 +942,24 @@ public final class OmemoManager extends Manager {
                 LOGGER.log(Level.SEVERE, "Exception in background action", e);
             }
         }, delayMillis, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Remove the used preKeys as soon as they expire, even if no more messages are received.
+     */
+    void scheduleRemovalOfExpiredPreKeys() {
+        int hours = OmemoConfiguration.getKeepUsedPreKeysForHours();
+        if (hours == 0) {
+            return;
+        }
+        // Do not prevent the manager, and hence the connection, from being garbage collected in the meantime.
+        WeakReference<OmemoManager> reference = new WeakReference<>(this);
+        runInBackground(() -> {
+            OmemoManager manager = reference.get();
+            if (manager != null) {
+                manager.getOmemoService().removeExpiredPreKeys(manager);
+            }
+        }, TimeUnit.HOURS.toMillis(hours));
     }
 
     /**

@@ -22,6 +22,7 @@ import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -83,6 +84,29 @@ public abstract class OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      * @return encrypted message key.
      */
     public abstract CiphertextTuple doubleRatchetEncrypt(OmemoDevice recipient, byte[] messageKey);
+
+    /**
+     * Called after a bundle with our current keys was published, while the monitor of the OmemoManager is held.
+     * <p>
+     * PreKeys that were used before can no longer be fetched from now on, unless they are still part of the bundle because
+     * they could not be deleted. A ratchet that keeps them for a while, see
+     * {@link OmemoConfiguration#getKeepUsedPreKeysForHours()}, has to count from here. The default implementation does
+     * nothing.
+     * </p>
+     *
+     * @param publishedPreKeys the public preKeys in the bundle, by their id.
+     */
+    protected void onBundlePublished(Map<Integer, byte[]> publishedPreKeys) {
+    }
+
+    /**
+     * Called when used preKeys may have expired, while the monitor of the OmemoManager is held. The default
+     * implementation does nothing.
+     *
+     * @see #onBundlePublished(Map)
+     */
+    protected void removeExpiredPreKeys() {
+    }
 
     /**
      * Try to decrypt the transported message key using the double ratchet session.
