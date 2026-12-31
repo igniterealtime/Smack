@@ -49,7 +49,7 @@ public final class OpenPgpSignatureInfo {
 
     /**
      * Get the fingerprint of the primary key of the certificate. This is the one that identifies the key of a contact, for
-     * example in {@link OpenPgpContact#getTrust(OpenPgpFingerprint)}.
+     * example in the list of public keys of XEP-0373 § 4.2.
      *
      * @return the fingerprint.
      */

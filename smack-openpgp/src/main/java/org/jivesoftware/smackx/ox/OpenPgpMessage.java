@@ -122,8 +122,8 @@ public class OpenPgpMessage {
     }
 
     /**
-     * Get the signatures which are valid and were made by a key of the sender. This does not mean that the key is trusted, see
-     * {@link OpenPgpContact#distrust(OpenPgpFingerprint)}.
+     * Get the signatures which are valid and were made by a key of the sender. This does not mean that the user trusts the
+     * key.
      *
      * @return an unmodifiable list of the signatures, empty if there is none.
      */
