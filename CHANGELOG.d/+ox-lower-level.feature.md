@@ -1,0 +1,1 @@
+Add `OpenPgpContentProcessor`, which opens and creates single OpenPGP messages when the application asks for it. Unlike `OpenPgpManager`, it has no listener, queue or thread. It checks everything that XEP-0373 requires, and an `OpenPgpMessageRejectedException` tells the reason if a message must not be used.

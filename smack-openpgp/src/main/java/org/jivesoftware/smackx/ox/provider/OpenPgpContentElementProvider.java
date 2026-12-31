@@ -232,8 +232,9 @@ public abstract class OpenPgpContentElementProvider<O extends OpenPgpContentElem
                 if (provider != null) {
                     payload.add(provider.parse(parser));
                 } else {
-                    // Not logged at a higher level, as the sender chooses the number of those elements.
-                    LOGGER.log(Level.FINE, "No provider found for " + name + " " + namespace);
+                    // Not logged at a higher level, as the sender chooses the number of those elements. The name is not logged, as
+                    // it is part of the encrypted content.
+                    LOGGER.log(Level.FINE, "Ignoring an element of the payload, as there is no provider for it");
                     ParserUtils.forwardToEndTagOfDepth(parser, payloadDepth + 1);
                 }
             } else if (event == XmlPullParser.Event.END_ELEMENT && parser.getDepth() == payloadDepth) {
