@@ -122,11 +122,11 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
         return 0L;
     }
 
-    public boolean isInvalidateToken() {
+    public synchronized boolean isInvalidateToken() {
         return invalidateToken;
     }
 
-    public void setInvalidateToken(boolean invalidateToken) {
+    public synchronized void setInvalidateToken(boolean invalidateToken) {
         this.invalidateToken = invalidateToken;
     }
 
@@ -143,14 +143,29 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
     }
 
     boolean hasUsableToken(Sasl2Feature sasl2Feature) {
-        if (fastToken == null || fastToken.isExpired() || !sasl2Feature.isMechanismAvailable(fastToken.getMechanism())) {
-            return false;
+        return getUsableToken(sasl2Feature) != null;
+    }
+
+    /**
+     * Get the stored token if it can be used for the authentication. Note that the application may change or delete the
+     * stored token at any time. Hence callers must only use the returned token, and not the stored one.
+     *
+     * @param sasl2Feature the announced SASL2 stream feature.
+     * @return the usable token or <code>null</code>.
+     */
+    private FastToken getUsableToken(Sasl2Feature sasl2Feature) {
+        FastToken token = getFastToken();
+        if (token == null || token.isExpired() || !sasl2Feature.isMechanismAvailable(token.getMechanism())) {
+            return null;
         }
-        SASLMechanism mech = SASLAuthentication.getRegisteredSASLMechanism(fastToken.getMechanism());
-        if (!(mech instanceof SaslHtMechanism)) {
-            return false;
+        SASLMechanism mechanism = SASLAuthentication.getRegisteredSASLMechanism(token.getMechanism());
+        if (!(mechanism instanceof SaslHtMechanism)) {
+            return null;
         }
-        return getConfigurationSkipReason(mech) == null && getSkipReasonInternal(mech) == null;
+        if (getConfigurationSkipReason(mechanism) != null || getSkipReasonInternal(mechanism, token) != null) {
+            return null;
+        }
+        return token;
     }
 
     /**
@@ -166,7 +181,7 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
         return SASLAuthentication.getSkipReason(mechanism, configuration.getAuthzid(), configuration);
     }
 
-    private String getSkipReasonInternal(SASLMechanism mechanism) {
+    private String getSkipReasonInternal(SASLMechanism mechanism, FastToken tokenToUse) {
         if (!(mechanism instanceof SaslHtMechanism)) {
             return null;
         }
@@ -177,7 +192,6 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
 
         SaslHtMechanism htMechanism = (SaslHtMechanism) mechanism;
         String tokenStr = htMechanism.getToken();
-        FastToken tokenToUse = this.fastToken;
 
         if (tokenToUse == null && tokenStr == null) {
             return "no FAST token stored in FastModule";
@@ -246,18 +260,19 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
     private final class FastAuthenticationHook implements Sasl2AuthenticationHook {
         @Override
         public String getSkipReason(SASLMechanism mechanism, Sasl2Feature sasl2Feature, ConnectionConfiguration configuration) {
-            if (hasUsableToken(sasl2Feature)) {
-                if (!mechanism.getName().equals(fastToken.getMechanism())) {
-                    return "FAST token is present for " + fastToken.getMechanism() + "; skipping " + mechanism.getName();
-                }
+            FastToken usableToken = getUsableToken(sasl2Feature);
+            if (usableToken != null && !mechanism.getName().equals(usableToken.getMechanism())) {
+                return "FAST token is present for " + usableToken.getMechanism() + "; skipping " + mechanism.getName();
             }
-            return getSkipReasonInternal(mechanism);
+            return getSkipReasonInternal(mechanism, getFastToken());
         }
 
         @Override
         public boolean providesTokenFor(SASLMechanism mechanism, Sasl2Feature sasl2Feature) {
-            // See prepareSelectedMechanism() below.
-            return enabled && mechanism instanceof SaslTokenMechanism && fastToken != null;
+            // See prepareSelectedMechanism() below. Note that the mechanism is potentially a token mechanism which is not
+            // related to FAST.
+            FastToken usableToken = getUsableToken(sasl2Feature);
+            return usableToken != null && mechanism.getName().equals(usableToken.getMechanism());
         }
 
         @Override
@@ -267,8 +282,11 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
             }
             if (mechanism instanceof SaslTokenMechanism) {
                 SaslTokenMechanism tokenMech = (SaslTokenMechanism) mechanism;
-                if (tokenMech.getToken() == null && fastToken != null) {
-                    tokenMech.setToken(fastToken.getToken());
+                FastToken token = getFastToken();
+                // XEP-0484 § 3.4: the token is bound to the mechanism it was requested for. It must not be handed to another
+                // mechanism, which possibly reveals it.
+                if (tokenMech.getToken() == null && token != null && mechanism.getName().equals(token.getMechanism())) {
+                    tokenMech.setToken(token.getToken());
                 }
             }
         }

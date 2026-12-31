@@ -1359,4 +1359,86 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             SASLAuthentication.unregisterSASLMechanism(UnsupportedHtMechanism.class.getName());
         }
     }
+
+    private static final Sasl2Feature HT_SHA_256_NONE_FEATURE = new Sasl2Feature(
+                    Arrays.asList("HT-SHA-256-NONE", "ANONYMOUS"),
+                    Collections.singletonList(new FastElements.Fast(Collections.singletonList("HT-SHA-256-NONE"), true)));
+
+    private static FastModule createFastModule(FastToken fastToken) throws Exception {
+        var config = ModularXmppClientToServerConnectionConfiguration.builder()
+            .setUsernameAndPassword("alice", "secret")
+            .setXmppDomain("example.org")
+            .addModule(DummyTransportModuleDescriptor.class)
+            .with(FastModuleDescriptor.Builder.class)
+                .setFastToken(fastToken)
+                .buildModule()
+            .build();
+        return new ModularXmppClientToServerConnection(config).getConnectionModuleFor(FastModuleDescriptor.class);
+    }
+
+    /**
+     * The application may delete the token at any time, for example if the user logs out while Smack reconnects.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testTokenDeletedWhileMechanismIsSelected() throws Exception {
+        FastModule fastModule = createFastModule(new FastToken("token", "HT-SHA-256-NONE"));
+        Sasl2AuthenticationHook hook = fastModule.getSasl2AuthenticationHook();
+        Sasl2Feature sasl2Feature = new Sasl2Feature(HT_SHA_256_NONE_FEATURE.getMechanisms(),
+                        HT_SHA_256_NONE_FEATURE.getInline()) {
+            @Override
+            public boolean isMechanismAvailable(String mechanism) {
+                fastModule.deleteFastToken();
+                return super.isMechanismAvailable(mechanism);
+            }
+        };
+
+        // The decision is still based on the token that was present at the beginning.
+        assertNotNull(hook.getSkipReason(new SASLAnonymous(), sasl2Feature, null));
+        // And now there is no token.
+        assertNull(hook.getSkipReason(new SASLAnonymous(), sasl2Feature, null));
+    }
+
+    @Test
+    public void testTokenDeletedWhileMechanismIsPrepared() throws Exception {
+        FastModule fastModule = createFastModule(new FastToken("token", "HT-SHA-256-NONE"));
+        List<String> tokens = new ArrayList<>();
+        HtSha256NoneMechanism mechanism = new HtSha256NoneMechanism() {
+            @Override
+            public String getToken() {
+                fastModule.deleteFastToken();
+                return null;
+            }
+
+            @Override
+            public void setToken(String token) {
+                tokens.add(token);
+            }
+        };
+
+        fastModule.getSasl2AuthenticationHook().prepareSelectedMechanism(mechanism, HT_SHA_256_NONE_FEATURE);
+        assertEquals(Collections.singletonList("token"), tokens);
+    }
+
+    /**
+     * A token mechanism of the application, which is not related to FAST, must not get the FAST token.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testTokenIsOnlyProvidedForItsMechanism() throws Exception {
+        FastModule fastModule = createFastModule(new FastToken("token", "HT-SHA-256-NONE"));
+        Sasl2AuthenticationHook hook = fastModule.getSasl2AuthenticationHook();
+
+        UnsupportedHtMechanism otherMechanism = new UnsupportedHtMechanism();
+        assertFalse(hook.providesTokenFor(otherMechanism, HT_SHA_256_NONE_FEATURE));
+        hook.prepareSelectedMechanism(otherMechanism, HT_SHA_256_NONE_FEATURE);
+        assertNull(otherMechanism.getToken());
+
+        HtSha256NoneMechanism mechanism = new HtSha256NoneMechanism();
+        assertTrue(hook.providesTokenFor(mechanism, HT_SHA_256_NONE_FEATURE));
+        hook.prepareSelectedMechanism(mechanism, HT_SHA_256_NONE_FEATURE);
+        assertEquals("token", mechanism.getToken());
+    }
 }
