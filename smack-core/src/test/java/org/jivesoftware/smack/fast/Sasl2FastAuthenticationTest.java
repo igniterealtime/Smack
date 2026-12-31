@@ -17,7 +17,9 @@
 package org.jivesoftware.smack.fast;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -68,8 +70,10 @@ import org.jivesoftware.smack.packet.Nonza;
 import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.sasl.SASLError;
+import org.jivesoftware.smack.sasl.SASLMechanism;
 import org.jivesoftware.smack.sasl.core.SASLAnonymous;
 import org.jivesoftware.smack.sasl.ht.HtSha256NoneMechanism;
+import org.jivesoftware.smack.sasl.ht.SaslHtMechanism;
 import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
 import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication;
@@ -1287,5 +1291,72 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         FastElements.RequestToken requestToken = getExtension(extensions, FastElements.RequestToken.class);
         assertNotNull(requestToken);
         return requestToken.getMechanism();
+    }
+
+    /**
+     * A mechanism which is preferred, but which is not supported on the current platform.
+     */
+    private static final class UnsupportedHtMechanism extends SaslHtMechanism {
+        private static final String NAME = "HT-TEST-NONE";
+
+        private UnsupportedHtMechanism() {
+            super(HashAlgorithm.SHA_256, ChannelBindingType.NONE, 1);
+        }
+
+        @Override
+        public String getName() {
+            return NAME;
+        }
+
+        @Override
+        public String getNotSupportedReason(SSLSession sslSession) {
+            return "it is not supported by the platform";
+        }
+
+        @Override
+        protected SASLMechanism newInstance() {
+            return new UnsupportedHtMechanism();
+        }
+    }
+
+    /**
+     * A token for a mechanism that can not be used would make every login fail.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testMechanismNotSupportedByPlatformIsNotUsed() throws Exception {
+        SASLAuthentication.registerSASLMechanism(new UnsupportedHtMechanism());
+        try {
+            var config = ModularXmppClientToServerConnectionConfiguration.builder()
+                .setUsernameAndPassword("alice", "secret")
+                .setXmppDomain("example.org")
+                .addModule(DummyTransportModuleDescriptor.class)
+                .with(FastModuleDescriptor.Builder.class)
+                    .setPreferredFastMechanism(UnsupportedHtMechanism.NAME)
+                    .setFastToken(new FastToken("token", UnsupportedHtMechanism.NAME))
+                    .buildModule()
+                .build();
+            var connection = new ModularXmppClientToServerConnection(config);
+            FastModule fastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
+
+            FastElements.Fast fastFeature = new FastElements.Fast(
+                            Arrays.asList(UnsupportedHtMechanism.NAME, "HT-SHA-256-NONE"), true);
+            Sasl2Feature sasl2Feature = new Sasl2Feature(
+                Collections.singletonList("ANONYMOUS"),
+                Collections.singletonList(fastFeature)
+            );
+
+            assertFalse(fastModule.hasUsableToken(sasl2Feature));
+            Sasl2AuthenticationHook hook = fastModule.getSasl2AuthenticationHook();
+            assertNull(hook.getSkipReason(new SASLAnonymous(), sasl2Feature, config));
+
+            LoginContext loginContext = new LoginContext("alice", "secret", Resourcepart.from("res"));
+            var extensions = getAuthenticateExtensions(fastModule, sasl2Feature, loginContext);
+            assertNull(getExtension(extensions, FastElements.Fast.class));
+            assertEquals("HT-SHA-256-NONE", getExtension(extensions, FastElements.RequestToken.class).getMechanism());
+        } finally {
+            SASLAuthentication.unregisterSASLMechanism(UnsupportedHtMechanism.class.getName());
+        }
     }
 }
