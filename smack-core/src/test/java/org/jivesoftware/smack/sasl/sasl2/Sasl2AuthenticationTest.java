@@ -76,6 +76,7 @@ import org.jivesoftware.smack.sasl.SASLError;
 import org.jivesoftware.smack.sasl.SASLErrorException;
 import org.jivesoftware.smack.sasl.SASLMechanism;
 import org.jivesoftware.smack.sasl.core.SASLAnonymous;
+import org.jivesoftware.smack.sasl.ht.HtSha256NoneMechanism;
 import org.jivesoftware.smack.sasl.packet.Sasl2Feature;
 import org.jivesoftware.smack.sasl.packet.Sasl2Nonza;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Authentication.Sasl2AuthenticationResult;
@@ -430,6 +431,63 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
         assertTrue(connectionInternal.getSentNonzas().get(0) instanceof Sasl2Nonza.Authenticate);
         Sasl2Nonza.Authenticate sentAuth = (Sasl2Nonza.Authenticate) connectionInternal.getSentNonzas().get(0);
         assertEquals(SASLAnonymous.NAME, sentAuth.getMechanism());
+    }
+
+    @SuppressWarnings("deprecation")
+    private static MockConnectionInternal createMockConnectionInternalWithCallbackHandler() throws XmppStringprepException {
+        ModularXmppClientToServerConnectionConfiguration config = ModularXmppClientToServerConnectionConfiguration.builder()
+                        .setUsernameAndPassword("user", "pencil")
+                        .setXmppDomain("example.org")
+                        .addModule(DummyTransportModuleDescriptor.class)
+                        .setCallbackHandler(callbacks -> {
+                            throw new AssertionError("The callback handler must not be used");
+                        })
+                        .build();
+        return new MockConnectionInternal(new ModularXmppClientToServerConnection(config));
+    }
+
+    /**
+     * SCRAM does not support callback handlers, and does not need one as there is a password.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testCallbackHandlerIsNotUsedIfThereIsAPassword() throws Exception {
+        MockConnectionInternal connectionInternal = createMockConnectionInternalWithCallbackHandler();
+        Sasl2Authentication sasl2Authentication = new Sasl2Authentication(connectionInternal);
+
+        Sasl2Feature sasl2Feature = new Sasl2Feature(Arrays.asList("PLAIN", "SCRAM-SHA-256"), Collections.emptyList());
+        LoginContext loginContext = new LoginContext("user", "pencil", null);
+
+        connectionInternal.queueResponse(new Sasl2Nonza.Failure(SASLError.not_authorized, null, null));
+        assertThrows(SASLErrorException.class, () -> sasl2Authentication.authenticate(loginContext, sasl2Feature,
+                        (Collection<? extends XmlElement>) null));
+
+        Sasl2Nonza.Authenticate authenticate = (Sasl2Nonza.Authenticate) connectionInternal.getSentNonzas().get(0);
+        assertEquals("SCRAM-SHA-256", authenticate.getMechanism());
+        assertTrue(Base64.decodeToString(authenticate.getInitialResponse()).contains("n=user"));
+    }
+
+    /**
+     * Mechanisms which use a token do not support callback handlers, and do not require a password.
+     *
+     * @throws Exception if an exception occurs.
+     */
+    @Test
+    public void testCallbackHandlerIsNotUsedIfThereIsAToken() throws Exception {
+        MockConnectionInternal connectionInternal = createMockConnectionInternalWithCallbackHandler();
+        Sasl2Authentication sasl2Authentication = new Sasl2Authentication(connectionInternal);
+
+        HtSha256NoneMechanism mechanism = new HtSha256NoneMechanism();
+        mechanism.setToken("token");
+        LoginContext loginContext = new LoginContext("user", null, null);
+
+        connectionInternal.queueResponse(new Sasl2Nonza.Failure(SASLError.not_authorized, null, null));
+        assertThrows(SASLErrorException.class, () -> sasl2Authentication.authenticate(mechanism, loginContext, null));
+
+        Sasl2Nonza.Authenticate authenticate = (Sasl2Nonza.Authenticate) connectionInternal.getSentNonzas().get(0);
+        assertEquals("HT-SHA-256-NONE", authenticate.getMechanism());
+        assertTrue(Base64.decodeToString(authenticate.getInitialResponse()).startsWith("user"));
     }
 
     @Test

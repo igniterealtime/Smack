@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
 
+import javax.security.auth.callback.CallbackHandler;
 import javax.xml.namespace.QName;
 
 import org.jivesoftware.smack.SASLAuthentication;
@@ -204,7 +205,14 @@ public class Sasl2Authentication {
         var xmppServiceDomain = connection.getXMPPServiceDomain();
         var host = connection.getHost();
         var sslSession = connectionInternal.getSslSession();
-        var callbackHandler = configuration.getCallbackHandler();
+        // The callback handler is only used if there is no password, see ConnectionConfiguration.getCallbackHandler(). And it
+        // is of no use for mechanisms that authenticate with a token.
+        final CallbackHandler callbackHandler;
+        if (StringUtils.isNullOrEmpty(password) && !(mechanism instanceof SaslTokenMechanism)) {
+            callbackHandler = configuration.getCallbackHandler();
+        } else {
+            callbackHandler = null;
+        }
         var authzid = configuration.getAuthzid();
 
         for (Sasl2AuthenticationHook hook : hooks) {
