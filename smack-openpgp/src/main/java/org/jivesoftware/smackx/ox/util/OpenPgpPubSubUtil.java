@@ -16,7 +16,6 @@
  */
 package org.jivesoftware.smackx.ox.util;
 
-import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -42,7 +41,6 @@ import org.jivesoftware.smackx.ox.element.PubkeyElement;
 import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
 import org.jivesoftware.smackx.ox.internal.KeyRingMerger;
-import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.pep.PepManager;
 import org.jivesoftware.smackx.pubsub.AccessModel;
 import org.jivesoftware.smackx.pubsub.ConfigureNodeFields;
@@ -57,9 +55,6 @@ import org.jivesoftware.smackx.pubsub.form.FillableConfigureForm;
 import org.jivesoftware.smackx.xdata.FormField;
 import org.jivesoftware.smackx.xdata.packet.DataForm;
 
-import org.bouncycastle.openpgp.PGPException;
-import org.bouncycastle.openpgp.PGPPublicKeyRing;
-import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
 
 public class OpenPgpPubSubUtil {
@@ -200,8 +195,7 @@ public class OpenPgpPubSubUtil {
     }
 
     /**
-     * Add the changes of our key to the published version. The order of the signatures is not relevant, as it differs between
-     * the stores of our clients. Neither are signatures made by other keys, because Smack does not store them.
+     * Add the changes of our key to the published version.
      *
      * @param publishedKey the published version, may be <code>null</code>.
      * @param key our version.
@@ -209,52 +203,16 @@ public class OpenPgpPubSubUtil {
      * @return the version that has to be published, or <code>null</code> if there is nothing to add.
      */
     private static PubkeyElement addChanges(PubkeyElement publishedKey, PubkeyElement key, OpenPgpV4Fingerprint fingerprint) {
-        if (publishedKey == null) {
+        byte[] publishedBytes = publishedKey != null ? Base64.decode(publishedKey.getDataElement().getB64Data()) : null;
+        if (publishedBytes == null) {
             return key;
         }
-        if (publishedKey.getDataElement().getB64Data().equals(key.getDataElement().getB64Data())) {
+        byte[] ownBytes = Base64.decode(key.getDataElement().getB64Data());
+        byte[] merged = KeyRingMerger.mergeOwnKey(fingerprint, ownBytes, publishedBytes);
+        if (Arrays.equals(merged, publishedBytes)) {
             return null;
         }
-
-        try {
-            PGPPublicKeyRing publishedKeys = decode(publishedKey);
-            if (!fingerprint.equals(OpenPgpKeyUtil.getFingerprint(publishedKeys))) {
-                LOGGER.log(Level.FINE, "The node of the key " + fingerprint + " contains another key");
-                return key;
-            }
-            PGPPublicKeyRing keys = decode(key);
-            if (containsAllOf(publishedKeys, keys)) {
-                return null;
-            }
-            if (containsAllOf(keys, publishedKeys)) {
-                return key;
-            }
-            // Another client published a change that we do not know yet.
-            byte[] mergedKeys = KeyRingMerger.merge(publishedKeys, keys).getEncoded(true);
-            return new PubkeyElement(new PubkeyElement.PubkeyDataElement(Base64.encodeToString(mergedKeys)), key.getDate());
-        } catch (IOException | PGPException | RuntimeException e) {
-            LOGGER.log(Level.FINE, "The published key " + fingerprint + " is malformed", e);
-            return key;
-        }
-    }
-
-    /**
-     * Check if a version of a key contains everything of another version, as far as the contacts accept it.
-     *
-     * @param keys the version to check.
-     * @param otherKeys the other version of the same key.
-     * @return <code>true</code> if merging both versions would not add anything to the first one.
-     * @throws IOException if a version is malformed.
-     * @throws PGPException if the versions can not be merged.
-     */
-    private static boolean containsAllOf(PGPPublicKeyRing keys, PGPPublicKeyRing otherKeys)
-            throws IOException, PGPException {
-        // Merging a version with itself removes what does not belong to the key.
-        return Arrays.equals(KeyRingMerger.merge(keys, otherKeys).getEncoded(), KeyRingMerger.merge(keys, keys).getEncoded());
-    }
-
-    private static PGPPublicKeyRing decode(PubkeyElement key) throws IOException {
-        return new PGPPublicKeyRing(Base64.decode(key.getDataElement().getB64Data()), new BcKeyFingerprintCalculator());
+        return new PubkeyElement(new PubkeyElement.PubkeyDataElement(Base64.encodeToString(merged)), key.getDate());
     }
 
     /**

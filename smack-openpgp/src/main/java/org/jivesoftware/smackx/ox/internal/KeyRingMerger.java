@@ -27,6 +27,8 @@ import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
+
 import org.bouncycastle.bcpg.KeyIdentifier;
 import org.bouncycastle.bcpg.sig.KeyFlags;
 import org.bouncycastle.openpgp.PGPException;
@@ -62,6 +64,57 @@ public final class KeyRingMerger {
      * The signatures that do not have to be verified, because they are already stored, or were verified before.
      */
     private final Set<ByteBuffer> knownSignatures = new HashSet<>();
+
+    /**
+     * Combine our version of our own key with the published one. The order of the signatures is not relevant, as it differs
+     * between the stores of our clients. Neither are signatures made by other keys, because Smack does not store them.
+     *
+     * @param fingerprint the fingerprint of the key.
+     * @param ownKey our version.
+     * @param publishedKey the published version.
+     * @return <code>publishedKey</code> if there is nothing to add, <code>ownKey</code> if the published version is not usable or
+     *         does not contain anything else, or the merged version.
+     */
+    public static byte[] mergeOwnKey(OpenPgpFingerprint fingerprint, byte[] ownKey, byte[] publishedKey) {
+        if (Arrays.areEqual(ownKey, publishedKey)) {
+            return publishedKey;
+        }
+
+        try {
+            PGPPublicKeyRing publishedKeys = new PGPPublicKeyRing(publishedKey, new BcKeyFingerprintCalculator());
+            if (!fingerprint.equals(OpenPgpKeyUtil.getFingerprint(publishedKeys))) {
+                LOGGER.log(Level.FINE, "The node of the key " + fingerprint + " contains another key");
+                return ownKey;
+            }
+            PGPPublicKeyRing ownKeys = new PGPPublicKeyRing(ownKey, new BcKeyFingerprintCalculator());
+            if (containsAllOf(publishedKeys, ownKeys)) {
+                return publishedKey;
+            }
+            if (containsAllOf(ownKeys, publishedKeys)) {
+                return ownKey;
+            }
+            // Another client published a change that we do not know yet.
+            return merge(publishedKeys, ownKeys).getEncoded(true);
+        } catch (IOException | PGPException | RuntimeException e) {
+            LOGGER.log(Level.FINE, "The published key " + fingerprint + " is malformed", e);
+            return ownKey;
+        }
+    }
+
+    /**
+     * Check if a version of a key contains everything of another version, as far as the contacts accept it.
+     *
+     * @param keys the version to check.
+     * @param otherKeys the other version of the same key.
+     * @return <code>true</code> if merging both versions would not add anything to the first one.
+     * @throws IOException if a version is malformed.
+     * @throws PGPException if the versions can not be merged.
+     */
+    private static boolean containsAllOf(PGPPublicKeyRing keys, PGPPublicKeyRing otherKeys)
+                    throws IOException, PGPException {
+        // Merging a version with itself removes what does not belong to the key.
+        return Arrays.areEqual(merge(keys, otherKeys).getEncoded(), merge(keys, keys).getEncoded());
+    }
 
     private KeyRingMerger(PGPPublicKeyRing storedKeys) {
         primaryKey = storedKeys.getPublicKey();

@@ -18,6 +18,7 @@ package org.jivesoftware.smackx.ox.crypto;
 
 import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
 import org.jivesoftware.smackx.ox.OpenPgpEncryptionRequest;
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
@@ -114,4 +115,32 @@ public interface OpenPgpProvider {
      * tell the user what to do.
      */
     byte[] signAndEncrypt(OpenPgpEncryptionRequest request) throws OpenPgpException;
+
+    /**
+     * Combine our version of our own key with the published one, which another client of our account may have changed, for example
+     * by revoking it.
+     * <p>
+     * Nobody has checked the published version. It was chosen by whoever is able to write to the PubSub nodes of our account,
+     * which includes our server. If it is malformed, or if it is another key, then return <code>ownKey</code>.
+     * </p>
+     * <p>
+     * If the published version already contains everything of ours, then return <code>publishedKey</code> as it is, and nothing is
+     * published. Do not compare the bytes for this, because the order of the signatures may differ between two clients, which
+     * would then replace the version of each other forever.
+     * </p>
+     * <p>
+     * This default implementation returns <code>ownKey</code>. That is only right if nobody else changes the key. In particular, a
+     * provider that wraps another one has to delegate this method.
+     * </p>
+     *
+     * @param fingerprint the fingerprint of the key.
+     * @param ownKey our version of the public key.
+     * @param publishedKey the published version of the public key.
+     * @return the version that has to be published, never <code>null</code>.
+     *
+     * @throws OpenPgpException if nothing should be published.
+     */
+    default byte[] mergeOwnKey(OpenPgpFingerprint fingerprint, byte[] ownKey, byte[] publishedKey) throws OpenPgpException {
+        return ownKey;
+    }
 }

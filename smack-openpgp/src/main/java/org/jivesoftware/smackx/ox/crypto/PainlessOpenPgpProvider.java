@@ -42,6 +42,7 @@ import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
 import org.jivesoftware.smackx.ox.OpenPgpEncryptionRequest;
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.OpenPgpSelf;
 import org.jivesoftware.smackx.ox.element.CryptElement;
@@ -49,6 +50,7 @@ import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+import org.jivesoftware.smackx.ox.internal.KeyRingMerger;
 import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.pubsub.PubSubException.NotALeafNodeException;
@@ -67,6 +69,7 @@ import org.bouncycastle.openpgp.api.OpenPGPCertificate;
 import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPComponentKey;
 import org.bouncycastle.openpgp.api.OpenPGPKey;
 import org.bouncycastle.openpgp.api.OpenPGPKeyMaterialProvider.OpenPGPCertificateProvider;
+import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.bouncycastle.util.io.Streams;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.PGPainless;
@@ -140,6 +143,26 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
             // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
             throw new OpenPgpException("Could not create the OpenPGP message", e);
         }
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The merged version only contains what is signed by the key itself, hence it lacks certifications made by others.
+     * </p>
+     */
+    @Override
+    public byte[] mergeOwnKey(OpenPgpFingerprint fingerprint, byte[] ownKey, byte[] publishedKey) throws OpenPgpException {
+        // Do not publish something that no contact would accept.
+        try {
+            PGPPublicKeyRing ownKeys = new PGPPublicKeyRing(ownKey, new BcKeyFingerprintCalculator());
+            if (!fingerprint.equals(OpenPgpKeyUtil.getFingerprint(ownKeys))) {
+                throw new OpenPgpException("Our key does not have the fingerprint " + fingerprint);
+            }
+        } catch (IOException | RuntimeException e) {
+            throw new OpenPgpException("Our key " + fingerprint + " is malformed", e);
+        }
+        return KeyRingMerger.mergeOwnKey(fingerprint, ownKey, publishedKey);
     }
 
     /**

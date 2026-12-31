@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -636,6 +637,39 @@ public class OwnKeyTest extends SmackTestSuite {
         setPublishedDates(futureDate);
         manager.announceSupportAndPublish();
         assertEquals(Collections.emptyList(), takePublishRequests());
+    }
+
+    @Test
+    public void mergeOwnKeyTest() throws OpenPgpException, IOException, PGPException, NoSuchAlgorithmException,
+                    NoSuchProviderException, InvalidAlgorithmParameterException {
+        PainlessOpenPgpProvider provider = new PainlessOpenPgpProvider(store);
+        byte[] ownKey = key.toCertificate().getEncoded();
+        byte[] changedKey = PGPainless.modifyKeyRing(key).addUserId("Alice", UNPROTECTED).done().getPGPSecretKeyRing()
+                        .toCertificate().getEncoded();
+        byte[] revokedKey = PGPainless.modifyKeyRing(key).revoke(UNPROTECTED).done().getPGPSecretKeyRing()
+                        .toCertificate().getEncoded();
+        byte[] otherKey = store.generateKeyRing(ownJid).toCertificate().getEncoded();
+
+        byte[] publishedKey = ownKey.clone();
+        assertSame(publishedKey, provider.mergeOwnKey(fingerprint, ownKey, publishedKey));
+        // There is nothing to add to the published version.
+        assertSame(revokedKey, provider.mergeOwnKey(fingerprint, ownKey, revokedKey));
+        // The published version contains nothing else.
+        assertSame(revokedKey, provider.mergeOwnKey(fingerprint, revokedKey, ownKey));
+
+        byte[] mergedKey = provider.mergeOwnKey(fingerprint, changedKey, revokedKey);
+        KeyRingInfo info = new KeyRingInfo(new PGPPublicKeyRing(mergedKey, new BcKeyFingerprintCalculator()));
+        assertRevoked(info);
+        assertTrue(info.getUserIds().contains("Alice"));
+        // The order of the signatures may be another one now.
+        assertSame(mergedKey, provider.mergeOwnKey(fingerprint, provider.mergeOwnKey(fingerprint, revokedKey, changedKey),
+                        mergedKey));
+
+        for (byte[] unusable : new byte[][] { otherKey, { 1, 2, 3 }, {} }) {
+            assertSame(ownKey, provider.mergeOwnKey(fingerprint, ownKey, unusable));
+            // Nobody would be able to use it.
+            assertThrows(OpenPgpException.class, () -> provider.mergeOwnKey(fingerprint, unusable, ownKey));
+        }
     }
 
     private static List<String> announceAndCopyNodes(OpenPgpManager manager, PepTestConnection connection,
