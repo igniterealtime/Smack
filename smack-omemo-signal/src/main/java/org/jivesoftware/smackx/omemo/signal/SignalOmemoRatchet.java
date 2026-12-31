@@ -102,10 +102,11 @@ public class SignalOmemoRatchet
 
             int preKeyId = preKeyMessage.getPreKeyId().get();
             byte[] ratchetKey = preKeyMessage.getWhisperMessage().getSenderRatchetKey().serialize();
+            byte[] baseKey = preKeyMessage.getBaseKey().serialize();
             boolean newSession = !storeConnector.loadSession(SignalOmemoStoreConnector.asAddress(sender))
-                    .hasSessionState(preKeyMessage.getMessageVersion(), preKeyMessage.getBaseKey().serialize());
-            UsedPreKeys usedPreKeys = storeConnector.getUsedPreKeys();
-            if (newSession && usedPreKeys.isRepetition(preKeyId, ratchetKey, sender, previousIdentityKey != null)) {
+                    .hasSessionState(preKeyMessage.getMessageVersion(), baseKey);
+            if (newSession
+                    && storeConnector.getUsedPreKeys().isRepetition(preKeyId, ratchetKey, sender, previousIdentityKey != null)) {
                 // libsignal only detects this within a session, and relies on the preKey being deleted otherwise.
                 throw new NoRawSessionException(sender,
                         new InvalidKeyIdException("PreKey " + preKeyId + " was already used for this session"));
@@ -130,7 +131,8 @@ public class SignalOmemoRatchet
             }
 
             if (newSession) {
-                usedPreKeys.addSession(preKeyId, ratchetKey, sender, previousIdentityKey != null);
+                storeConnector.onSessionEstablished(preKeyId, ratchetKey, new UsedPreKeys.Session(sender, baseKey),
+                        previousIdentityKey != null);
             }
 
         } catch (InvalidVersionException | InvalidMessageException noPreKeyMessage) {
@@ -182,6 +184,16 @@ public class SignalOmemoRatchet
     @Override
     protected void removeExpiredPreKeys() {
         storeConnector.getUsedPreKeys().removeExpired();
+    }
+
+    @Override
+    protected void setDecryptingArchive(boolean decryptingArchive) {
+        storeConnector.setDecryptingArchive(decryptingArchive);
+    }
+
+    @Override
+    protected boolean isSessionToBeReplaced(OmemoDevice contactsDevice) {
+        return storeConnector.isSessionToBeReplaced(contactsDevice);
     }
 
     private SessionCipher getCipher(OmemoDevice device) {

@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -34,16 +35,19 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -74,16 +78,21 @@ import org.jivesoftware.smackx.omemo.element.OmemoElement;
 import org.jivesoftware.smackx.omemo.element.OmemoElement_VAxolotl;
 import org.jivesoftware.smackx.omemo.element.OmemoHeaderElement_VAxolotl;
 import org.jivesoftware.smackx.omemo.element.OmemoKeyElement;
+import org.jivesoftware.smackx.omemo.exceptions.CannotEstablishOmemoSessionException;
 import org.jivesoftware.smackx.omemo.exceptions.CorruptedOmemoKeyException;
 import org.jivesoftware.smackx.omemo.exceptions.CryptoFailedException;
 import org.jivesoftware.smackx.omemo.exceptions.NoIdentityKeyException;
 import org.jivesoftware.smackx.omemo.exceptions.NoRawSessionException;
+import org.jivesoftware.smackx.omemo.exceptions.UndecidedOmemoIdentityException;
 import org.jivesoftware.smackx.omemo.internal.OmemoDevice;
 import org.jivesoftware.smackx.omemo.signal.SignalCachingOmemoStore;
 import org.jivesoftware.smackx.omemo.signal.SignalFileBasedOmemoStore;
 import org.jivesoftware.smackx.omemo.signal.SignalOmemoKeyUtil;
 import org.jivesoftware.smackx.omemo.signal.SignalOmemoService;
 import org.jivesoftware.smackx.omemo.signal.SignalOmemoStoreConnector;
+import org.jivesoftware.smackx.omemo.trust.OmemoFingerprint;
+import org.jivesoftware.smackx.omemo.trust.OmemoTrustCallback;
+import org.jivesoftware.smackx.omemo.trust.TrustState;
 import org.jivesoftware.smackx.omemo.util.MessageOrOmemoMessage;
 import org.jivesoftware.smackx.omemo.util.OmemoConstants;
 import org.jivesoftware.smackx.pubsub.NodeExtension;
@@ -97,15 +106,19 @@ import org.jxmpp.JxmppContext;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
 import org.jxmpp.jid.parts.Resourcepart;
+import org.whispersystems.libsignal.DuplicateMessageException;
 import org.whispersystems.libsignal.IdentityKeyPair;
 import org.whispersystems.libsignal.InvalidKeyException;
+import org.whispersystems.libsignal.InvalidKeyIdException;
 import org.whispersystems.libsignal.InvalidMessageException;
 import org.whispersystems.libsignal.InvalidVersionException;
 import org.whispersystems.libsignal.LegacyMessageException;
+import org.whispersystems.libsignal.NoSessionException;
 import org.whispersystems.libsignal.SessionBuilder;
 import org.whispersystems.libsignal.SessionCipher;
 import org.whispersystems.libsignal.UntrustedIdentityException;
 import org.whispersystems.libsignal.ecc.Curve;
+import org.whispersystems.libsignal.protocol.CiphertextMessage;
 import org.whispersystems.libsignal.protocol.PreKeySignalMessage;
 import org.whispersystems.libsignal.protocol.SignalMessage;
 import org.whispersystems.libsignal.state.PreKeyRecord;
@@ -143,6 +156,17 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
         connection.connect();
         connection.login();
         manager = OmemoManager.getInstanceFor(connection, NEXT_DEVICE_ID.incrementAndGet());
+        manager.setTrustCallback(new OmemoTrustCallback() {
+            @Override
+            public TrustState getTrust(OmemoDevice device, OmemoFingerprint fingerprint) {
+                return TrustState.trusted;
+            }
+
+            @Override
+            public void setTrust(OmemoDevice device, OmemoFingerprint fingerprint, TrustState state) {
+                throw new AssertionError();
+            }
+        });
         store().replenishKeys(manager.getOwnDevice());
     }
 
@@ -493,6 +517,146 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
     }
 
     @Test
+    public void sessionFromArchiveIsReplacedBeforeSending() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InterruptedException, UndecidedOmemoIdentityException {
+        connection.bundles.put(alice.device.getBundleNodeName(), alice.createBundle());
+        alice.startSession(1);
+        byte[] late = alice.encrypt();
+        assertDecrypted(alice.createMessage(alice.encrypt()));
+        assertEquals(0, connection.requestedBundles.size());
+
+        // The new session is used from now on.
+        assertEquals(CiphertextMessage.PREKEY_TYPE, alice.receive(sendTo(alice)));
+        assertEquals(CiphertextMessage.PREKEY_TYPE, alice.receive(sendTo(alice)));
+        assertEquals(1, connection.requestedBundles.size());
+
+        alice.assertDecrypted(alice.encrypt());
+        assertEquals(CiphertextMessage.WHISPER_TYPE, alice.receive(sendTo(alice)));
+        assertEquals(1, connection.requestedBundles.size());
+
+        // This makes the old session the current one again.
+        alice.assertDecrypted(late);
+        // Otherwise the preKey that was already used could be selected again.
+        connection.bundles.put(alice.device.getBundleNodeName(), alice.createBundle());
+        assertEquals(CiphertextMessage.PREKEY_TYPE, alice.receive(sendTo(alice)));
+        assertEquals(2, connection.requestedBundles.size());
+    }
+
+    @Test
+    public void sessionsWithSamePreKeyAreReplacedBeforeSending() throws SmackException, IOException,
+            CorruptedOmemoKeyException, CryptoFailedException, NoRawSessionException, InterruptedException,
+            UndecidedOmemoIdentityException {
+        connection.bundles.put(alice.device.getBundleNodeName(), alice.createBundle());
+        connection.bundles.put(bob.device.getBundleNodeName(), bob.createBundle());
+        alice.startSession(1);
+        bob.startSession(1);
+
+        // As long as nobody else used the preKey, a live session is not replaced.
+        alice.assertDecryptedLive(alice.encrypt());
+        assertEquals(CiphertextMessage.WHISPER_TYPE, alice.receive(connection.pollSentElement()));
+        assertEquals(CiphertextMessage.WHISPER_TYPE, alice.receive(sendTo(alice)));
+        assertEquals(0, connection.requestedBundles.size());
+
+        bob.assertDecryptedLive(bob.encrypt());
+        // There is no answer, and nothing is requested.
+        assertTrue(connection.sentMessages.isEmpty());
+        assertEquals(0, connection.requestedBundles.size());
+
+        assertEquals(CiphertextMessage.PREKEY_TYPE, bob.receive(sendTo(bob)));
+        assertEquals(CiphertextMessage.PREKEY_TYPE, alice.receive(sendTo(alice)));
+        assertEquals(2, connection.requestedBundles.size());
+    }
+
+    @Test
+    public void sessionFromArchiveIsReplacedRegardlessOfContent() throws SmackException, IOException,
+            CorruptedOmemoKeyException, CryptoFailedException, InterruptedException, UndecidedOmemoIdentityException {
+        connection.bundles.put(alice.device.getBundleNodeName(), alice.createBundle());
+        alice.startSession(1);
+        // The payload can not be decrypted, and the attribute is missing.
+        OmemoElement element = new OmemoElement_VAxolotl(new OmemoHeaderElement_VAxolotl(alice.device.getDeviceId(),
+                Collections.singletonList(new OmemoKeyElement(alice.encrypt(), manager.getDeviceId(), false)), new byte[12]),
+                new byte[5]);
+        assertThrows(CryptoFailedException.class, () -> manager.decrypt(alice.device.getJid(), element));
+
+        assertEquals(CiphertextMessage.PREKEY_TYPE, alice.receive(sendTo(alice)));
+    }
+
+    @Test
+    public void existingSessionIsUsedWithoutConnection() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InterruptedException, UndecidedOmemoIdentityException {
+        alice.startSession(1);
+        alice.assertDecrypted(alice.encrypt());
+        connection.disconnect();
+
+        assertEquals(CiphertextMessage.WHISPER_TYPE, alice.receive(sendTo(alice)));
+    }
+
+    @Test
+    public void repairingSessionKeepsIdentityKey() throws SmackException, IOException, CorruptedOmemoKeyException,
+            NoIdentityKeyException {
+        alice.startSession(1);
+        alice.assertDecryptedLive(alice.encrypt());
+        assertEquals(CiphertextMessage.WHISPER_TYPE, alice.receive(connection.pollSentElement()));
+        OmemoFingerprint fingerprint = store().getFingerprint(manager.getOwnDevice(), alice.device);
+        store().removeRawSession(manager.getOwnDevice(), alice.device);
+
+        // The bundle contains another identity key.
+        connection.bundles.put(alice.device.getBundleNodeName(), bob.createBundle());
+        alice.receiveLive(alice.encrypt());
+        assertEquals(1, connection.requestedBundles.size());
+        assertTrue(connection.sentMessages.isEmpty());
+        assertEquals(fingerprint, store().getFingerprint(manager.getOwnDevice(), alice.device));
+
+        connection.bundles.put(alice.device.getBundleNodeName(), alice.createBundle());
+        alice.receiveLive(alice.encrypt());
+        assertEquals(CiphertextMessage.PREKEY_TYPE, alice.receive(connection.pollSentElement()));
+    }
+
+    @Test
+    public void sessionIsKeptIfItCanNotBeReplaced() throws SmackException, IOException, CorruptedOmemoKeyException,
+            InterruptedException, UndecidedOmemoIdentityException, CryptoFailedException {
+        alice.startSession(1);
+        assertDecrypted(alice.createMessage(alice.encrypt()));
+
+        // There is no bundle.
+        assertEquals(CiphertextMessage.WHISPER_TYPE, alice.receive(sendTo(alice)));
+        assertEquals(CiphertextMessage.WHISPER_TYPE, alice.receive(sendTo(alice)));
+        // This is not tried for every message.
+        assertEquals(1, connection.requestedBundles.size());
+
+        // The bundle contains another identity key.
+        manager.failedSessionReplacements.clear();
+        connection.bundles.put(alice.device.getBundleNodeName(), bob.createBundle());
+        assertEquals(CiphertextMessage.WHISPER_TYPE, alice.receive(sendTo(alice)));
+        assertEquals(2, connection.requestedBundles.size());
+
+        manager.failedSessionReplacements.clear();
+        connection.bundles.put(alice.device.getBundleNodeName(), alice.createBundle());
+        assertEquals(CiphertextMessage.PREKEY_TYPE, alice.receive(sendTo(alice)));
+    }
+
+    @Test
+    public void deviceWithoutSessionIsSkipped() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InterruptedException, UndecidedOmemoIdentityException {
+        alice.startSession(1);
+        alice.assertDecrypted(alice.encrypt());
+        store().removeRawSession(manager.getOwnDevice(), alice.device);
+
+        OmemoMessage.Sent sent = OmemoService.getInstance().createOmemoMessage(
+                new OmemoManager.LoggedInOmemoManager(manager), new HashSet<>(Collections.singleton(alice.device)), "Hi");
+        assertInstanceOf(CannotEstablishOmemoSessionException.class, sent.getSkippedDevices().get(alice.device));
+        assertEquals(1, connection.requestedBundles.size());
+    }
+
+    private OmemoElement sendTo(Peer peer) throws SmackException, InterruptedException, IOException,
+            UndecidedOmemoIdentityException, CryptoFailedException {
+        OmemoMessage.Sent sent = OmemoService.getInstance().createOmemoMessage(
+                new OmemoManager.LoggedInOmemoManager(manager), new HashSet<>(Collections.singleton(peer.device)), "Hi");
+        assertTrue(sent.getSkippedDevices().isEmpty());
+        return sent.getElement();
+    }
+
+    @Test
     public void managerIsLockedBeforeLibsignal() throws SmackException, IOException, CorruptedOmemoKeyException,
             InterruptedException {
         alice.startSession(1);
@@ -641,6 +805,40 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
             return manager.decrypt(device.getJid(), createElement(encryptedKey));
         }
 
+        /**
+         * Decrypt a message of our device.
+         *
+         * @param element the message.
+         * @return the type of the message.
+         */
+        int receive(OmemoElement element) {
+            OmemoKeyElement key = element.getHeader().getKeys().get(0);
+            assertEquals(device.getDeviceId(), key.getId());
+            SessionCipher cipher = new SessionCipher(store, SignalOmemoStoreConnector.asAddress(manager.getOwnDevice()));
+            try {
+                if (key.isPreKey()) {
+                    cipher.decrypt(new PreKeySignalMessage(key.getData()));
+                    return CiphertextMessage.PREKEY_TYPE;
+                }
+                cipher.decrypt(new SignalMessage(key.getData()));
+                return CiphertextMessage.WHISPER_TYPE;
+            } catch (DuplicateMessageException | InvalidKeyException | InvalidKeyIdException | InvalidMessageException
+                    | InvalidVersionException | LegacyMessageException | NoSessionException | UntrustedIdentityException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        void receiveLive(byte[] encryptedKey) throws SmackException.NotLoggedInException, IOException {
+            OmemoService.getInstance().onOmemoMessageStanzaReceived(createMessage(encryptedKey),
+                    new OmemoManager.LoggedInOmemoManager(manager));
+        }
+
+        void assertDecryptedLive(byte[] encryptedKey) throws SmackException.NotLoggedInException, IOException {
+            OmemoMessage.Received received = OmemoService.getInstance().decryptStanza(createMessage(encryptedKey),
+                    new OmemoManager.LoggedInOmemoManager(manager));
+            assertArrayEquals(new byte[16], received.getKey());
+        }
+
         void assertDecrypted(byte[] encryptedKey) throws SmackException.NotLoggedInException, IOException,
                 CorruptedOmemoKeyException, NoRawSessionException, CryptoFailedException {
             assertArrayEquals(new byte[16], decrypt(encryptedKey).getKey());
@@ -653,8 +851,14 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
     private static final class PubSubConnection extends DummyConnection {
 
         private final Map<String, OmemoBundleElement> bundles = new HashMap<>();
+        private final List<String> requestedBundles = new ArrayList<>();
         private final BlockingQueue<String> publishedBundles = new LinkedBlockingQueue<>();
+        private final Queue<Message> sentMessages = new ConcurrentLinkedQueue<>();
         private volatile boolean rejectPublication;
+
+        private OmemoElement pollSentElement() {
+            return (OmemoElement) sentMessages.remove().getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoElement_VAxolotl.NAMESPACE);
+        }
 
         @Override
         protected void shutdown() {
@@ -670,6 +874,9 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
 
         @Override
         protected void sendInternal(TopLevelStreamElement element) {
+            if (element instanceof Message) {
+                sentMessages.add((Message) element);
+            }
             if (!(element instanceof IQ) || !((IQ) element).isRequestIQ()) {
                 return;
             }
@@ -688,6 +895,7 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
                 result = "<query xmlns='http://jabber.org/protocol/disco#info'><identity category='pubsub' type='leaf'/></query>";
             } else {
                 String node = ((NodeExtension) ((PubSub) request).getExtensions().get(0)).getNode();
+                requestedBundles.add(node);
                 OmemoBundleElement bundle = bundles.get(node);
                 String item = bundle != null ? "<item id='1'>" + bundle.toXML() + "</item>" : "";
                 result = "<pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='" + node + "'>" + item

@@ -20,11 +20,13 @@
  */
 package org.jivesoftware.smackx.omemo.signal;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
 
@@ -94,7 +96,7 @@ public class UsedPreKeysTest {
         byte[] ratchetKey = { 1, 2, 3 };
         OmemoDevice device = new OmemoDevice(JidTestUtil.BARE_JID_1, 1);
         usedPreKeys.add(identityKey, preKey);
-        usedPreKeys.addSession(5, ratchetKey, device, true);
+        usedPreKeys.addSession(5, ratchetKey, new UsedPreKeys.Session(device, ratchetKey), true);
         usedPreKeys.onBundlePublished(otherPreKeys, 1000);
         nowMillis += 999;
 
@@ -139,7 +141,7 @@ public class UsedPreKeysTest {
         usedPreKeys.add(identityKey, preKey);
         assertFalse(usedPreKeys.isRepetition(5, ratchetKey, device, false));
 
-        usedPreKeys.addSession(5, ratchetKey, device, false);
+        assertTrue(usedPreKeys.addSession(5, ratchetKey, new UsedPreKeys.Session(device, ratchetKey), false).isEmpty());
         assertTrue(usedPreKeys.isRepetition(5, ratchetKey.clone(), device, true));
         assertTrue(usedPreKeys.isRepetition(5, ratchetKey, sameJid, true));
         assertTrue(usedPreKeys.isRepetition(5, ratchetKey, otherJid, false));
@@ -147,9 +149,30 @@ public class UsedPreKeysTest {
         assertFalse(usedPreKeys.isRepetition(5, new byte[] { 1, 2, 4 }, device, false));
         assertFalse(usedPreKeys.isRepetition(6, ratchetKey, device, false));
 
-        usedPreKeys.addSession(5, ratchetKey, otherJid, true);
+        usedPreKeys.addSession(5, ratchetKey, new UsedPreKeys.Session(otherJid, ratchetKey), true);
         assertTrue(usedPreKeys.isRepetition(5, ratchetKey, new OmemoDevice(JidTestUtil.DOMAIN_BARE_JID_1, 1), true));
         assertTrue(usedPreKeys.isRepetition(5, ratchetKey, device, true));
         assertTrue(usedPreKeys.isRepetition(5, ratchetKey, otherJid, true));
+    }
+
+    @Test
+    public void sessionsWithSamePreKeyAreReturnedOnce() {
+        UsedPreKeys.Session first = createSession(1);
+        UsedPreKeys.Session second = createSession(2);
+        UsedPreKeys.Session third = createSession(3);
+        usedPreKeys.add(identityKey, preKey);
+        assertTrue(usedPreKeys.contains(5));
+        assertFalse(usedPreKeys.contains(6));
+
+        assertEquals(Collections.emptyList(), usedPreKeys.addSession(5, new byte[] { 1 }, first, true));
+        // The preKey could not be deleted from the store, and is used again.
+        usedPreKeys.add(identityKey, preKey);
+        assertEquals(Arrays.asList(first, second), usedPreKeys.addSession(5, new byte[] { 2 }, second, true));
+        assertEquals(Collections.singletonList(third), usedPreKeys.addSession(5, new byte[] { 3 }, third, true));
+        assertEquals(Collections.emptyList(), usedPreKeys.addSession(6, new byte[] { 1 }, first, true));
+    }
+
+    private static UsedPreKeys.Session createSession(int deviceId) {
+        return new UsedPreKeys.Session(new OmemoDevice(JidTestUtil.BARE_JID_1, deviceId), new byte[] { 1 });
     }
 }

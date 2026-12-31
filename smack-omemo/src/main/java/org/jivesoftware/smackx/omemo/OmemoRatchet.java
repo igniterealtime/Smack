@@ -109,6 +109,31 @@ public abstract class OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
     }
 
     /**
+     * Called before messages from the archive of the server are decrypted and afterwards, while the monitor of the
+     * OmemoManager is held. The default implementation does nothing.
+     * <p>
+     * If a ratchet keeps used preKeys, then XEP-0384 requires that a session which was established by such a message is
+     * replaced before it is used to send something.
+     * </p>
+     *
+     * @param decryptingArchive <code>true</code> if the following messages are from the archive.
+     * @see #isSessionToBeReplaced(OmemoDevice)
+     */
+    protected void setDecryptingArchive(boolean decryptingArchive) {
+    }
+
+    /**
+     * Check if a new session has to be built before something is sent to the device, although there is one. Called while
+     * the monitor of the OmemoManager is held. The default implementation returns <code>false</code>.
+     *
+     * @param contactsDevice the device.
+     * @return <code>true</code> if the current session should not be used to send something.
+     */
+    protected boolean isSessionToBeReplaced(OmemoDevice contactsDevice) {
+        return false;
+    }
+
+    /**
      * Try to decrypt the transported message key using the double ratchet session.
      *
      * @param element omemoElement

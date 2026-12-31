@@ -21,8 +21,13 @@
 package org.jivesoftware.smackx.omemo.signal;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -47,6 +52,7 @@ import org.whispersystems.libsignal.state.PreKeyBundle;
 import org.whispersystems.libsignal.state.PreKeyRecord;
 import org.whispersystems.libsignal.state.PreKeyStore;
 import org.whispersystems.libsignal.state.SessionRecord;
+import org.whispersystems.libsignal.state.SessionState;
 import org.whispersystems.libsignal.state.SessionStore;
 import org.whispersystems.libsignal.state.SignedPreKeyRecord;
 import org.whispersystems.libsignal.state.SignedPreKeyStore;
@@ -66,6 +72,13 @@ public class SignalOmemoStoreConnector
             omemoStore;
     private final OmemoManager omemoManager;
     private final UsedPreKeys usedPreKeys = new UsedPreKeys(System::currentTimeMillis);
+
+    /**
+     * The base keys of the sessions that must not be used to send something. A device can have several sessions, and
+     * libsignal makes an old one the current one if a message is received for it. So the device is not sufficient.
+     */
+    private final Map<OmemoDevice, Set<ByteBuffer>> sessionsToReplace = new HashMap<>();
+    private boolean decryptingArchive;
 
     public SignalOmemoStoreConnector(OmemoManager omemoManager, OmemoStore<IdentityKeyPair,
             IdentityKey, PreKeyRecord, SignedPreKeyRecord, SessionRecord, SignalProtocolAddress, ECPublicKey,
@@ -204,6 +217,50 @@ public class SignalOmemoStoreConnector
 
     UsedPreKeys getUsedPreKeys() {
         return usedPreKeys;
+    }
+
+    void setDecryptingArchive(boolean decryptingArchive) {
+        this.decryptingArchive = decryptingArchive;
+    }
+
+    /**
+     * Has to be called after a message established a new session.
+     *
+     * @param preKeyId the id of our preKey.
+     * @param ratchetKey the ratchet key of the message.
+     * @param session the new session.
+     * @param senderKnown <code>true</code> if we knew the identity key of the device before.
+     */
+    void onSessionEstablished(int preKeyId, byte[] ratchetKey, UsedPreKeys.Session session, boolean senderKnown) {
+        usedPreKeys.addSession(preKeyId, ratchetKey, session, senderKnown).forEach(this::replaceSession);
+        if (decryptingArchive && usedPreKeys.contains(preKeyId)) {
+            replaceSession(session);
+        }
+    }
+
+    /**
+     * Replace a session before it is used to send something.
+     *
+     * @param session the session.
+     */
+    private void replaceSession(UsedPreKeys.Session session) {
+        SessionRecord record = loadSession(asAddress(session.device));
+        Set<ByteBuffer> existingSessions = new HashSet<>();
+        existingSessions.add(ByteBuffer.wrap(record.getSessionState().getAliceBaseKey()));
+        for (SessionState state : record.getPreviousSessionStates()) {
+            existingSessions.add(ByteBuffer.wrap(state.getAliceBaseKey()));
+        }
+
+        Set<ByteBuffer> sessions = sessionsToReplace.computeIfAbsent(session.device, key -> new HashSet<>());
+        sessions.add(session.baseKey);
+        // libsignal limits the number of sessions, so this also limits the number of base keys.
+        sessions.retainAll(existingSessions);
+    }
+
+    boolean isSessionToBeReplaced(OmemoDevice device) {
+        Set<ByteBuffer> sessions = sessionsToReplace.get(device);
+        return sessions != null
+                && sessions.contains(ByteBuffer.wrap(loadSession(asAddress(device)).getSessionState().getAliceBaseKey()));
     }
 
     @Override

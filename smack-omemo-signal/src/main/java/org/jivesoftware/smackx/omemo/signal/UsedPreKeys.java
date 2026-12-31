@@ -21,9 +21,11 @@
 package org.jivesoftware.smackx.omemo.signal;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.LongSupplier;
@@ -97,16 +99,40 @@ final class UsedPreKeys {
      * @param preKeyId the id of the preKey.
      * @param ratchetKey the first ratchet key of the other side. It is the same for all messages that can establish the
      *        session, and unlike the base key, it is authenticated.
-     * @param sender the device of the other side.
-     * @param senderKnown <code>true</code> if we knew the identity key of the sender before.
+     * @param session the session.
+     * @param senderKnown <code>true</code> if we knew the identity key of the device before.
+     * @return those sessions that now turned out to share their preKey with another one.
      */
-    void addSession(int preKeyId, byte[] ratchetKey, OmemoDevice sender, boolean senderKnown) {
+    List<Session> addSession(int preKeyId, byte[] ratchetKey, Session session, boolean senderKnown) {
+        List<Session> sharingSessions = new ArrayList<>();
         UsedPreKey preKey = preKeys.get(preKeyId);
-        if (preKey != null) {
-            Senders senders = preKey.senders.computeIfAbsent(ByteBuffer.wrap(ratchetKey), key -> new Senders());
-            senders.jids.add(sender.getJid());
-            senders.known |= senderKnown;
+        if (preKey == null) {
+            return sharingSessions;
         }
+
+        Senders senders = preKey.senders.computeIfAbsent(ByteBuffer.wrap(ratchetKey), key -> new Senders());
+        senders.jids.add(session.device.getJid());
+        senders.known |= senderKnown;
+        if (preKey.firstSession == null) {
+            preKey.firstSession = session;
+            return sharingSessions;
+        }
+        if (!preKey.shared) {
+            preKey.shared = true;
+            sharingSessions.add(preKey.firstSession);
+        }
+        sharingSessions.add(session);
+        return sharingSessions;
+    }
+
+    /**
+     * Check if a preKey was used and is still kept.
+     *
+     * @param preKeyId the id of the preKey.
+     * @return <code>true</code> if the preKey is kept.
+     */
+    boolean contains(int preKeyId) {
+        return preKeys.containsKey(preKeyId);
     }
 
     /**
@@ -163,6 +189,24 @@ final class UsedPreKeys {
         private boolean known;
     }
 
+    /**
+     * A session with a device, which can have several of them.
+     */
+    static final class Session {
+
+        final OmemoDevice device;
+
+        /**
+         * The base key of the other side, by which libsignal distinguishes the sessions.
+         */
+        final ByteBuffer baseKey;
+
+        Session(OmemoDevice device, byte[] baseKey) {
+            this.device = device;
+            this.baseKey = ByteBuffer.wrap(baseKey);
+        }
+    }
+
     private static final class UsedPreKey {
 
         private final PreKeyRecord preKey;
@@ -171,6 +215,9 @@ final class UsedPreKeys {
          * The senders of the messages that established a session, by their ratchet key.
          */
         private final Map<ByteBuffer, Senders> senders = new HashMap<>();
+
+        private Session firstSession;
+        private boolean shared;
 
         /**
          * Is this preKey no longer part of our published bundle?

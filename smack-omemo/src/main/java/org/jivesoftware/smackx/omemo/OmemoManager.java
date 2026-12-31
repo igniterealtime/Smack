@@ -139,6 +139,11 @@ public final class OmemoManager extends Manager {
     final OmemoBundleState bundleState = new OmemoBundleState();
 
     /**
+     * The devices whose sessions could not be replaced, and the time of the last attempt.
+     */
+    final Map<OmemoDevice, Long> failedSessionReplacements = new HashMap<>();
+
+    /**
      * This belongs to the {@link OmemoService}. It is stored here, so that it is garbage collected together with this manager.
      */
     OmemoRatchet<?, ?, ?, ?, ?, ?, ?, ?, ?> ratchet;
@@ -437,7 +442,7 @@ public final class OmemoManager extends Manager {
         LoggedInOmemoManager managerGuard = new LoggedInOmemoManager(this);
         synchronized (this) {
             try {
-                return getOmemoService().decryptMessage(managerGuard, sender, omemoElement);
+                return getOmemoService().decryptArchivedMessage(managerGuard, sender, omemoElement);
             } finally {
                 getOmemoService().refreshBundle(this);
             }
