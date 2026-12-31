@@ -174,7 +174,18 @@ public class SignalOmemoStoreConnector
 
     @Override
     public void removePreKey(int i) {
-        omemoStore.removeOmemoPreKey(getOurDevice(), i);
+        OmemoDevice ourDevice = getOurDevice();
+        try {
+            // New preKeys are numbered after the highest existing one. So that one needs a successor before it is removed,
+            // as its id would be used again otherwise.
+            TreeMap<Integer, PreKeyRecord> preKeys = omemoStore.loadOmemoPreKeys(ourDevice);
+            if (!preKeys.isEmpty() && preKeys.lastKey() == i) {
+                omemoStore.storeOmemoPreKeys(ourDevice, omemoStore.generateOmemoPreKeys(i + 1, 1));
+            }
+        } catch (IOException e) {
+            LOGGER.log(Level.SEVERE, "Could not store a new preKey", e);
+        }
+        omemoStore.removeOmemoPreKey(ourDevice, i);
     }
 
     @Override

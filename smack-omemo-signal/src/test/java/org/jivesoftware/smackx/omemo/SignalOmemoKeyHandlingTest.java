@@ -24,6 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -35,12 +37,21 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.jivesoftware.smack.DummyConnection;
 import org.jivesoftware.smack.SmackException;
@@ -52,6 +63,7 @@ import org.jivesoftware.smack.packet.TopLevelStreamElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
 import org.jivesoftware.smack.parsing.SmackParsingException;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
+import org.jivesoftware.smack.test.util.Whitebox;
 import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
@@ -83,6 +95,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.JxmppContext;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
+import org.jxmpp.jid.parts.Resourcepart;
+import org.whispersystems.libsignal.IdentityKeyPair;
 import org.whispersystems.libsignal.InvalidKeyException;
 import org.whispersystems.libsignal.InvalidMessageException;
 import org.whispersystems.libsignal.InvalidVersionException;
@@ -184,6 +198,154 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
     }
 
     @Test
+    public void preKeyIdsAreNotReused() throws SmackException, IOException, CorruptedOmemoKeyException,
+            InterruptedException {
+        // The bundle, and hence the preKeys, stay the same until the whole result is decrypted.
+        Message[] messages = new Message[OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE];
+        for (int i = 0; i < messages.length; i++) {
+            alice.startSession(messages.length - i);
+            messages[i] = alice.createMessage(alice.encrypt());
+        }
+        assertDecrypted(messages);
+
+        assertPublishedPreKeys(101, 200);
+        assertEquals(101, store().loadOmemoPreKeys(manager.getOwnDevice()).firstKey());
+    }
+
+    @Test
+    public void bundleIsPublishedOncePerMamResult() throws SmackException, IOException, CorruptedOmemoKeyException,
+            InterruptedException {
+        Message[] messages = new Message[3];
+        for (int i = 0; i < messages.length; i++) {
+            alice.startSession(i + 1);
+            messages[i] = alice.createMessage(alice.encrypt());
+        }
+        assertDecrypted(messages);
+
+        assertPublishedPreKeys(4, 103);
+        assertTrue(connection.publishedBundles.isEmpty());
+    }
+
+    @Test
+    public void bundleIsPublishedAfterDecrypting() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InterruptedException {
+        alice.startSession(1);
+        alice.assertDecrypted(alice.encrypt());
+
+        assertPublishedPreKeys(2, 101);
+    }
+
+    @Test
+    public void publishingBundleIsRepeatedAfterFailure() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InterruptedException {
+        connection.rejectPublication = true;
+        alice.startSession(1);
+        alice.assertDecrypted(alice.encrypt());
+        assertPublishedPreKeys(2, 101);
+        final OmemoManager monitor = manager;
+        synchronized (monitor) {
+            assertTrue(manager.bundleState.isPublicationScheduled());
+        }
+
+        // Do not wait for the scheduled action.
+        connection.rejectPublication = false;
+        OmemoService.getInstance().publishOutdatedBundle(manager);
+        assertPublishedPreKeys(2, 101);
+        OmemoService.getInstance().publishOutdatedBundle(manager);
+        assertTrue(connection.publishedBundles.isEmpty());
+    }
+
+    @Test
+    public void publishingBundleIsDelayedIfKeysCanNotBeLoaded() throws SmackException, InterruptedException {
+        OmemoStore<?, ?, ?, ?, ?, ?, ?, ?, ?> originalStore = store();
+        final OmemoManager monitor = manager;
+        Whitebox.setInternalState(OmemoService.getInstance(), "omemoStore", new SignalCachingOmemoStore() {
+            @Override
+            public IdentityKeyPair loadOmemoIdentityKeyPair(OmemoDevice userDevice) throws IOException {
+                throw new IOException("The key can not be read");
+            }
+        });
+        try {
+            synchronized (monitor) {
+                manager.bundleState.schedulePublication();
+                OmemoService.getInstance().publishOutdatedBundle(manager);
+                assertTrue(manager.bundleState.isPublicationScheduled());
+                assertTrue(manager.bundleState.getDelayMillis(System.currentTimeMillis()) > 0);
+            }
+        } finally {
+            Whitebox.setInternalState(OmemoService.getInstance(), "omemoStore", originalStore);
+        }
+        assertTrue(connection.publishedBundles.isEmpty());
+    }
+
+    @Test
+    public void bundleIsPublishedAfterReconnecting() throws SmackException, IOException, XMPPException,
+            CorruptedOmemoKeyException, CryptoFailedException, NoRawSessionException, InterruptedException {
+        alice.startSession(1);
+        byte[] message = alice.encrypt();
+        connection.disconnect();
+        alice.assertDecrypted(message);
+        // This is what the scheduled action does.
+        OmemoService.getInstance().publishOutdatedBundle(manager);
+        assertTrue(connection.publishedBundles.isEmpty());
+
+        connection.connect();
+        connection.login();
+        assertPublishedPreKeys(2, 101);
+    }
+
+    @Test
+    public void rejectedPublicationIsNotRepeatedAtOnceAfterReconnecting() throws SmackException, IOException, XMPPException,
+            CorruptedOmemoKeyException, CryptoFailedException, NoRawSessionException, InterruptedException {
+        connection.rejectPublication = true;
+        alice.startSession(1);
+        alice.assertDecrypted(alice.encrypt());
+        assertPublishedPreKeys(2, 101);
+
+        connection.disconnect();
+        connection.connect();
+        connection.login();
+        OmemoService.getInstance().resumeBundlePublication(manager);
+        assertNull(connection.publishedBundles.poll(200, TimeUnit.MILLISECONDS));
+        final OmemoManager monitor = manager;
+        synchronized (monitor) {
+            assertTrue(manager.bundleState.isPublicationScheduled());
+        }
+    }
+
+    @Test
+    public void bundleIsNotPublishedAfterPurge() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InterruptedException {
+        connection.rejectPublication = true;
+        alice.startSession(1);
+        alice.assertDecrypted(alice.encrypt());
+        assertPublishedPreKeys(2, 101);
+
+        manager.purgeEverything();
+        // These are the requests that deleted the nodes.
+        connection.publishedBundles.clear();
+        alice.assertDecrypted(alice.encrypt());
+        final OmemoManager monitor = manager;
+        synchronized (monitor) {
+            assertFalse(manager.bundleState.isPublicationScheduled());
+        }
+        assertTrue(connection.publishedBundles.isEmpty());
+    }
+
+    @Test
+    public void bundleIsNotPublishedWithoutKeys() throws SmackException, IOException, CorruptedOmemoKeyException,
+            CryptoFailedException, NoRawSessionException, InterruptedException {
+        connection.rejectPublication = true;
+        alice.startSession(1);
+        alice.assertDecrypted(alice.encrypt());
+        assertPublishedPreKeys(2, 101);
+
+        store().purgeOwnDeviceKeys(manager.getOwnDevice());
+        OmemoService.getInstance().publishOutdatedBundle(manager);
+        assertTrue(connection.publishedBundles.isEmpty());
+    }
+
+    @Test
     public void managerIsLockedBeforeLibsignal() throws SmackException, IOException, CorruptedOmemoKeyException,
             InterruptedException {
         alice.startSession(1);
@@ -231,6 +393,30 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
             IOException {
         return OmemoService.getInstance().decryptMamMessages(new OmemoManager.LoggedInOmemoManager(manager),
                 Arrays.asList(messages));
+    }
+
+    private void assertDecrypted(Message... messages) throws SmackException.NotLoggedInException, IOException {
+        for (MessageOrOmemoMessage message : decryptMamMessages(messages)) {
+            assertTrue(message.isOmemoMessage());
+        }
+    }
+
+    /**
+     * Wait until our bundle is published.
+     *
+     * @param firstId the lowest id of the preKeys in the bundle.
+     * @param lastId the highest id of the preKeys in the bundle.
+     * @throws InterruptedException if the test is interrupted.
+     */
+    private void assertPublishedPreKeys(int firstId, int lastId) throws InterruptedException {
+        String bundle = connection.publishedBundles.poll(30, TimeUnit.SECONDS);
+        assertNotNull(bundle, "The bundle was not published");
+        Set<Integer> ids = new HashSet<>();
+        Matcher matcher = Pattern.compile("preKeyId='([0-9]+)'").matcher(bundle);
+        while (matcher.find()) {
+            ids.add(Integer.valueOf(matcher.group(1)));
+        }
+        assertEquals(IntStream.rangeClosed(firstId, lastId).boxed().collect(Collectors.toSet()), ids);
     }
 
     /**
@@ -320,6 +506,20 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
     private static final class PubSubConnection extends DummyConnection {
 
         private final Map<String, OmemoBundleElement> bundles = new HashMap<>();
+        private final BlockingQueue<String> publishedBundles = new LinkedBlockingQueue<>();
+        private volatile boolean rejectPublication;
+
+        @Override
+        protected void shutdown() {
+            super.shutdown();
+            connected = false;
+        }
+
+        @Override
+        protected void loginInternal(String username, String password, Resourcepart resource) throws XMPPException {
+            super.loginInternal(username, password, resource);
+            callConnectionAuthenticatedListener(false);
+        }
 
         @Override
         protected void sendInternal(TopLevelStreamElement element) {
@@ -329,7 +529,15 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
 
             IQ request = (IQ) element;
             String result;
-            if (request instanceof DiscoverInfo) {
+            String type = "result";
+            if (request.getType() == IQ.Type.set) {
+                publishedBundles.add(request.toXML().toString());
+                result = "";
+                if (rejectPublication) {
+                    type = "error";
+                    result = "<error type='wait'><resource-constraint xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>";
+                }
+            } else if (request instanceof DiscoverInfo) {
                 result = "<query xmlns='http://jabber.org/protocol/disco#info'><identity category='pubsub' type='leaf'/></query>";
             } else {
                 String node = ((NodeExtension) ((PubSub) request).getExtensions().get(0)).getNode();
@@ -338,7 +546,7 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
                 result = "<pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='" + node + "'>" + item
                         + "</items></pubsub>";
             }
-            String response = "<iq xmlns='jabber:client' type='result' id='" + request.getStanzaId() + "'"
+            String response = "<iq xmlns='jabber:client' type='" + type + "' id='" + request.getStanzaId() + "'"
                     + (request.getTo() != null ? " from='" + request.getTo() + "'" : "") + " to='" + getUser() + "'>" + result + "</iq>";
             try {
                 processStanza(PacketParserUtils.parseStanza(PacketParserUtils.getParserFor(response), XmlEnvironment.EMPTY,

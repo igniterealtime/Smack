@@ -263,9 +263,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             getOmemoStoreBackend().changeSignedPreKey(userDevice);
         }
 
-        // Pack and publish bundle
-        OmemoBundleElement bundle = getOmemoStoreBackend().packOmemoBundle(userDevice);
-        publishBundle(manager.getConnection(), userDevice, bundle);
+        publishBundle(manager);
 
         // Fetch device list and republish deviceId if necessary
         refreshAndRepublishDeviceList(manager.getConnection(), userDevice);
@@ -632,6 +630,130 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             SmackException.NoResponseException, NotALeafNodeException {
         PepManager pm = PepManager.getInstanceFor(connection);
         pm.publish(userDevice.getBundleNodeName(), new PayloadItem<>(bundle));
+    }
+
+    /**
+     * Publish our current keys.
+     *
+     * @param manager our OmemoManager.
+     *
+     * @throws CorruptedOmemoKeyException if one of our keys is corrupted.
+     * @throws XMPPException.XMPPErrorException if there was an XMPP error returned.
+     * @throws SmackException.NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws SmackException.NoResponseException if there was no response from the remote entity.
+     * @throws NotALeafNodeException if a PubSub leaf node operation was attempted on a non-leaf node.
+     * @throws IOException if an I/O error occurred.
+     */
+    void publishBundle(OmemoManager manager)
+            throws CorruptedOmemoKeyException, XMPPException.XMPPErrorException, SmackException.NotConnectedException,
+            InterruptedException, SmackException.NoResponseException, NotALeafNodeException, IOException {
+        synchronized (manager) {
+            OmemoDevice userDevice = manager.getOwnDevice();
+            OmemoBundleElement bundle = getOmemoStoreBackend().packOmemoBundle(userDevice);
+            publishBundle(manager.getConnection(), userDevice, bundle);
+            manager.bundleState.setPublished(getOmemoStoreBackend().getFingerprint(userDevice), bundle.getPreKeys().keySet(), bundle.getSignedPreKeyId());
+        }
+    }
+
+    /**
+     * Replace the keys that were used, and publish our bundle if it does not contain our current keys. The latter happens
+     * in the background, and is repeated if it fails. This has to be called after messages were decrypted.
+     *
+     * @param manager our OmemoManager.
+     */
+    void refreshBundle(OmemoManager manager) {
+        synchronized (manager) {
+            try {
+                OmemoDevice userDevice = manager.getOwnDevice();
+                if (getOmemoStoreBackend().loadOmemoPreKeys(userDevice).size() < OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE) {
+                    getOmemoStoreBackend().replenishKeys(userDevice);
+                }
+                if (!isBundlePublished(manager)) {
+                    scheduleBundlePublication(manager);
+                }
+            } catch (CorruptedOmemoKeyException | IOException e) {
+                LOGGER.log(Level.WARNING, "Could not replace our used keys", e);
+            }
+        }
+    }
+
+    private boolean isBundlePublished(OmemoManager manager) throws CorruptedOmemoKeyException, IOException {
+        OmemoDevice userDevice = manager.getOwnDevice();
+        return manager.bundleState.isPublished(getOmemoStoreBackend().getFingerprint(userDevice),
+                getOmemoStoreBackend().loadOmemoPreKeys(userDevice).keySet(),
+                getOmemoStoreBackend().loadCurrentOmemoSignedPreKeyId(userDevice));
+    }
+
+    private void scheduleBundlePublication(OmemoManager manager) {
+        OmemoBundleState state = manager.bundleState;
+        if (state.isPublicationScheduled() || state.isPurged()) {
+            return;
+        }
+        scheduleOrReplaceBundlePublication(manager);
+    }
+
+    private void scheduleOrReplaceBundlePublication(OmemoManager manager) {
+        OmemoBundleState state = manager.bundleState;
+        long publicationId = state.schedulePublication();
+        manager.runInBackground(() -> {
+            synchronized (manager) {
+                if (state.isPublicationScheduled(publicationId)) {
+                    publishOutdatedBundle(manager);
+                }
+            }
+        }, state.getDelayMillis(System.currentTimeMillis()));
+    }
+
+    /**
+     * Has to be called after the login, as a scheduled publication that was due in the meantime was not carried out.
+     *
+     * @param manager our OmemoManager.
+     */
+    void resumeBundlePublication(OmemoManager manager) {
+        synchronized (manager) {
+            if (manager.bundleState.isPublicationScheduled()) {
+                scheduleOrReplaceBundlePublication(manager);
+            }
+        }
+    }
+
+    /**
+     * Publish our bundle if that was scheduled and is still necessary.
+     *
+     * @param manager our OmemoManager.
+     */
+    void publishOutdatedBundle(OmemoManager manager) {
+        synchronized (manager) {
+            OmemoBundleState state = manager.bundleState;
+            XMPPConnection connection = manager.getConnection();
+            // If we are not logged in, then the publication stays scheduled and is resumed after the next login.
+            if (!state.isPublicationScheduled() || connection == null || !connection.isAuthenticated()) {
+                return;
+            }
+            state.cancelPublication();
+
+            boolean attemptCounted = false;
+            try {
+                // There is no identity key if our keys were purged in the meantime.
+                if (getOmemoStoreBackend().getFingerprint(manager.getOwnDevice()) == null || isBundlePublished(manager)) {
+                    return;
+                }
+                LOGGER.log(Level.FINE, "Our keys changed. Upload a fresh bundle.");
+                state.beginAttempt(System.currentTimeMillis());
+                attemptCounted = true;
+                publishBundle(manager);
+            } catch (CorruptedOmemoKeyException | InterruptedException | SmackException.NoResponseException
+                    | SmackException.NotConnectedException | XMPPException.XMPPErrorException
+                    | NotALeafNodeException | IOException e) {
+                LOGGER.log(Level.WARNING, "Could not publish our bundle, trying it again later", e);
+                if (!attemptCounted) {
+                    // Our keys could not be loaded. Without this, it would be tried again without any delay.
+                    state.beginAttempt(System.currentTimeMillis());
+                }
+                scheduleBundlePublication(manager);
+            }
+        }
     }
 
     /**
@@ -1135,6 +1257,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                 result.add(new MessageOrOmemoMessage(message));
             }
         }
+        refreshBundle(managerGuard.get());
 
         return result;
     }
@@ -1148,7 +1271,6 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         OmemoManager manager = managerGuard.get();
         // Avoid the ratchet being manipulated and the bundle being published multiple times simultaneously
         synchronized (manager) {
-            OmemoDevice userDevice = manager.getOwnDevice();
             OmemoElement element = (OmemoElement) carbonCopy.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoElement_VAxolotl.NAMESPACE);
             if (element == null) {
                 return;
@@ -1184,19 +1306,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                 LOGGER.log(Level.WARNING, "Could not decrypt incoming carbon copy: ", e);
             }
 
-            // Upload fresh bundle.
-            if (getOmemoStoreBackend().loadOmemoPreKeys(userDevice).size() < OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE) {
-                LOGGER.log(Level.FINE, "We used up a preKey. Upload a fresh bundle.");
-                try {
-                    getOmemoStoreBackend().replenishKeys(userDevice);
-                    OmemoBundleElement bundleElement = getOmemoStoreBackend().packOmemoBundle(userDevice);
-                    publishBundle(manager.getConnection(), userDevice, bundleElement);
-                } catch (CorruptedOmemoKeyException | InterruptedException | SmackException.NoResponseException
-                        | SmackException.NotConnectedException | XMPPException.XMPPErrorException
-                        | NotALeafNodeException e) {
-                    LOGGER.log(Level.WARNING, "Could not republish replenished bundle.", e);
-                }
-            }
+            refreshBundle(manager);
         }
     }
 
@@ -1205,7 +1315,6 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         OmemoManager manager = managerGuard.get();
         // Avoid the ratchet being manipulated and the bundle being published multiple times simultaneously
         synchronized (manager) {
-            OmemoDevice userDevice = manager.getOwnDevice();
             OmemoElement element = (OmemoElement) stanza.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoElement_VAxolotl.NAMESPACE);
             if (element == null) {
                 return;
@@ -1267,19 +1376,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                 LOGGER.log(Level.WARNING, "Could not decrypt incoming message: ", e);
             }
 
-            // Upload fresh bundle.
-            if (getOmemoStoreBackend().loadOmemoPreKeys(userDevice).size() < OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE) {
-                LOGGER.log(Level.FINE, "We used up a preKey. Upload a fresh bundle.");
-                try {
-                    getOmemoStoreBackend().replenishKeys(userDevice);
-                    OmemoBundleElement bundleElement = getOmemoStoreBackend().packOmemoBundle(userDevice);
-                    publishBundle(manager.getConnection(), userDevice, bundleElement);
-                } catch (CorruptedOmemoKeyException | InterruptedException | SmackException.NoResponseException
-                        | SmackException.NotConnectedException | XMPPException.XMPPErrorException
-                        | NotALeafNodeException e) {
-                    LOGGER.log(Level.WARNING, "Could not republish replenished bundle.", e);
-                }
-            }
+            refreshBundle(manager);
         }
     }
 
@@ -1297,7 +1394,6 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         OmemoManager manager = managerGuard.get();
         // Avoid the ratchet being manipulated and the bundle being published multiple times simultaneously
         synchronized (manager) {
-            OmemoDevice userDevice = manager.getOwnDevice();
             OmemoElement element = (OmemoElement) stanza.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoElement_VAxolotl.NAMESPACE);
             if (element == null) {
                 return null;
@@ -1350,19 +1446,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                 LOGGER.log(Level.WARNING, "Could not decrypt incoming message: ", e);
             }
 
-            // Upload fresh bundle.
-            if (getOmemoStoreBackend().loadOmemoPreKeys(userDevice).size() < OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE) {
-                LOGGER.log(Level.FINE, "We used up a preKey. Upload a fresh bundle.");
-                try {
-                    getOmemoStoreBackend().replenishKeys(userDevice);
-                    OmemoBundleElement bundleElement = getOmemoStoreBackend().packOmemoBundle(userDevice);
-                    publishBundle(manager.getConnection(), userDevice, bundleElement);
-                } catch (CorruptedOmemoKeyException | InterruptedException | SmackException.NoResponseException
-                        | SmackException.NotConnectedException | XMPPException.XMPPErrorException
-                        | NotALeafNodeException e) {
-                    LOGGER.log(Level.WARNING, "Could not republish replenished bundle.", e);
-                }
-            }
+            refreshBundle(manager);
             return decrypted;
         }
     }

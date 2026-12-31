@@ -32,6 +32,7 @@ import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -62,7 +63,6 @@ import org.jivesoftware.smackx.mam.MamManager;
 import org.jivesoftware.smackx.muc.MultiUserChat;
 import org.jivesoftware.smackx.muc.MultiUserChatManager;
 import org.jivesoftware.smackx.muc.RoomInfo;
-import org.jivesoftware.smackx.omemo.element.OmemoBundleElement;
 import org.jivesoftware.smackx.omemo.element.OmemoDeviceListElement;
 import org.jivesoftware.smackx.omemo.element.OmemoDeviceListElement_VAxolotl;
 import org.jivesoftware.smackx.omemo.element.OmemoElement;
@@ -135,6 +135,8 @@ public final class OmemoManager extends Manager {
     private BareJid ownJid;
     private Integer deviceId;
 
+    final OmemoBundleState bundleState = new OmemoBundleState();
+
     /**
      * Private constructor.
      *
@@ -151,14 +153,15 @@ public final class OmemoManager extends Manager {
 
         if (connection.isAuthenticated()) {
             initBareJidAndDeviceId(this);
-        } else {
-            connection.addConnectionListener(new ConnectionListener() {
-                @Override
-                public void authenticated(XMPPConnection connection, boolean resumed) {
-                    initBareJidAndDeviceId(OmemoManager.this);
-                }
-            });
         }
+        connection.addConnectionListener(new ConnectionListener() {
+            @Override
+            public void authenticated(XMPPConnection connection, boolean resumed) {
+                initBareJidAndDeviceId(OmemoManager.this);
+                // Another thread may hold our monitor while it waits for a response, so do not require it here.
+                runInBackground(() -> service.resumeBundlePublication(OmemoManager.this), 0);
+            }
+        });
 
         service.registerRatchetForManager(this);
 
@@ -427,7 +430,11 @@ public final class OmemoManager extends Manager {
             CryptoFailedException, IOException {
         LoggedInOmemoManager managerGuard = new LoggedInOmemoManager(this);
         synchronized (this) {
-            return getOmemoService().decryptMessage(managerGuard, sender, omemoElement);
+            try {
+                return getOmemoService().decryptMessage(managerGuard, sender, omemoElement);
+            } finally {
+                getOmemoService().refreshBundle(this);
+            }
         }
     }
 
@@ -763,6 +770,11 @@ public final class OmemoManager extends Manager {
     }
 
     public List<Exception> purgeEverything() throws NotConnectedException, InterruptedException, IOException {
+        synchronized (this) {
+            // Do not publish the bundle again after it was deleted.
+            bundleState.setPurged();
+        }
+
         List<Exception> exceptions = new ArrayList<>(5);
         PubSubManager pm = PubSubManager.getInstanceFor(getConnection(), getOwnJid());
         try {
@@ -831,9 +843,7 @@ public final class OmemoManager extends Manager {
         // generate key
         getOmemoService().getOmemoStoreBackend().changeSignedPreKey(getOwnDevice());
 
-        // publish
-        OmemoBundleElement bundle = getOmemoService().getOmemoStoreBackend().packOmemoBundle(getOwnDevice());
-        OmemoService.publishBundle(connection(), getOwnDevice(), bundle);
+        getOmemoService().publishBundle(this);
     }
 
     /**
@@ -910,6 +920,22 @@ public final class OmemoManager extends Manager {
         INSTANCES.get(connection()).put(nDeviceId, this);
 
         this.deviceId = nDeviceId;
+    }
+
+    /**
+     * Run something in another thread.
+     *
+     * @param runnable the action to run, which may block.
+     * @param delayMillis the time to wait before.
+     */
+    void runInBackground(Runnable runnable, long delayMillis) {
+        scheduleBlocking(() -> {
+            try {
+                runnable.run();
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.SEVERE, "Exception in background action", e);
+            }
+        }, delayMillis, TimeUnit.MILLISECONDS);
     }
 
     /**
