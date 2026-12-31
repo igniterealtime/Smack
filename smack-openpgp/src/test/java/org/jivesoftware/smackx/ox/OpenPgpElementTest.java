@@ -17,6 +17,7 @@
 package org.jivesoftware.smackx.ox;
 
 import static org.jivesoftware.smack.test.util.XmlAssertUtil.assertXmlSimilar;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -25,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -55,6 +58,7 @@ import org.jivesoftware.smackx.ox.element.OpenPgpContentElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.provider.OpenPgpContentElementProvider;
 import org.jivesoftware.smackx.ox.provider.OpenPgpElementProvider;
 import org.jivesoftware.smackx.ox.provider.SignElementProvider;
@@ -543,4 +547,44 @@ public class OpenPgpElementTest extends SmackTestSuite {
         assertEquals("stream", parser.getName());
     }
 
+    @Test
+    public void openPgpMessageBytesTest() throws OpenPgpException, IOException {
+        byte[] openPgpMessage = { (byte) 0xff, 0, 1, 2 };
+        OpenPgpElement element = new OpenPgpElement(openPgpMessage);
+        assertEquals("/wABAg==", element.getEncryptedBase64MessageContent());
+        assertArrayEquals(openPgpMessage, element.getOpenPgpMessageBytes());
+        try (InputStream inputStream = element.toInputStream()) {
+            assertArrayEquals(openPgpMessage, inputStream.readAllBytes());
+        }
+
+        // Some clients insert line breaks.
+        assertArrayEquals(openPgpMessage, new OpenPgpElement("\n/wAB\n Ag==\n").getOpenPgpMessageBytes());
+
+        assertThrows(IllegalArgumentException.class, () -> new OpenPgpElement(new byte[0]));
+    }
+
+    @Test
+    public void invalidBase64Test() {
+        for (String invalid : new String[] { "-----BEGIN PGP MESSAGE-----", "AAAA=A", "\u00e4" }) {
+            OpenPgpElement element = new OpenPgpElement(invalid);
+            assertThrows(OpenPgpException.class, element::getOpenPgpMessageBytes, invalid);
+            assertThrows(OpenPgpException.class, element::toInputStream, invalid);
+        }
+    }
+
+    @Test
+    public void contentToBytesTest() throws IOException {
+        List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, "\u00e4\ud83d\ude00"));
+        SigncryptElement element = new SigncryptElement(recipients, "a", testDate, payload);
+        byte[] bytes = element.toBytes();
+        assertEquals(element.toXML().toString(), new String(bytes, StandardCharsets.UTF_8));
+        assertArrayEquals(bytes, element.toBytes());
+        try (InputStream inputStream = element.toInputStream()) {
+            assertArrayEquals(bytes, inputStream.readAllBytes());
+        }
+
+        // Every further character of the padding makes the content one byte longer. This does not apply to an empty one.
+        assertEquals(bytes.length + 9, new SigncryptElement(recipients, "aaaaaaaaaa", testDate, payload).toBytes().length);
+        assertEquals(bytes.length - 7, new SigncryptElement(recipients, "", testDate, payload).toBytes().length);
+    }
 }

@@ -17,8 +17,10 @@
 package org.jivesoftware.smackx.ox;
 
 import static org.jivesoftware.smack.test.util.XmlAssertUtil.assertXmlSimilar;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
 import java.text.ParseException;
@@ -31,9 +33,11 @@ import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.ox.element.PubkeyElement;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.provider.PubkeyElementProvider;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.jxmpp.util.XmppDateTime;
@@ -178,5 +182,18 @@ public class PubkeyElementTest extends SmackTestSuite {
             XmlPullParser parser = SmackTestUtil.getParserFor(pubkeyElement, parserKind);
             Assertions.assertThrows(XmlPullParserException.class, () -> PubkeyElementProvider.INSTANCE.parse(parser), pubkeyElement);
         }
+    }
+
+    @Test
+    public void pubKeyBytesTest() throws OpenPgpException {
+        PubkeyElement.PubkeyDataElement dataElement = new PubkeyElement.PubkeyDataElement("QUFB");
+        for (int i = 0; i < 2; i++) {
+            byte[] pubKeyBytes = dataElement.getPubKeyBytes();
+            assertArrayEquals(new byte[] { 'A', 'A', 'A' }, pubKeyBytes);
+            pubKeyBytes[0] = 'B';
+        }
+
+        PubkeyElement.PubkeyDataElement invalid = new PubkeyElement.PubkeyDataElement("<QUFB>");
+        assertThrows(OpenPgpException.class, invalid::getPubKeyBytes);
     }
 }

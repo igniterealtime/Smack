@@ -1,0 +1,1 @@
+`OpenPgpElement.toInputStream()` and `PubkeyDataElement.getPubKeyBytes()` now declare and throw an `OpenPgpException` if the element does not contain valid Base64, instead of throwing a `NullPointerException`.

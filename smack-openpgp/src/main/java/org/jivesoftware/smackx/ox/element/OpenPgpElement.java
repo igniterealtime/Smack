@@ -27,7 +27,7 @@ import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.util.XmlStringBuilder;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 
-import org.jivesoftware.smackx.ox.util.Util;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 
 /**
  * Class that represents an OpenPGP message.
@@ -51,9 +51,39 @@ public class OpenPgpElement implements ExtensionElement {
                 "base64 encoded message MUST NOT be null nor empty.");
     }
 
-    public InputStream toInputStream() {
-        return new ByteArrayInputStream(
-                Base64.decode(base64EncodedOpenPgpMessage.getBytes(Util.UTF8)));
+    /**
+     * Create an element from an OpenPGP message.
+     *
+     * @param openPgpMessage the binary OpenPGP message, without an ASCII armor. Must not be empty.
+     * @since 4.6
+     */
+    public OpenPgpElement(byte[] openPgpMessage) {
+        this(Base64.encodeToString(openPgpMessage));
+    }
+
+    /**
+     * Get the OpenPGP message. Nobody has checked it, except that it is valid Base64.
+     *
+     * @return the binary OpenPGP message.
+     * @throws OpenPgpException if the text of the element is not valid Base64.
+     * @since 4.6
+     */
+    public byte[] getOpenPgpMessageBytes() throws OpenPgpException {
+        byte[] openPgpMessage = Base64.decode(base64EncodedOpenPgpMessage);
+        if (openPgpMessage == null) {
+            throw new OpenPgpException("The <" + ELEMENT + "/> element does not contain valid Base64");
+        }
+        return openPgpMessage;
+    }
+
+    /**
+     * Get the OpenPGP message as a stream, see {@link #getOpenPgpMessageBytes()}.
+     *
+     * @return a stream of the binary OpenPGP message.
+     * @throws OpenPgpException if the text of the element is not valid Base64.
+     */
+    public InputStream toInputStream() throws OpenPgpException {
+        return new ByteArrayInputStream(getOpenPgpMessageBytes());
     }
 
     /**

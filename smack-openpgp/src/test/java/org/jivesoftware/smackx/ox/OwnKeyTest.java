@@ -50,6 +50,7 @@ import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.PubkeyElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
@@ -708,7 +709,11 @@ public class OwnKeyTest extends SmackTestSuite {
 
     private PGPPublicKeyRing getPublishedKey() throws SmackException, XMPPException, InterruptedException, IOException {
         PubkeyElement element = OpenPgpPubSubUtil.fetchPubkey(connection, null, fingerprint);
-        return new PGPPublicKeyRing(element.getDataElement().getPubKeyBytes(), new BcKeyFingerprintCalculator());
+        try {
+            return new PGPPublicKeyRing(element.getDataElement().getPubKeyBytes(), new BcKeyFingerprintCalculator());
+        } catch (OpenPgpException e) {
+            throw new IOException(e);
+        }
     }
 
     private Date getAnnouncedDate(OpenPgpV4Fingerprint fingerprint) throws SmackException, XMPPException,

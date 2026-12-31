@@ -18,7 +18,7 @@ package org.jivesoftware.smackx.ox.element;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
-import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
@@ -195,12 +195,26 @@ public abstract class OpenPgpContentElement implements ExtensionElement {
     }
 
     /**
+     * Get the UTF-8 encoded XML representation of this element. This is exactly what gets signed and encrypted.
+     * <p>
+     * The length can be used to choose a padding, so that the size of the message tells nothing about its content. Measure it
+     * with a padding of one character, and not with an empty one, because the latter is written as <code>&lt;rpad/&gt;</code>
+     * and is therefore shorter than <code>&lt;rpad&gt;&lt;/rpad&gt;</code>.
+     * </p>
+     *
+     * @return the bytes of the XML representation.
+     * @since 4.6
+     */
+    public final byte[] toBytes() {
+        return toXML().toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
      * Return a {@link ByteArrayInputStream} that reads the bytes of the XML representation of this element.
      *
      * @return InputStream over xml.
      */
     public InputStream toInputStream() {
-        byte[] encoded = toXML().toString().getBytes(Charset.forName("UTF-8"));
-        return new ByteArrayInputStream(encoded);
+        return new ByteArrayInputStream(toBytes());
     }
 }

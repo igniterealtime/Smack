@@ -17,7 +17,6 @@
 package org.jivesoftware.smackx.ox_im;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -349,7 +348,7 @@ public final class OXInstantMessagingManager extends Manager {
         jids.add(ourJid);
 
         SigncryptElement signcryptElement = new SigncryptElement(jids, payload);
-        byte[] content = signcryptElement.toXML().toString().getBytes(StandardCharsets.UTF_8);
+        byte[] content = signcryptElement.toBytes();
         OpenPgpElement encrypted = provider.signAndEncrypt(content, ourJid, recipients);
         if (encrypted == null) {
             throw new OpenPgpException("The OpenPgpProvider returned null");

@@ -324,17 +324,18 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
      */
     public PainlessOpenPgpMessage decryptAndOrVerify(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         try {
-            return decryptAndOrVerifyInternal(connection, element, self, sender);
+            return decryptAndOrVerifyInternal(connection, element.toInputStream(), self, sender);
+        } catch (OpenPgpException e) {
+            throw new PGPException(e.getMessage(), e);
         } catch (RuntimeException e) {
             // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported messages and keys.
             throw new PGPException("Could not process OpenPGP message", e);
         }
     }
 
-    private PainlessOpenPgpMessage decryptAndOrVerifyInternal(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
+    private PainlessOpenPgpMessage decryptAndOrVerifyInternal(XMPPConnection connection, InputStream cipherText, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         PGPainless api = createDecryptionApi();
         ByteArrayOutputStream plainText = new ByteArrayOutputStream();
-        InputStream cipherText = element.toInputStream();
         throwIfNotBinary(cipherText);
 
         PGPPublicKeyRingCollection announcedPublicKeys = sender.getAnnouncedPublicKeys();
