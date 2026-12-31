@@ -397,4 +397,17 @@ public class Sasl2ElementsTest {
         );
         assertNull(parsed.getText());
     }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void testUserAgentWithoutIdIsParsed(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+        Sasl2Nonza.UserAgent userAgent = new Sasl2Nonza.UserAgent((UUID) null, "AwesomeXMPP", null);
+        Sasl2Nonza.Authenticate authenticate = new Sasl2Nonza.Authenticate("PLAIN", null, userAgent, Collections.emptyList());
+
+        XmlPullParser parser = SmackTestUtil.getParserFor(authenticate.toXML(XmlEnvironment.EMPTY).toString(), parserKind);
+        Sasl2Nonza.Authenticate parsed = Sasl2Provider.AuthenticateProvider.INSTANCE.parse(parser, parser.getDepth(),
+                        XmlEnvironment.EMPTY, null);
+        assertNull(parsed.getUserAgent().getId());
+        assertEquals("AwesomeXMPP", parsed.getUserAgent().getSoftware());
+    }
 }

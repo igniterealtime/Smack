@@ -150,9 +150,9 @@ public class Sasl2Provider {
             String software = null;
             String device = null;
 
+            // The 'id' attribute is optional, see XEP-0388 § 2.3.
             String idString = parser.getAttributeValue("id");
-            var uuid = UUID.fromString(idString);
-
+            UUID uuid = idString == null ? null : UUID.fromString(idString);
 
             outerloop: while (true) {
                 XmlPullParser.Event eventType = parser.next();
