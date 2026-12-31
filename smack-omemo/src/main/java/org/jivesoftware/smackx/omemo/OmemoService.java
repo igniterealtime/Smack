@@ -53,6 +53,7 @@ import org.jivesoftware.smackx.mam.MamManager;
 import org.jivesoftware.smackx.muc.MultiUserChat;
 import org.jivesoftware.smackx.muc.MultiUserChatManager;
 import org.jivesoftware.smackx.muc.Occupant;
+import org.jivesoftware.smackx.muc.packet.MUCUser;
 import org.jivesoftware.smackx.omemo.element.OmemoBundleElement;
 import org.jivesoftware.smackx.omemo.element.OmemoDeviceListElement;
 import org.jivesoftware.smackx.omemo.element.OmemoDeviceListElement_VAxolotl;
@@ -1345,28 +1346,33 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
     List<MessageOrOmemoMessage> decryptMamMessages(OmemoManager.LoggedInOmemoManager managerGuard,
                                                    List<Message> messages) throws IOException {
         List<MessageOrOmemoMessage> result = new ArrayList<>();
-        for (Message message : messages) {
-            if (OmemoManager.stanzaContainsOmemoElement(message)) {
-                OmemoElement element =
-                        (OmemoElement) message.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoConstants.OMEMO_NAMESPACE_V_AXOLOTL);
-                // Decrypt OMEMO messages
-                try {
-                    OmemoMessage.Received omemoMessage;
-                    synchronized (managerGuard.get()) {
-                        omemoMessage = decryptArchivedMessage(managerGuard, message.getFrom().asBareJid(), element);
+        try {
+            for (Message message : messages) {
+                // We do not know the device that sent a MUC message. Trying it with the JID of the room would use up a preKey.
+                if (OmemoManager.stanzaContainsOmemoElement(message) && message.getFrom() != null
+                        && !isMucMessage(managerGuard.get().getConnection(), message)) {
+                    OmemoElement element =
+                            (OmemoElement) message.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoConstants.OMEMO_NAMESPACE_V_AXOLOTL);
+                    // Decrypt OMEMO messages
+                    try {
+                        OmemoMessage.Received omemoMessage;
+                        synchronized (managerGuard.get()) {
+                            omemoMessage = decryptArchivedMessage(managerGuard, message.getFrom().asBareJid(), element);
+                        }
+                        result.add(new MessageOrOmemoMessage(omemoMessage));
+                    } catch (NoRawSessionException | CorruptedOmemoKeyException | CryptoFailedException e) {
+                        LOGGER.log(Level.WARNING, "decryptMamQueryResult failed to decrypt message from "
+                                + message.getFrom() + " due to corrupted session/key: " + e.getMessage());
+                        result.add(new MessageOrOmemoMessage(message));
                     }
-                    result.add(new MessageOrOmemoMessage(omemoMessage));
-                } catch (NoRawSessionException | CorruptedOmemoKeyException | CryptoFailedException e) {
-                    LOGGER.log(Level.WARNING, "decryptMamQueryResult failed to decrypt message from "
-                            + message.getFrom() + " due to corrupted session/key: " + e.getMessage());
+                } else {
+                    // Wrap cleartext messages, and those that can not be decrypted
                     result.add(new MessageOrOmemoMessage(message));
                 }
-            } else {
-                // Wrap cleartext messages
-                result.add(new MessageOrOmemoMessage(message));
             }
+        } finally {
+            refreshBundle(managerGuard.get());
         }
-        refreshBundle(managerGuard.get());
 
         return result;
     }
@@ -1636,6 +1642,19 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         }
 
         return null;
+    }
+
+    /**
+     * Check if a message was sent through a MUC, which includes private messages.
+     *
+     * @param connection the connection.
+     * @param message the message.
+     * @return <code>true</code> if the message was sent through a MUC.
+     */
+    private static boolean isMucMessage(XMPPConnection connection, Message message) {
+        return message.getType() == Message.Type.groupchat
+                || message.hasExtension(MUCUser.QNAME)
+                || getMuc(connection, message.getFrom()) != null;
     }
 
     /**

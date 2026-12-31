@@ -75,6 +75,7 @@ import org.jivesoftware.smack.util.PacketParserUtils;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.disco.packet.DiscoverInfo;
+import org.jivesoftware.smackx.muc.packet.MUCUser;
 import org.jivesoftware.smackx.omemo.element.OmemoBundleElement;
 import org.jivesoftware.smackx.omemo.element.OmemoBundleElement_VAxolotl;
 import org.jivesoftware.smackx.omemo.element.OmemoElement;
@@ -107,6 +108,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.JxmppContext;
 import org.jxmpp.jid.BareJid;
+import org.jxmpp.jid.Jid;
 import org.jxmpp.jid.JidTestUtil;
 import org.jxmpp.jid.parts.Resourcepart;
 import org.whispersystems.libsignal.DuplicateMessageException;
@@ -749,6 +751,35 @@ public class SignalOmemoKeyHandlingTest extends SmackTestSuite {
 
     private void removeOldSignedPreKeys(OmemoStore<?, ?, ?, ?, ?, ?, ?, ?, ?> store) throws IOException {
         store.removeOldSignedPreKeys(alice.device);
+    }
+
+    @Test
+    public void mucMessageFromArchiveIsNotDecrypted() throws SmackException, IOException, CorruptedOmemoKeyException {
+        alice.startSession(1);
+        Message groupMessage = alice.createMessage(alice.encrypt()).asBuilder("group").ofType(Message.Type.groupchat).build();
+        Message privateMessage = alice.createMessage(alice.encrypt()).asBuilder("private").addExtension(new MUCUser()).build();
+
+        for (MessageOrOmemoMessage message : decryptMamMessages(groupMessage, privateMessage)) {
+            assertFalse(message.isOmemoMessage());
+        }
+        assertTrue(hasPreKey(1));
+        assertNull(store().loadRawSession(manager.getOwnDevice(), alice.device));
+    }
+
+    @Test
+    public void messagesWithoutSenderAreReturned() throws SmackException, IOException, CorruptedOmemoKeyException,
+            InterruptedException {
+        alice.startSession(1);
+        Message message = alice.createMessage(alice.encrypt());
+        Message plain = StanzaBuilder.buildMessage("plain").setBody("Hello").build();
+        Message encrypted = alice.createMessage(alice.encrypt()).asBuilder("encrypted").from((Jid) null).build();
+
+        List<MessageOrOmemoMessage> result = decryptMamMessages(message, plain, encrypted);
+        assertEquals(3, result.size());
+        assertTrue(result.get(0).isOmemoMessage());
+        assertEquals(plain, result.get(1).getMessage());
+        assertEquals(encrypted, result.get(2).getMessage());
+        assertPublishedPreKeys(2, 101);
     }
 
     @Test

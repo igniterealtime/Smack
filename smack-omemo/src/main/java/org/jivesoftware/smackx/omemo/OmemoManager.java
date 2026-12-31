@@ -450,7 +450,8 @@ public final class OmemoManager extends Manager {
     }
 
     /**
-     * Decrypt messages from a MAM query.
+     * Decrypt messages from a MAM query. Messages of MUCs are returned as they are, because the archive does not tell which
+     * device sent them.
      *
      * @param mamQuery The MAM query
      * @return list of decrypted OmemoMessages
