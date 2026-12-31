@@ -427,10 +427,8 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         });
 
         LoginContext loginContext = new LoginContext("alice", "secret", Resourcepart.from("res"));
-        List<org.jivesoftware.smack.packet.XmlElement> extensions = new ArrayList<>();
-        extensions.add(new FastElements.RequestToken("HT-SHA-256-NONE"));
-
         FastModule fastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
+        var extensions = getAuthenticateExtensions(fastModule, sasl2Feature, loginContext);
         Sasl2Authentication sasl2Auth = createSasl2Authentication(mockInternal, fastModule);
         Sasl2AuthenticationResult result = sasl2Auth.authenticate(loginContext, sasl2Feature, extensions);
 
@@ -535,6 +533,7 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             assertTrue(req instanceof Sasl2Nonza.Authenticate);
             Sasl2Nonza.Authenticate auth = (Sasl2Nonza.Authenticate) req;
             assertEquals("HT-SHA-256-NONE", auth.getMechanism());
+            assertNotNull(getExtension(auth.getExtensionElements(), FastElements.Fast.class));
 
             return new Sasl2Nonza.Failure(SASLError.credentials_expired, null, null);
         });
@@ -544,6 +543,8 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             assertTrue(req instanceof Sasl2Nonza.Authenticate);
             Sasl2Nonza.Authenticate auth = (Sasl2Nonza.Authenticate) req;
             assertEquals("ANONYMOUS", auth.getMechanism());
+            assertNull(getExtension(auth.getExtensionElements(), FastElements.Fast.class));
+            assertEquals("HT-SHA-256-NONE", getExtension(auth.getExtensionElements(), FastElements.RequestToken.class).getMechanism());
 
             FastElements.Token newIssuedToken = new FastElements.Token("brand-new-token-456", null);
             return new Sasl2Nonza.Success(null, "alice@example.org/res", Collections.singletonList(newIssuedToken));
@@ -953,7 +954,6 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             .addModule(DummyTransportModuleDescriptor.class)
             .with(FastModuleDescriptor.Builder.class)
                 .setFastToken(new FastToken("token-for-endp", "HT-SHA-256-ENDP"))
-                .setPreferredFastMechanism("HT-SHA-256-NONE")
                 .setAutoRequestToken(true)
                 .buildModule()
             .build();
@@ -961,10 +961,10 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         var connection = new ModularXmppClientToServerConnection(config);
         var mockInternal = new MockConnectionInternal(connection);
 
-        // Server advertises SASL2 with ANONYMOUS and FAST inline with HT-SHA-256-NONE
-        FastElements.Fast fastFeature = new FastElements.Fast(Collections.singletonList("HT-SHA-256-NONE"), true);
+        // The server supports the mechanism of the stored token, which is also the preferred mechanism.
+        FastElements.Fast fastFeature = new FastElements.Fast(Arrays.asList("HT-SHA-256-ENDP", "HT-SHA-256-NONE"), true);
         Sasl2Feature sasl2Feature = new Sasl2Feature(
-            Arrays.asList("HT-SHA-256-NONE", "ANONYMOUS"),
+            Arrays.asList("HT-SHA-256-ENDP", "HT-SHA-256-NONE", "ANONYMOUS"),
             Collections.singletonList(fastFeature)
         );
 
@@ -992,29 +992,19 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         });
 
         LoginContext loginContext = new LoginContext("alice", "secret", Resourcepart.from("res"));
-        Sasl2Module sasl2Module = connection.getConnectionModuleFor(Sasl2ModuleDescriptor.class);
-        assertNotNull(sasl2Module);
-
-        // Invoke selectBestAdvertisedFastMechanism flow via extensions check
         FastModule fastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
-        assertNotNull(fastModule);
-        FastToken token = fastModule.getFastToken();
-        assertNotNull(token);
-
         Sasl2Authentication sasl2Auth = createSasl2Authentication(mockInternal, fastModule);
-
-        // Transition with autoRequestToken enabled and ineligible token
-        List<org.jivesoftware.smack.packet.XmlElement> extensions = new ArrayList<>();
-        extensions.add(new FastElements.RequestToken("HT-SHA-256-NONE"));
+        var extensions = getAuthenticateExtensions(fastModule, sasl2Feature, loginContext);
 
         Sasl2AuthenticationResult result = sasl2Auth.authenticate(loginContext, sasl2Feature, extensions);
         assertNotNull(result);
         assertEquals("ANONYMOUS", result.getUsedSaslMechanism().getName());
         assertEquals("new-token-none", fastModule.getFastToken().getToken());
+        assertEquals("HT-SHA-256-NONE", fastModule.getFastToken().getMechanism());
     }
 
     @Test
-    public void testIntelligentSelectionOfAdvertisedFastMechanism() throws Exception {
+    public void testTokenForChannelBindingFastMechanismIsRequestedAndStored() throws Exception {
         var config = ModularXmppClientToServerConnectionConfiguration.builder()
             .setUsernameAndPassword("alice", "secret")
             .setXmppDomain("example.org")
@@ -1026,9 +1016,10 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
             .build();
 
         var connection = new ModularXmppClientToServerConnection(config);
-        var mockInternal = new MockConnectionInternal(connection);
+        SSLSession sslSession = TlsTestUtil.createSslSession(TLSUtils.PROTO_TLSV1_3,
+                        TlsTestUtil.createCertificate("SHA256withRSA"));
+        var mockInternal = new MockConnectionInternal(connection, sslSession);
 
-        // Server advertises NONE (prio 66) and ENDP (prio 61)
         FastElements.Fast fastFeature = new FastElements.Fast(
             Arrays.asList("HT-SHA-256-NONE", "HT-SHA-256-ENDP"),
             true
@@ -1050,36 +1041,24 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
                 }
             }
             assertNotNull(requestTokenExt);
-            // Verify that HT-SHA-256-ENDP (higher priority) is requested over HT-SHA-256-NONE
+            // XEP-0484 § 6 requires that mechanisms with channel binding are preferred.
             assertEquals("HT-SHA-256-ENDP", requestTokenExt.getMechanism());
 
             return new Sasl2Nonza.Success(null, "alice@example.org/res",
                 Collections.singletonList(new FastElements.Token("token-for-endp", null)));
         });
 
-        FastModule fastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
-        assertNotNull(fastModule);
-
-        // Verify selectBestAdvertisedFastMechanism picks ENDP over NONE based on priority
-        org.jivesoftware.smack.sasl.SASLMechanism bestMech = null;
-        for (org.jivesoftware.smack.sasl.SASLMechanism reg : SASLAuthentication.getRegisteredSASLMechanisms()) {
-            if (reg instanceof org.jivesoftware.smack.sasl.ht.SaslHtMechanism && fastFeature.getMechanisms().contains(reg.getName())) {
-                bestMech = reg;
-                break;
-            }
-        }
-        assertNotNull(bestMech);
-        assertEquals("HT-SHA-256-ENDP", bestMech.getName());
+        FastModule connectionFastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
+        FastModule fastModule = new FastModule(connectionFastModule.getModuleDescriptor(), mockInternal);
 
         LoginContext loginContext = new LoginContext("alice", "secret", Resourcepart.from("res"));
         Sasl2Authentication sasl2Auth = createSasl2Authentication(mockInternal, fastModule);
-        List<org.jivesoftware.smack.packet.XmlElement> extensions = Collections.singletonList(
-            new FastElements.RequestToken("HT-SHA-256-ENDP")
-        );
+        var extensions = getAuthenticateExtensions(fastModule, sasl2Feature, loginContext);
         Sasl2AuthenticationResult result = sasl2Auth.authenticate(loginContext, sasl2Feature, extensions);
         assertNotNull(result);
         assertEquals("ANONYMOUS", result.getUsedSaslMechanism().getName());
         assertEquals("token-for-endp", fastModule.getFastToken().getToken());
+        assertEquals("HT-SHA-256-ENDP", fastModule.getFastToken().getMechanism());
     }
 
     private static List<org.jivesoftware.smack.packet.XmlElement> getAuthenticateExtensions(FastModule fastModule,
