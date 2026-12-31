@@ -59,8 +59,14 @@ import org.jxmpp.jid.BareJid;
  * </p>
  * <p>
  * An account can have several clients, and each of them can have a key of its own. Therefore the entries of the list that belong to
- * other keys are never changed or removed, even if Smack does not understand them. Note that people encrypt their messages for
- * all keys in the list, hence every client that has announced its key is able to read them.
+ * other keys are published again, even if Smack does not understand them. Note that people encrypt their messages for all keys in
+ * the list, hence every client that has announced its key is able to read them.
+ * </p>
+ * <p>
+ * The entries are kept as {@link org.jivesoftware.smack.packet.StandardExtensionElement}, which can not represent all of XML. This
+ * only matters for entries with content that XEP-0373 does not define: the order of text and child elements within an entry can
+ * change, and text can get lost if there are also child elements. If an entry contains an element without a namespace, then only
+ * its fingerprint and its date are kept, and an entry that Smack does not understand is removed.
  * </p>
  * <p>
  * The nodes have to be read before they are written. If two clients do this at the same time, then the entry of one of them, or
