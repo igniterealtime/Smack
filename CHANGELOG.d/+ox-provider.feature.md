@@ -1,1 +1,1 @@
-Applications can now use their own `OpenPgpProvider`, for example one that keeps the keys in another process. It needs neither PGPainless nor an `OpenPgpStore` to send and receive messages.
+Applications can now use their own `OpenPgpProvider`, for example one that keeps the keys in another process. It needs neither PGPainless nor an `OpenPgpStore` to send and receive messages. The requests can have a context, which is an arbitrary object that the application passes to its provider.

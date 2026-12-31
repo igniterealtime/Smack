@@ -18,6 +18,8 @@ package org.jivesoftware.smackx.ox;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.Collections;
@@ -26,12 +28,14 @@ import java.util.Set;
 
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
+import org.jivesoftware.smackx.ox.element.OpenPgpElement;
+
 import org.junit.jupiter.api.Test;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
 
 /**
- * Tests {@link OpenPgpEncryptionRequest}.
+ * Tests {@link OpenPgpEncryptionRequest} and {@link OpenPgpDecryptionRequest}.
  */
 public class OpenPgpRequestTest extends SmackTestSuite {
 
@@ -42,7 +46,7 @@ public class OpenPgpRequestTest extends SmackTestSuite {
     public void argumentsAreCopiedTest() {
         byte[] content = { 1, 2, 3 };
         Set<BareJid> recipients = new HashSet<>(Collections.singleton(ALICE));
-        OpenPgpEncryptionRequest request = new OpenPgpEncryptionRequest(content, BOB, recipients);
+        OpenPgpEncryptionRequest request = new OpenPgpEncryptionRequest(content, BOB, recipients, null);
 
         content[0] = 0;
         recipients.add(BOB);
@@ -52,5 +56,36 @@ public class OpenPgpRequestTest extends SmackTestSuite {
         assertEquals(BOB, request.getOwnJid());
         assertEquals(Collections.singleton(ALICE), request.getRecipients());
         assertThrows(UnsupportedOperationException.class, () -> request.getRecipients().add(BOB));
+    }
+
+    /**
+     * Smack does not know what the context is, and may not even be allowed to look at it.
+     */
+    @Test
+    public void contextIsOnlyPassedOnTest() {
+        Object context = new Object() {
+            @Override
+            public int hashCode() {
+                throw new AssertionError();
+            }
+
+            @SuppressWarnings("EqualsWhichDoesntCheckParameterClass")
+            @Override
+            public boolean equals(Object other) {
+                throw new AssertionError();
+            }
+
+            @Override
+            public String toString() {
+                throw new AssertionError();
+            }
+        };
+        OpenPgpElement element = new OpenPgpElement("AAAA");
+        assertSame(context, new OpenPgpDecryptionRequest(null, null, element, ALICE, BOB, context).getContext());
+        assertNull(new OpenPgpDecryptionRequest(null, null, element, ALICE, BOB, null).getContext());
+
+        Set<BareJid> recipients = Collections.singleton(ALICE);
+        assertSame(context, new OpenPgpEncryptionRequest(new byte[0], BOB, recipients, context).getContext());
+        assertNull(new OpenPgpEncryptionRequest(new byte[0], BOB, recipients, null).getContext());
     }
 }

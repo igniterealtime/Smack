@@ -350,7 +350,7 @@ public final class OXInstantMessagingManager extends Manager {
 
         SigncryptElement signcryptElement = new SigncryptElement(jids, payload);
         byte[] encrypted = provider.signAndEncrypt(
-                        new OpenPgpEncryptionRequest(signcryptElement.toBytes(), ourJid, recipients));
+                        new OpenPgpEncryptionRequest(signcryptElement.toBytes(), ourJid, recipients, null));
         if (encrypted == null || encrypted.length == 0) {
             throw new OpenPgpException("The OpenPgpProvider did not return a message");
         }

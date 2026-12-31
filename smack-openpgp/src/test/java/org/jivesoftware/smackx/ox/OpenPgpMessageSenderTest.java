@@ -93,7 +93,7 @@ public class OpenPgpMessageSenderTest extends SmackTestSuite {
             }
         };
         OpenPgpDecryptionRequest request = new OpenPgpDecryptionRequest(null, null, new OpenPgpElement("AAAA"),
-                        JidTestUtil.BARE_JID_1, JidTestUtil.BARE_JID_2);
+                        JidTestUtil.BARE_JID_1, JidTestUtil.BARE_JID_2, null);
 
         OpenPgpContact sender = request.getSenderContact(store);
         assertEquals(JidTestUtil.BARE_JID_1, sender.getJid());

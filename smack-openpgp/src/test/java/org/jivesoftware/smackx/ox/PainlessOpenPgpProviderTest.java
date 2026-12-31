@@ -152,8 +152,8 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
         // The methods that do not use types of PGPainless
         byte[] content = signcryptElement.toBytes();
         OpenPgpElement element = new OpenPgpElement(aliceProvider.signAndEncrypt(
-                        new OpenPgpEncryptionRequest(content, alice, Collections.singleton(bob))));
-        decrypted = bobProvider.decryptAndOrVerify(new OpenPgpDecryptionRequest(bobConnection, null, element, alice, bob));
+                        new OpenPgpEncryptionRequest(content, alice, Collections.singleton(bob), null)));
+        decrypted = bobProvider.decryptAndOrVerify(new OpenPgpDecryptionRequest(bobConnection, null, element, alice, bob, null));
         assertEquals(OpenPgpMessage.State.signcrypt, decrypted.getState());
         assertTrue(decrypted.isVerified());
         assertArrayEquals(content, decrypted.getContentBytes());

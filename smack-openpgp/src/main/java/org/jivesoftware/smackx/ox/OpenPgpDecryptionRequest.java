@@ -39,6 +39,7 @@ public final class OpenPgpDecryptionRequest {
     private final OpenPgpElement element;
     private final BareJid sender;
     private final BareJid ownJid;
+    private final Object context;
     private final long receivedAt = System.nanoTime();
 
     /**
@@ -49,14 +50,17 @@ public final class OpenPgpDecryptionRequest {
      * @param element the element.
      * @param sender the JID of the sender of the stanza.
      * @param ownJid the JID of the account that received the element.
+     * @param context an arbitrary object for the provider, or <code>null</code>. Smack only passes it on, and does not call any
+     *         of its methods.
      */
     public OpenPgpDecryptionRequest(XMPPConnection connection, Message message, OpenPgpElement element, BareJid sender,
-                    BareJid ownJid) {
+                    BareJid ownJid, Object context) {
         this.connection = connection;
         this.message = message;
         this.element = Objects.requireNonNull(element);
         this.sender = Objects.requireNonNull(sender);
         this.ownJid = Objects.requireNonNull(ownJid);
+        this.context = context;
     }
 
     /**
@@ -102,6 +106,16 @@ public final class OpenPgpDecryptionRequest {
      */
     public BareJid getOwnJid() {
         return ownJid;
+    }
+
+    /**
+     * Get what the caller wants to tell the provider about this message. Smack only passes it on.
+     *
+     * @return the context, or <code>null</code> if there is none, for example because Smack and not the application
+     *         created the request.
+     */
+    public Object getContext() {
+        return context;
     }
 
     /**

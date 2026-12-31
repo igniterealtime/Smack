@@ -203,7 +203,7 @@ public class SendOxMessageTest extends SmackTestSuite {
     private OpenPgpMessage decryptOwnMessage(OpenPgpStore store) throws OpenPgpException {
         assertEquals(1, sentMessages.size());
         return new PainlessOpenPgpProvider(store).decryptAndOrVerify(new OpenPgpDecryptionRequest(null, null,
-                        OpenPgpElement.fromStanza(sentMessages.get(0)), ownJid, ownJid));
+                        OpenPgpElement.fromStanza(sentMessages.get(0)), ownJid, ownJid, null));
     }
 
     /**

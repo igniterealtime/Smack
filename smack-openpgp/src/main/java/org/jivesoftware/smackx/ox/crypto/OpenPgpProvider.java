@@ -31,9 +31,17 @@ import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
  * elsewhere, for example in another process.
  * </p>
  * <p>
+ * The context of a request is passed on from the caller, for example to tell the provider to which question a message is the
+ * answer. It is <code>null</code> for all requests of {@link OpenPgpManager}.
+ * </p>
+ * <p>
  * The methods may block. They are invoked by multiple threads at the same time. {@link OpenPgpManager} passes the received
  * messages of a sender to the provider one after the other, in the order in which they were received. This does not apply to the
  * messages that are decrypted or sent by the application.
+ * </p>
+ * <p>
+ * If the thread is interrupted while a method waits, and it can not do its task without waiting, then it has to set the interrupt
+ * flag again and throw an {@link OpenPgpException}. Smack does not clear the flag.
  * </p>
  * <p>
  * A provider that was replaced, see {@link OpenPgpManager#setOpenPgpProvider(OpenPgpProvider)}, is still used for the messages

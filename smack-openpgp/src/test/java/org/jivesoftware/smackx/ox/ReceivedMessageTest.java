@@ -690,7 +690,7 @@ public class ReceivedMessageTest extends SmackTestSuite {
     private PainlessOpenPgpMessage decrypt(byte[] message, BareJid sender, XMPPConnection connection)
                     throws IOException, PGPException {
         OpenPgpDecryptionRequest request = new OpenPgpDecryptionRequest(connection, null,
-                new OpenPgpElement(Base64.encodeToString(message)), sender, BOB);
+                new OpenPgpElement(Base64.encodeToString(message)), sender, BOB, null);
         try {
             return checked(new PainlessOpenPgpProvider(store).decryptAndOrVerify(request));
         } catch (OpenPgpException e) {

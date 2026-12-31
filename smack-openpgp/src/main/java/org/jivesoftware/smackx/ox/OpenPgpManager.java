@@ -833,7 +833,7 @@ public final class OpenPgpManager extends Manager {
             throw new IllegalStateException("No OpenPgpProvider set!");
         }
         OpenPgpMessage decrypted = provider.decryptAndOrVerify(
-                        new OpenPgpDecryptionRequest(connection, null, element, sender, getJidOrThrow()));
+                        new OpenPgpDecryptionRequest(connection, null, element, sender, getJidOrThrow(), null));
         if (decrypted == null) {
             throw new OpenPgpException("The OpenPgpProvider returned null");
         }
@@ -868,7 +868,7 @@ public final class OpenPgpManager extends Manager {
         }
         // The request also records when the message was received.
         final OpenPgpDecryptionRequest request = new OpenPgpDecryptionRequest(connection, message, element, from,
-                        ourJid.asBareJid());
+                        ourJid.asBareJid(), null);
         asyncButOrdered.performAsyncButOrdered(from, () -> processOpenPgpElement(provider, from, request));
     }
 

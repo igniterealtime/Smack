@@ -529,7 +529,8 @@ public class InvalidInputTest extends SmackTestSuite {
     }
 
     private OpenPgpDecryptionRequest requestOfBob(byte[] message) {
-        return new OpenPgpDecryptionRequest(connection, null, new OpenPgpElement(Base64.encodeToString(message)), ALICE, BOB);
+        return new OpenPgpDecryptionRequest(connection, null, new OpenPgpElement(message), ALICE, BOB,
+                        null);
     }
 
     private PainlessOpenPgpMessage decryptAsBob(byte[] message) throws IOException, PGPException {

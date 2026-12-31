@@ -38,6 +38,7 @@ public final class OpenPgpEncryptionRequest {
     private final byte[] content;
     private final BareJid ownJid;
     private final Set<BareJid> recipients;
+    private final Object context;
 
     /**
      * Create a request.
@@ -46,14 +47,18 @@ public final class OpenPgpEncryptionRequest {
      *         {@link SigncryptElement#toBytes()}.
      * @param ownJid the JID of our account.
      * @param recipients the JIDs of the recipients.
+     * @param context an arbitrary object for the provider, or <code>null</code>. Smack only passes it on, and does not call any
+     *         of its methods.
      */
-    public OpenPgpEncryptionRequest(byte[] content, BareJid ownJid, Set<? extends BareJid> recipients) {
+    public OpenPgpEncryptionRequest(byte[] content, BareJid ownJid, Set<? extends BareJid> recipients,
+                    Object context) {
         this.content = content.clone();
         this.ownJid = Objects.requireNonNull(ownJid);
         Set<BareJid> recipientsCopy = new LinkedHashSet<>();
         for (BareJid recipient : recipients) {
             recipientsCopy.add(Objects.requireNonNull(recipient));
         }
+        this.context = context;
         this.recipients = Collections.unmodifiableSet(recipientsCopy);
     }
 
@@ -82,5 +87,15 @@ public final class OpenPgpEncryptionRequest {
      */
     public Set<BareJid> getRecipients() {
         return recipients;
+    }
+
+    /**
+     * Get what the caller wants to tell the provider about this message. Smack only passes it on.
+     *
+     * @return the context, or <code>null</code> if there is none, for example because Smack and not the application
+     *         created the request.
+     */
+    public Object getContext() {
+        return context;
     }
 }
