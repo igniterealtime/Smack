@@ -48,7 +48,6 @@ import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smack.roster.Roster;
 import org.jivesoftware.smack.util.stringencoder.Base64;
-import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.caps.EntityCapsManager;
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
@@ -875,45 +874,16 @@ public final class OpenPgpManager extends Manager {
     private void processOpenPgpElement(OpenPgpProvider provider, EntityBareJid from, OpenPgpDecryptionRequest request) {
         final Message message = request.getMessage();
 
-        final OpenPgpMessage decrypted;
+        final OpenedContent<OpenPgpContentElement> content;
         try {
-            decrypted = provider.decryptAndOrVerify(request);
-        } catch (OpenPgpException e) {
-            reportFailure(from, message, Reason.DECRYPTION_FAILED, null, e);
-            return;
-        } catch (RuntimeException e) {
-            reportFailure(from, message, Reason.PROVIDER_ERROR, null, e);
+            content = new OpenPgpContentProcessor(provider).open(request);
+        } catch (OpenPgpMessageRejectedException e) {
+            // The cause is null or one of the exceptions which the constructor accepts.
+            reportFailure(from, message, toFailedReason(e.getReason()), e.getOpenPgpMessage(), (Exception) e.getCause());
             return;
         }
-        if (decrypted == null) {
-            reportFailure(from, message, Reason.PROVIDER_ERROR, null, null);
-            return;
-        }
-
-        // The provider only returns the signatures that were made by a key of the sender. Note that the state is also
-        // signcrypt or sign if the message was signed by someone else. Check this first, so that the content is only parsed if
-        // it is from the sender.
-        final boolean isSigned = decrypted.getState() != OpenPgpMessage.State.crypt;
-        if (isSigned && !decrypted.isVerified()) {
-            reportFailure(from, message, Reason.NOT_SIGNED_BY_SENDER, decrypted, null);
-            return;
-        }
-
-        final OpenPgpContentElement contentElement;
-        try {
-            contentElement = decrypted.getOpenPgpContentElement();
-        } catch (OpenPgpMessage.ContentMismatchException e) {
-            reportFailure(from, message, Reason.CONTENT_DOES_NOT_MATCH_STATE, decrypted, e);
-            return;
-        } catch (XmlPullParserException | IOException e) {
-            reportFailure(from, message, Reason.INVALID_CONTENT, decrypted, e);
-            return;
-        }
-
-        if (isSigned && !isAddressedToUs(message, request.getOwnJid(), contentElement)) {
-            reportFailure(from, message, Reason.NOT_ADDRESSED_TO_US, decrypted, null);
-            return;
-        }
+        final OpenPgpContentElement contentElement = content.getElement();
+        final OpenPgpMessage decrypted = content.getOpenPgpMessage();
 
         boolean hasListener = false;
         if (contentElement instanceof SigncryptElement) {
@@ -943,23 +913,25 @@ public final class OpenPgpManager extends Manager {
         }
     }
 
-    /**
-     * Check the recipients of a signed message as required by XEP-0373 § 3.2. Otherwise the recipient of a message could forward
-     * it to someone else, who would believe to be the intended recipient (Surreptitious Forwarding).
-     * <p>
-     * The recipient of the stanza is not sufficient, as it is not protected. Hence our own JID also has to be among the signed
-     * recipients.
-     * </p>
-     *
-     * @param message the message which contained the OpenPGP element.
-     * @param ownJid our JID at the time the message was received.
-     * @param contentElement the signed content element.
-     * @return <code>true</code> if the message can be accepted.
-     */
-    private static boolean isAddressedToUs(Message message, BareJid ownJid, OpenPgpContentElement contentElement) {
-        // A stanza without 'to' is addressed to our account, see RFC 6120 § 8.1.1.1.
-        Jid outerTo = message.getTo();
-        return contentElement.isAddressedTo(ownJid) && (outerTo == null || contentElement.isAddressedTo(outerTo));
+    private static Reason toFailedReason(OpenPgpMessageRejectedException.Reason reason) {
+        switch (reason) {
+        case DECRYPTION_FAILED:
+            return Reason.DECRYPTION_FAILED;
+        case PROVIDER_ERROR:
+            return Reason.PROVIDER_ERROR;
+        case NOT_SIGNED_BY_SENDER:
+            return Reason.NOT_SIGNED_BY_SENDER;
+        case INVALID_CONTENT:
+            return Reason.INVALID_CONTENT;
+        case CONTENT_DOES_NOT_MATCH_STATE:
+            return Reason.CONTENT_DOES_NOT_MATCH_STATE;
+        case NOT_ADDRESSED_TO_US:
+            return Reason.NOT_ADDRESSED_TO_US;
+        case NOT_SIGNCRYPT:
+            // Messages of every kind are opened.
+            break;
+        }
+        throw new AssertionError("Unexpected reason: " + reason);
     }
 
     private void reportFailure(EntityBareJid sender, Message message, Reason reason, OpenPgpMessage openPgpMessage,
