@@ -22,6 +22,7 @@ import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -85,6 +86,54 @@ public abstract class OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
     public abstract CiphertextTuple doubleRatchetEncrypt(OmemoDevice recipient, byte[] messageKey);
 
     /**
+     * Called after a bundle with our current keys was published, while the monitor of the OmemoManager is held.
+     * <p>
+     * PreKeys that were used before can no longer be fetched from now on, unless they are still part of the bundle because
+     * they could not be deleted. A ratchet that keeps them for a while, see
+     * {@link OmemoConfiguration#getKeepUsedPreKeysForHours()}, has to count from here. The default implementation does
+     * nothing.
+     * </p>
+     *
+     * @param publishedPreKeys the public preKeys in the bundle, by their id.
+     */
+    protected void onBundlePublished(Map<Integer, byte[]> publishedPreKeys) {
+    }
+
+    /**
+     * Called when used preKeys may have expired, while the monitor of the OmemoManager is held. The default
+     * implementation does nothing.
+     *
+     * @see #onBundlePublished(Map)
+     */
+    protected void removeExpiredPreKeys() {
+    }
+
+    /**
+     * Called before messages from the archive of the server are decrypted and afterwards, while the monitor of the
+     * OmemoManager is held. The default implementation does nothing.
+     * <p>
+     * If a ratchet keeps used preKeys, then XEP-0384 requires that a session which was established by such a message is
+     * replaced before it is used to send something.
+     * </p>
+     *
+     * @param decryptingArchive <code>true</code> if the following messages are from the archive.
+     * @see #isSessionToBeReplaced(OmemoDevice)
+     */
+    protected void setDecryptingArchive(boolean decryptingArchive) {
+    }
+
+    /**
+     * Check if a new session has to be built before something is sent to the device, although there is one. Called while
+     * the monitor of the OmemoManager is held. The default implementation returns <code>false</code>.
+     *
+     * @param contactsDevice the device.
+     * @return <code>true</code> if the current session should not be used to send something.
+     */
+    protected boolean isSessionToBeReplaced(OmemoDevice contactsDevice) {
+        return false;
+    }
+
+    /**
      * Try to decrypt the transported message key using the double ratchet session.
      *
      * @param element omemoElement
@@ -106,8 +155,14 @@ public abstract class OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         // Find key with our ID.
         for (OmemoKeyElement k : keys) {
             if (k.getId() == keyId) {
+                byte[] encryptedKey = k.getData();
+                if (encryptedKey == null || encryptedKey.length == 0) {
+                    decryptExceptions.add(new CryptoFailedException("The encrypted message key is malformed"));
+                    continue;
+                }
+
                 try {
-                    unpackedKey = doubleRatchetDecrypt(sender, k.getData());
+                    unpackedKey = doubleRatchetDecrypt(sender, encryptedKey);
                     preKey = k.isPreKey();
                     break;
                 } catch (CryptoFailedException e) {
@@ -170,6 +225,10 @@ public abstract class OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         if (cipherAndAuthTag.getAuthTag() == null || cipherAndAuthTag.getAuthTag().length != 16) {
             throw new CryptoFailedException("AuthenticationTag is null or has wrong length: "
                     + (cipherAndAuthTag.getAuthTag() == null ? "null" : cipherAndAuthTag.getAuthTag().length));
+        }
+
+        if (cipherAndAuthTag.getIv() == null) {
+            throw new CryptoFailedException("The initialization vector is missing or malformed");
         }
 
         byte[] encryptedBody = payloadAndAuthTag(element, cipherAndAuthTag.getAuthTag());

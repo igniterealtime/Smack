@@ -497,7 +497,17 @@ public abstract class SmackException extends Exception {
         private final CertificateException certificateException;
 
         public SmackCertificateException(CertificateException certificateException) {
+            super(createMessage(certificateException), certificateException);
             this.certificateException = certificateException;
+        }
+
+        private static String createMessage(CertificateException certificateException) {
+            final String message = "The certificate of the server was not accepted";
+            final String reason = certificateException.getMessage();
+            if (reason == null || reason.isEmpty()) {
+                return message;
+            }
+            return message + ": " + reason;
         }
 
         public CertificateException getCertificateException() {

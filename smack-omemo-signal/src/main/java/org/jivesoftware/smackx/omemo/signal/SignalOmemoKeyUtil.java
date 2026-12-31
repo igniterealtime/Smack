@@ -21,6 +21,7 @@
 package org.jivesoftware.smackx.omemo.signal;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.List;
 import java.util.TreeMap;
 
@@ -90,6 +91,11 @@ public class SignalOmemoKeyUtil extends OmemoKeyUtil<IdentityKeyPair, IdentityKe
     public SessionRecord rawSessionFromBytes(byte[] data) throws IOException {
         if (data == null) return null;
         return new SessionRecord(data);
+    }
+
+    @Override
+    public Instant getSignedPreKeyCreationTime(SignedPreKeyRecord signedPreKey) {
+        return Instant.ofEpochMilli(signedPreKey.getTimestamp());
     }
 
     @Override

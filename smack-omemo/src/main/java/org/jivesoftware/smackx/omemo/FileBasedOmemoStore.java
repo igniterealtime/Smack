@@ -473,6 +473,9 @@ public abstract class FileBasedOmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigP
 
         try (DataInputStream in = new DataInputStream(new FileInputStream(target))) {
             return in.readLong();
+        } catch (EOFException e) {
+            LOGGER.log(Level.WARNING, "Ignoring truncated file " + target, e);
+            return null;
         }
     }
 

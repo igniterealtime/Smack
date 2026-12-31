@@ -53,6 +53,7 @@ public class OmemoConfigurationTest {
         }
 
         // Renew signedPreKeys
+        assertTrue(OmemoConfiguration.getRenewOldSignedPreKeys());
         OmemoConfiguration.setRenewOldSignedPreKeys(false);
         assertEquals(false, OmemoConfiguration.getRenewOldSignedPreKeys());
         OmemoConfiguration.setRenewOldSignedPreKeys(true);
@@ -65,11 +66,33 @@ public class OmemoConfigurationTest {
         } catch (IllegalArgumentException e) {
             // Expected
         }
+        assertEquals(24 * 30, OmemoConfiguration.getKeepOldSignedPreKeysForHours());
+        OmemoConfiguration.setKeepOldSignedPreKeysForHours(99);
+        assertEquals(99, OmemoConfiguration.getKeepOldSignedPreKeysForHours());
+        try {
+            OmemoConfiguration.setKeepOldSignedPreKeysForHours(0);
+            TestCase.fail("OmemoConfiguration.setKeepOldSignedPreKeysForHours should not accept values <= 0");
+        } catch (IllegalArgumentException e) {
+            // Expected
+        }
         OmemoConfiguration.setMaxNumberOfStoredSignedPreKeys(6);
         assertEquals(6, OmemoConfiguration.getMaxNumberOfStoredSignedPreKeys());
         try {
             OmemoConfiguration.setMaxNumberOfStoredSignedPreKeys(0);
             TestCase.fail("OmemoConfiguration.setMaxNumberOfStoredSignedPreKeys should not accept values <= 0");
+        } catch (IllegalArgumentException e) {
+            // Expected
+        }
+
+        // Keep used preKeys
+        assertEquals(24, OmemoConfiguration.getKeepUsedPreKeysForHours());
+        OmemoConfiguration.setKeepUsedPreKeysForHours(0);
+        assertEquals(0, OmemoConfiguration.getKeepUsedPreKeysForHours());
+        OmemoConfiguration.setKeepUsedPreKeysForHours(24);
+        assertEquals(24, OmemoConfiguration.getKeepUsedPreKeysForHours());
+        try {
+            OmemoConfiguration.setKeepUsedPreKeysForHours(-1);
+            TestCase.fail("OmemoConfiguration.setKeepUsedPreKeysForHours should not accept values < 0");
         } catch (IllegalArgumentException e) {
             // Expected
         }

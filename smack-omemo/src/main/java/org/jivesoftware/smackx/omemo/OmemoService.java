@@ -43,6 +43,7 @@ import javax.crypto.NoSuchPaddingException;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaError;
@@ -52,6 +53,7 @@ import org.jivesoftware.smackx.mam.MamManager;
 import org.jivesoftware.smackx.muc.MultiUserChat;
 import org.jivesoftware.smackx.muc.MultiUserChatManager;
 import org.jivesoftware.smackx.muc.Occupant;
+import org.jivesoftware.smackx.muc.packet.MUCUser;
 import org.jivesoftware.smackx.omemo.element.OmemoBundleElement;
 import org.jivesoftware.smackx.omemo.element.OmemoDeviceListElement;
 import org.jivesoftware.smackx.omemo.element.OmemoDeviceListElement_VAxolotl;
@@ -75,6 +77,7 @@ import org.jivesoftware.smackx.omemo.trust.OmemoTrustCallback;
 import org.jivesoftware.smackx.omemo.trust.TrustState;
 import org.jivesoftware.smackx.omemo.util.MessageOrOmemoMessage;
 import org.jivesoftware.smackx.omemo.util.OmemoConstants;
+import org.jivesoftware.smackx.omemo.util.OmemoKeyUtil;
 import org.jivesoftware.smackx.omemo.util.OmemoMessageBuilder;
 import org.jivesoftware.smackx.pep.PepManager;
 import org.jivesoftware.smackx.pubsub.LeafNode;
@@ -112,7 +115,6 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
     private static OmemoService<?, ?, ?, ?, ?, ?, ?, ?, ?> INSTANCE;
 
     private OmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_Addr, T_ECPub, T_Bundle, T_Ciph> omemoStore;
-    private final HashMap<OmemoManager, OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_Addr, T_ECPub, T_Bundle, T_Ciph>> omemoRatchets = new HashMap<>();
 
     protected OmemoService() {
 
@@ -213,15 +215,14 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      * @param manager OmemoManager we want to have the ratchet for.
      * @return OmemoRatchet instance
      */
+    @SuppressWarnings("unchecked")
     protected OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_Addr, T_ECPub, T_Bundle, T_Ciph>
     getOmemoRatchet(OmemoManager manager) {
-        OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_Addr, T_ECPub, T_Bundle, T_Ciph>
-                omemoRatchet = omemoRatchets.get(manager);
-        if (omemoRatchet == null) {
-            omemoRatchet = instantiateOmemoRatchet(manager, omemoStore);
-            omemoRatchets.put(manager, omemoRatchet);
+        if (manager.ratchet == null) {
+            registerRatchetForManager(manager);
         }
-        return omemoRatchet;
+        return (OmemoRatchet<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_Addr, T_ECPub, T_Bundle, T_Ciph>)
+                manager.ratchet;
     }
 
     /**
@@ -230,7 +231,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      * @param manager manager.
      */
     void registerRatchetForManager(OmemoManager manager) {
-        omemoRatchets.put(manager, instantiateOmemoRatchet(manager, getOmemoStoreBackend()));
+        manager.ratchet = instantiateOmemoRatchet(manager, getOmemoStoreBackend());
     }
 
     /**
@@ -262,9 +263,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             getOmemoStoreBackend().changeSignedPreKey(userDevice);
         }
 
-        // Pack and publish bundle
-        OmemoBundleElement bundle = getOmemoStoreBackend().packOmemoBundle(userDevice);
-        publishBundle(manager.getConnection(), userDevice, bundle);
+        publishBundle(manager);
 
         // Fetch device list and republish deviceId if necessary
         refreshAndRepublishDeviceList(manager.getConnection(), userDevice);
@@ -300,10 +299,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             throw new IllegalArgumentException("\"Thou shall not update thy own ratchet!\" - William Shakespeare");
         }
 
-        // Establish session if necessary
-        if (!hasSession(userDevice, contactsDevice)) {
-            buildFreshSessionWithDevice(manager.getConnection(), userDevice, contactsDevice);
-        }
+        ensureSession(manager, contactsDevice);
 
         // Generate fresh AES key and IV
         byte[] messageKey = OmemoMessageBuilder.generateKey(KEYTYPE, KEYLENGTH);
@@ -363,7 +359,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         // Do not encrypt for our own device.
         removeOurDevice(userDevice, contactsDevices);
 
-        buildMissingSessionsWithDevices(manager.getConnection(), userDevice, contactsDevices);
+        Map<OmemoDevice, Throwable> devicesWithoutSession = ensureSessions(manager, contactsDevices);
 
         Set<OmemoDevice> undecidedDevices = getUndecidedDevices(userDevice, manager.getTrustCallback(), contactsDevices);
         if (!undecidedDevices.isEmpty()) {
@@ -383,15 +379,10 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         }
 
         for (OmemoDevice contactsDevice : contactsDevices) {
-            // Build missing sessions
-            if (!hasSession(userDevice, contactsDevice)) {
-                try {
-                    buildFreshSessionWithDevice(manager.getConnection(), userDevice, contactsDevice);
-                } catch (CorruptedOmemoKeyException | CannotEstablishOmemoSessionException e) {
-                    LOGGER.log(Level.WARNING, "Could not build session with " + contactsDevice + ".", e);
-                    skippedRecipients.put(contactsDevice, e);
-                    continue;
-                }
+            // Do not try to build the session again. Its identity key may be another one than the one we just checked.
+            if (devicesWithoutSession.containsKey(contactsDevice)) {
+                skippedRecipients.put(contactsDevice, devicesWithoutSession.get(contactsDevice));
+                continue;
             }
 
             int messageCounter = omemoStore.loadOmemoMessageCounter(userDevice, contactsDevice);
@@ -441,6 +432,8 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
 
     /**
      * Decrypt an OMEMO message.
+     * The caller has to hold the monitor of the manager. libsignal calls back into the manager, which then requires that
+     * monitor, while it holds a lock that is shared by all sessions. So taking them in another order causes a deadlock.
      *
      * @param managerGuard authenticated OmemoManager.
      * @param senderJid BareJid of the sender.
@@ -486,6 +479,32 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             // KeyTransportMessages don't require decryption of the payload.
             return new OmemoMessage.Received(omemoElement, cipherAndAuthTag.getKey(), cipherAndAuthTag.getIv(),
                     null, senderFingerprint, senderDevice, cipherAndAuthTag.wasPreKeyEncrypted());
+        }
+    }
+
+    /**
+     * Decrypt an OMEMO message that was not just received from its sender.
+     *
+     * @param managerGuard authenticated OmemoManager.
+     * @param senderJid BareJid of the sender.
+     * @param omemoElement omemoElement.
+     * @return decrypted OmemoMessage object.
+     *
+     * @throws CorruptedOmemoKeyException if the identityKey of the sender is damaged.
+     * @throws CryptoFailedException if decryption fails.
+     * @throws NoRawSessionException if we have no session with the device and it sent a normal (non-preKey) message.
+     * @throws IOException if an I/O error occurred.
+     * @see #decryptMessage(OmemoManager.LoggedInOmemoManager, BareJid, OmemoElement)
+     */
+    OmemoMessage.Received decryptArchivedMessage(OmemoManager.LoggedInOmemoManager managerGuard, BareJid senderJid,
+                                                 OmemoElement omemoElement)
+            throws CorruptedOmemoKeyException, CryptoFailedException, NoRawSessionException, IOException {
+        OmemoRatchet<?, ?, ?, ?, ?, ?, ?, ?, ?> ratchet = getOmemoRatchet(managerGuard.get());
+        ratchet.setDecryptingArchive(true);
+        try {
+            return decryptMessage(managerGuard, senderJid, omemoElement);
+        } finally {
+            ratchet.setDecryptingArchive(false);
         }
     }
 
@@ -563,12 +582,13 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      * @throws XMPPException.XMPPErrorException if there was an XMPP error returned.
      * @throws PubSubException.NotALeafNodeException if a PubSub leaf node operation was attempted on a non-leaf node.
      * @throws PubSubException.NotAPubSubNodeException if a involved node is not a PubSub node.
+     * @throws IOException if the node contains something else.
      */
     private static OmemoBundleElement fetchBundle(XMPPConnection connection,
                                                   OmemoDevice contactsDevice)
             throws SmackException.NotConnectedException, InterruptedException, SmackException.NoResponseException,
             XMPPException.XMPPErrorException, PubSubException.NotALeafNodeException,
-            PubSubException.NotAPubSubNodeException {
+            PubSubException.NotAPubSubNodeException, IOException {
 
         PubSubManager pm = PubSubManager.getInstanceFor(connection, contactsDevice.getJid());
         LeafNode node = pm.getLeafNode(contactsDevice.getBundleNodeName());
@@ -577,12 +597,37 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             return null;
         }
 
-        List<PayloadItem<OmemoBundleElement>> bundleItems = node.getItems();
-        if (bundleItems.isEmpty()) {
+        return getLatestPayload(node, OmemoBundleElement.class);
+    }
+
+    /**
+     * Get the payload of the latest item of a node. The owner of the node can publish anything.
+     *
+     * @param node the node.
+     * @param payloadType the expected type of the payload.
+     * @param <E> the expected type of the payload.
+     * @return the payload, or <code>null</code> if there is no item.
+     *
+     * @throws IOException if the item has another or no payload.
+     * @throws SmackException.NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws SmackException.NoResponseException if there was no response from the remote entity.
+     * @throws XMPPException.XMPPErrorException if there was an XMPP error returned.
+     */
+    private static <E extends ExtensionElement> E getLatestPayload(LeafNode node, Class<E> payloadType)
+            throws SmackException.NotConnectedException, InterruptedException, SmackException.NoResponseException,
+            XMPPException.XMPPErrorException, IOException {
+        List<?> items = node.getItems();
+        if (items.isEmpty()) {
             return null;
         }
 
-        return bundleItems.get(bundleItems.size() - 1).getPayload();
+        Object item = items.get(items.size() - 1);
+        Object payload = item instanceof PayloadItem ? ((PayloadItem<?>) item).getPayload() : null;
+        if (!payloadType.isInstance(payload)) {
+            throw new IOException("The item of node " + node.getId() + " does not contain a " + payloadType.getSimpleName());
+        }
+        return payloadType.cast(payload);
     }
 
     /**
@@ -606,6 +651,147 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
     }
 
     /**
+     * Publish our current keys.
+     *
+     * @param manager our OmemoManager.
+     *
+     * @throws CorruptedOmemoKeyException if one of our keys is corrupted.
+     * @throws XMPPException.XMPPErrorException if there was an XMPP error returned.
+     * @throws SmackException.NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws SmackException.NoResponseException if there was no response from the remote entity.
+     * @throws NotALeafNodeException if a PubSub leaf node operation was attempted on a non-leaf node.
+     * @throws IOException if an I/O error occurred.
+     */
+    void publishBundle(OmemoManager manager)
+            throws CorruptedOmemoKeyException, XMPPException.XMPPErrorException, SmackException.NotConnectedException,
+            InterruptedException, SmackException.NoResponseException, NotALeafNodeException, IOException {
+        synchronized (manager) {
+            OmemoDevice userDevice = manager.getOwnDevice();
+            OmemoBundleElement bundle = getOmemoStoreBackend().packOmemoBundle(userDevice);
+            publishBundle(manager.getConnection(), userDevice, bundle);
+            manager.bundleState.setPublished(getOmemoStoreBackend().getFingerprint(userDevice), bundle.getPreKeys().keySet(),
+                    bundle.getSignedPreKeyId());
+            getOmemoRatchet(manager).onBundlePublished(bundle.getPreKeys());
+            // They expire at once if they are not to be kept any more.
+            getOmemoRatchet(manager).removeExpiredPreKeys();
+            manager.scheduleRemovalOfExpiredPreKeys();
+        }
+    }
+
+    void removeExpiredPreKeys(OmemoManager manager) {
+        synchronized (manager) {
+            getOmemoRatchet(manager).removeExpiredPreKeys();
+        }
+    }
+
+    /**
+     * Replace the keys that were used or are too old, and publish our bundle if it does not contain our current keys. The
+     * latter happens in the background, and is repeated if it fails. This has to be called after messages were decrypted.
+     *
+     * @param manager our OmemoManager.
+     */
+    void refreshBundle(OmemoManager manager) {
+        synchronized (manager) {
+            try {
+                OmemoDevice userDevice = manager.getOwnDevice();
+                if (getOmemoStoreBackend().loadOmemoPreKeys(userDevice).size() < OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE) {
+                    getOmemoStoreBackend().replenishKeys(userDevice);
+                }
+                if (shouldRotateSignedPreKey(userDevice)) {
+                    getOmemoStoreBackend().changeSignedPreKey(userDevice);
+                }
+
+                if (isBundlePublished(manager)) {
+                    getOmemoStoreBackend().removeOldSignedPreKeys(userDevice);
+                } else {
+                    scheduleBundlePublication(manager);
+                }
+            } catch (CorruptedOmemoKeyException | IOException e) {
+                LOGGER.log(Level.WARNING, "Could not replace our used keys", e);
+            }
+        }
+    }
+
+    private boolean isBundlePublished(OmemoManager manager) throws CorruptedOmemoKeyException, IOException {
+        OmemoDevice userDevice = manager.getOwnDevice();
+        return manager.bundleState.isPublished(getOmemoStoreBackend().getFingerprint(userDevice),
+                getOmemoStoreBackend().loadOmemoPreKeys(userDevice).keySet(),
+                getOmemoStoreBackend().loadCurrentOmemoSignedPreKeyId(userDevice));
+    }
+
+    private void scheduleBundlePublication(OmemoManager manager) {
+        OmemoBundleState state = manager.bundleState;
+        if (state.isPublicationScheduled() || state.isPurged()) {
+            return;
+        }
+        scheduleOrReplaceBundlePublication(manager);
+    }
+
+    private void scheduleOrReplaceBundlePublication(OmemoManager manager) {
+        OmemoBundleState state = manager.bundleState;
+        long publicationId = state.schedulePublication();
+        manager.runInBackground(() -> {
+            synchronized (manager) {
+                if (state.isPublicationScheduled(publicationId)) {
+                    publishOutdatedBundle(manager);
+                }
+            }
+        }, state.getDelayMillis(System.currentTimeMillis()));
+    }
+
+    /**
+     * Has to be called after the login, as a scheduled publication that was due in the meantime was not carried out.
+     *
+     * @param manager our OmemoManager.
+     */
+    void resumeBundlePublication(OmemoManager manager) {
+        synchronized (manager) {
+            if (manager.bundleState.isPublicationScheduled()) {
+                scheduleOrReplaceBundlePublication(manager);
+            }
+        }
+    }
+
+    /**
+     * Publish our bundle if that was scheduled and is still necessary.
+     *
+     * @param manager our OmemoManager.
+     */
+    void publishOutdatedBundle(OmemoManager manager) {
+        synchronized (manager) {
+            OmemoBundleState state = manager.bundleState;
+            XMPPConnection connection = manager.getConnection();
+            // If we are not logged in, then the publication stays scheduled and is resumed after the next login.
+            if (!state.isPublicationScheduled() || connection == null || !connection.isAuthenticated()) {
+                return;
+            }
+            state.cancelPublication();
+
+            boolean attemptCounted = false;
+            try {
+                // There is no identity key if our keys were purged in the meantime.
+                if (getOmemoStoreBackend().getFingerprint(manager.getOwnDevice()) == null || isBundlePublished(manager)) {
+                    return;
+                }
+                LOGGER.log(Level.FINE, "Our keys changed. Upload a fresh bundle.");
+                state.beginAttempt(System.currentTimeMillis());
+                attemptCounted = true;
+                publishBundle(manager);
+            } catch (CorruptedOmemoKeyException | InterruptedException | SmackException.NoResponseException
+                    | SmackException.NotConnectedException | XMPPException.XMPPErrorException
+                    | NotALeafNodeException | IOException e) {
+                LOGGER.log(Level.WARNING, "Could not publish our bundle, trying it again later", e);
+                if (!attemptCounted) {
+                    // Our keys could not be loaded. Without this, it would be tried again without any delay.
+                    state.beginAttempt(System.currentTimeMillis());
+                }
+                scheduleBundlePublication(manager);
+            }
+        }
+    }
+
+    /**
      * Retrieve the OMEMO device list of a contact.
      *
      * @param connection authenticated XMPP connection.
@@ -618,11 +804,12 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      * @throws SmackException.NotConnectedException if the XMPP connection is not connected.
      * @throws XMPPException.XMPPErrorException if there was an XMPP error returned.
      * @throws PubSubException.NotAPubSubNodeException if a involved node is not a PubSub node.
+     * @throws IOException if the node contains something else.
      */
     private static OmemoDeviceListElement fetchDeviceList(XMPPConnection connection, BareJid contact)
             throws InterruptedException, PubSubException.NotALeafNodeException, SmackException.NoResponseException,
             SmackException.NotConnectedException, XMPPException.XMPPErrorException,
-            PubSubException.NotAPubSubNodeException {
+            PubSubException.NotAPubSubNodeException, IOException {
 
         PubSubManager pm = PubSubManager.getInstanceFor(connection, contact);
         String nodeName = OmemoConstants.PEP_NODE_DEVICE_LIST;
@@ -632,12 +819,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             return null;
         }
 
-        List<PayloadItem<OmemoDeviceListElement>> items = node.getItems();
-        if (items.isEmpty()) {
-            return null;
-        }
-
-        return items.get(items.size() - 1).getPayload();
+        return getLatestPayload(node, OmemoDeviceListElement.class);
     }
 
     /**
@@ -787,6 +969,28 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
     void buildFreshSessionWithDevice(XMPPConnection connection, OmemoDevice userDevice, OmemoDevice contactsDevice)
             throws CannotEstablishOmemoSessionException, SmackException.NotConnectedException, InterruptedException,
             SmackException.NoResponseException, CorruptedOmemoKeyException {
+        buildFreshSessionWithDevice(connection, userDevice, contactsDevice, false);
+    }
+
+    /**
+     * Fetch the bundle of a contact and build a fresh session with the contacts device.
+     *
+     * @param connection authenticated XMPP connection.
+     * @param userDevice our OmemoDevice.
+     * @param contactsDevice OmemoDevice of a contact.
+     * @param keepIdentityKey if <code>true</code>, then fail if we know another identity key of the device than the one in
+     *        the bundle, instead of replacing it. Required if the session is not built because of a request by the user.
+     *
+     * @throws CannotEstablishOmemoSessionException if we cannot establish a session.
+     * @throws SmackException.NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws SmackException.NoResponseException if there was no response from the remote entity.
+     * @throws CorruptedOmemoKeyException if our IdentityKeyPair is corrupted.
+     */
+    private void buildFreshSessionWithDevice(XMPPConnection connection, OmemoDevice userDevice, OmemoDevice contactsDevice,
+                                             boolean keepIdentityKey)
+            throws CannotEstablishOmemoSessionException, SmackException.NotConnectedException, InterruptedException,
+            SmackException.NoResponseException, CorruptedOmemoKeyException {
 
         if (contactsDevice.equals(userDevice)) {
             // Do not build a session with yourself.
@@ -797,8 +1001,12 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         try {
             bundleElement = fetchBundle(connection, contactsDevice);
         } catch (XMPPException.XMPPErrorException | PubSubException.NotALeafNodeException |
-                PubSubException.NotAPubSubNodeException e) {
+                PubSubException.NotAPubSubNodeException | IOException e) {
             throw new CannotEstablishOmemoSessionException(contactsDevice, e);
+        }
+        if (bundleElement == null) {
+            throw new CannotEstablishOmemoSessionException(contactsDevice,
+                    new IOException("There is no bundle of the device " + contactsDevice));
         }
 
         // Select random Bundle
@@ -808,50 +1016,105 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
 
         // build the session
         OmemoManager omemoManager = OmemoManager.getInstanceFor(connection, userDevice.getDeviceId());
-        processBundle(omemoManager, randomPreKeyBundle, contactsDevice);
+        // See decryptMessage() for the order of the locks.
+        synchronized (omemoManager) {
+            if (keepIdentityKey) {
+                assertIdentityKeyUnchanged(userDevice, contactsDevice, bundleElement);
+            }
+            processBundle(omemoManager, randomPreKeyBundle, contactsDevice);
+        }
+    }
+
+    private void assertIdentityKeyUnchanged(OmemoDevice userDevice, OmemoDevice contactsDevice, OmemoBundleElement bundle)
+            throws CannotEstablishOmemoSessionException, CorruptedOmemoKeyException {
+        OmemoKeyUtil<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_Sess, T_ECPub, T_Bundle> keyUtil =
+                getOmemoStoreBackend().keyUtil();
+        T_IdKey knownIdentityKey;
+        try {
+            knownIdentityKey = getOmemoStoreBackend().loadOmemoIdentityKey(userDevice, contactsDevice);
+        } catch (IOException e) {
+            throw new CannotEstablishOmemoSessionException(contactsDevice, e);
+        }
+        if (knownIdentityKey == null) {
+            return;
+        }
+
+        OmemoFingerprint knownFingerprint = keyUtil.getFingerprintOfIdentityKey(knownIdentityKey);
+        OmemoFingerprint fingerprint = keyUtil.getFingerprintOfIdentityKey(keyUtil.BUNDLE.identityKey(bundle));
+        if (!knownFingerprint.equals(fingerprint)) {
+            throw new CannotEstablishOmemoSessionException(contactsDevice,
+                    new UntrustedOmemoIdentityException(contactsDevice, knownFingerprint, fingerprint));
+        }
     }
 
     /**
-     * Build sessions with all devices from the set, we don't have a session with yet.
-     * Return the set of all devices we have a session with afterwards.
+     * Make sure that there is a session with the device which can be used to send something. Builds a new session if there
+     * is none, or if the ratchet wants to replace it. If the latter fails, then the existing session is used.
      *
-     * @param connection authenticated XMPP connection
-     * @param userDevice our OmemoDevice
-     * @param devices set of devices we may want to build a session with if necessary
-     * @return set of all devices with sessions
+     * @param manager our OmemoManager.
+     * @param contactsDevice the device to which something is sent.
+     *
+     * @throws CannotEstablishOmemoSessionException if there is no session and we cannot establish one.
+     * @throws CorruptedOmemoKeyException if there is no session and a key is corrupted.
+     * @throws SmackException.NotConnectedException if the XMPP connection is not connected.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws SmackException.NoResponseException if there is no session and no response from the remote entity.
+     * @throws IOException if an I/O error occurred.
+     */
+    private void ensureSession(OmemoManager manager, OmemoDevice contactsDevice)
+            throws CannotEstablishOmemoSessionException, CorruptedOmemoKeyException, SmackException.NotConnectedException,
+            InterruptedException, SmackException.NoResponseException, IOException {
+        OmemoDevice userDevice = manager.getOwnDevice();
+        if (!hasSession(userDevice, contactsDevice)) {
+            buildFreshSessionWithDevice(manager.getConnection(), userDevice, contactsDevice);
+            return;
+        }
+
+        // Without a connection, messages can still be encrypted for existing sessions.
+        if (!getOmemoRatchet(manager).isSessionToBeReplaced(contactsDevice) || !manager.getConnection().isConnected()) {
+            return;
+        }
+        // Do not repeat this for every message, as each attempt may block until there is a timeout.
+        Long lastFailure = manager.failedSessionReplacements.get(contactsDevice);
+        long now = System.currentTimeMillis();
+        if (lastFailure != null && now >= lastFailure && now - lastFailure < MILLIS_PER_HOUR) {
+            return;
+        }
+        try {
+            buildFreshSessionWithDevice(manager.getConnection(), userDevice, contactsDevice, true);
+            manager.failedSessionReplacements.remove(contactsDevice);
+        } catch (SmackException.NotConnectedException e) {
+            LOGGER.log(Level.FINE, "Not connected, using the existing session with " + contactsDevice, e);
+        } catch (CannotEstablishOmemoSessionException | CorruptedOmemoKeyException | SmackException.NoResponseException e) {
+            LOGGER.log(Level.WARNING, "Could not replace the session with " + contactsDevice + ", using the existing one", e);
+            manager.failedSessionReplacements.put(contactsDevice, now);
+        }
+    }
+
+    /**
+     * Make sure that there are sessions with all of the devices, see {@link #ensureSession(OmemoManager, OmemoDevice)}.
+     *
+     * @param manager our OmemoManager.
+     * @param devices the devices to which something is sent.
+     * @return the devices without a session, and the reason why it could not be established.
      *
      * @throws SmackException.NotConnectedException if the XMPP connection is not connected.
      * @throws InterruptedException if the calling thread was interrupted.
      * @throws SmackException.NoResponseException if there was no response from the remote entity.
      * @throws IOException if an I/O error occurred.
      */
-    private Set<OmemoDevice> buildMissingSessionsWithDevices(XMPPConnection connection,
-                                                             OmemoDevice userDevice,
-                                                             Set<OmemoDevice> devices)
+    private Map<OmemoDevice, Throwable> ensureSessions(OmemoManager manager, Set<OmemoDevice> devices)
             throws SmackException.NotConnectedException, InterruptedException, SmackException.NoResponseException, IOException {
-
-        Set<OmemoDevice> devicesWithSession = new HashSet<>();
+        Map<OmemoDevice, Throwable> devicesWithoutSession = new HashMap<>();
         for (OmemoDevice device : devices) {
-
-            if (hasSession(userDevice, device)) {
-                devicesWithSession.add(device);
-                continue;
-            }
-
             try {
-                buildFreshSessionWithDevice(connection, userDevice, device);
-                devicesWithSession.add(device);
-            } catch (CannotEstablishOmemoSessionException e) {
-                LOGGER.log(Level.WARNING, userDevice + " cannot establish session with " + device +
-                        " because their bundle could not be fetched.", e);
-            } catch (CorruptedOmemoKeyException e) {
-                LOGGER.log(Level.WARNING, userDevice + " could not establish session with " + device +
-                        "because their bundle seems to be corrupt.", e);
+                ensureSession(manager, device);
+            } catch (CannotEstablishOmemoSessionException | CorruptedOmemoKeyException e) {
+                LOGGER.log(Level.WARNING, "Could not build session with " + device + ".", e);
+                devicesWithoutSession.put(device, e);
             }
-
         }
-
-        return devicesWithSession;
+        return devicesWithoutSession;
     }
 
     /**
@@ -931,8 +1194,9 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         Date now = new Date();
         Date lastRenewal = getOmemoStoreBackend().getDateOfLastSignedPreKeyRenewal(userDevice);
 
-        if (lastRenewal == null) {
-            lastRenewal = new Date();
+        // If the last renewal is in the future, then the clock was changed.
+        if (lastRenewal == null || lastRenewal.after(now)) {
+            lastRenewal = now;
             getOmemoStoreBackend().setDateOfLastSignedPreKeyRenewal(userDevice, lastRenewal);
         }
 
@@ -1076,24 +1340,38 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      */
     List<MessageOrOmemoMessage> decryptMamQueryResult(OmemoManager.LoggedInOmemoManager managerGuard,
                                                       MamManager.MamQuery mamQuery) throws IOException {
+        return decryptMamMessages(managerGuard, mamQuery.getMessages());
+    }
+
+    List<MessageOrOmemoMessage> decryptMamMessages(OmemoManager.LoggedInOmemoManager managerGuard,
+                                                   List<Message> messages) throws IOException {
         List<MessageOrOmemoMessage> result = new ArrayList<>();
-        for (Message message : mamQuery.getMessages()) {
-            if (OmemoManager.stanzaContainsOmemoElement(message)) {
-                OmemoElement element =
-                        (OmemoElement) message.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoConstants.OMEMO_NAMESPACE_V_AXOLOTL);
-                // Decrypt OMEMO messages
-                try {
-                    OmemoMessage.Received omemoMessage = decryptMessage(managerGuard, message.getFrom().asBareJid(), element);
-                    result.add(new MessageOrOmemoMessage(omemoMessage));
-                } catch (NoRawSessionException | CorruptedOmemoKeyException | CryptoFailedException e) {
-                    LOGGER.log(Level.WARNING, "decryptMamQueryResult failed to decrypt message from "
-                            + message.getFrom() + " due to corrupted session/key: " + e.getMessage());
+        try {
+            for (Message message : messages) {
+                // We do not know the device that sent a MUC message. Trying it with the JID of the room would use up a preKey.
+                if (OmemoManager.stanzaContainsOmemoElement(message) && message.getFrom() != null
+                        && !isMucMessage(managerGuard.get().getConnection(), message)) {
+                    OmemoElement element =
+                            (OmemoElement) message.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoConstants.OMEMO_NAMESPACE_V_AXOLOTL);
+                    // Decrypt OMEMO messages
+                    try {
+                        OmemoMessage.Received omemoMessage;
+                        synchronized (managerGuard.get()) {
+                            omemoMessage = decryptArchivedMessage(managerGuard, message.getFrom().asBareJid(), element);
+                        }
+                        result.add(new MessageOrOmemoMessage(omemoMessage));
+                    } catch (NoRawSessionException | CorruptedOmemoKeyException | CryptoFailedException e) {
+                        LOGGER.log(Level.WARNING, "decryptMamQueryResult failed to decrypt message from "
+                                + message.getFrom() + " due to corrupted session/key: " + e.getMessage());
+                        result.add(new MessageOrOmemoMessage(message));
+                    }
+                } else {
+                    // Wrap cleartext messages, and those that can not be decrypted
                     result.add(new MessageOrOmemoMessage(message));
                 }
-            } else {
-                // Wrap cleartext messages
-                result.add(new MessageOrOmemoMessage(message));
             }
+        } finally {
+            refreshBundle(managerGuard.get());
         }
 
         return result;
@@ -1108,7 +1386,6 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         OmemoManager manager = managerGuard.get();
         // Avoid the ratchet being manipulated and the bundle being published multiple times simultaneously
         synchronized (manager) {
-            OmemoDevice userDevice = manager.getOwnDevice();
             OmemoElement element = (OmemoElement) carbonCopy.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoElement_VAxolotl.NAMESPACE);
             if (element == null) {
                 return;
@@ -1121,18 +1398,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                 decrypted = decryptMessage(managerGuard, sender, element);
                 manager.notifyOmemoCarbonCopyReceived(direction, carbonCopy, wrappingMessage, decrypted);
 
-                if (decrypted.isPreKeyMessage() && OmemoConfiguration.getCompleteSessionWithEmptyMessage()) {
-                    LOGGER.log(Level.FINE, "Received a preKeyMessage in a carbon copy from " + decrypted.getSenderDevice() + ".\n" +
-                            "Complete the session by sending an empty response message.");
-                    try {
-                        sendRatchetUpdate(managerGuard, decrypted.getSenderDevice());
-                    } catch (CannotEstablishOmemoSessionException e) {
-                        throw new AssertionError("Since we successfully received a message, we MUST be able to " +
-                                "establish a session. " + e);
-                    } catch (NoSuchAlgorithmException | InterruptedException | SmackException.NotConnectedException | SmackException.NoResponseException e) {
-                        LOGGER.log(Level.WARNING, "Cannot send a ratchet update message.", e);
-                    }
-                }
+                completeSession(managerGuard, decrypted);
             } catch (NoRawSessionException e) {
                 OmemoDevice device = e.getDeviceWithoutSession();
                 LOGGER.log(Level.WARNING, "No raw session found for contact " + device + ". ", e);
@@ -1144,19 +1410,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                 LOGGER.log(Level.WARNING, "Could not decrypt incoming carbon copy: ", e);
             }
 
-            // Upload fresh bundle.
-            if (getOmemoStoreBackend().loadOmemoPreKeys(userDevice).size() < OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE) {
-                LOGGER.log(Level.FINE, "We used up a preKey. Upload a fresh bundle.");
-                try {
-                    getOmemoStoreBackend().replenishKeys(userDevice);
-                    OmemoBundleElement bundleElement = getOmemoStoreBackend().packOmemoBundle(userDevice);
-                    publishBundle(manager.getConnection(), userDevice, bundleElement);
-                } catch (CorruptedOmemoKeyException | InterruptedException | SmackException.NoResponseException
-                        | SmackException.NotConnectedException | XMPPException.XMPPErrorException
-                        | NotALeafNodeException e) {
-                    LOGGER.log(Level.WARNING, "Could not republish replenished bundle.", e);
-                }
-            }
+            refreshBundle(manager);
         }
     }
 
@@ -1165,7 +1419,6 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         OmemoManager manager = managerGuard.get();
         // Avoid the ratchet being manipulated and the bundle being published multiple times simultaneously
         synchronized (manager) {
-            OmemoDevice userDevice = manager.getOwnDevice();
             OmemoElement element = (OmemoElement) stanza.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoElement_VAxolotl.NAMESPACE);
             if (element == null) {
                 return;
@@ -1204,18 +1457,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                     manager.notifyOmemoMessageReceived(stanza, decrypted);
                 }
 
-                if (decrypted.isPreKeyMessage() && OmemoConfiguration.getCompleteSessionWithEmptyMessage()) {
-                    LOGGER.log(Level.FINE, "Received a preKeyMessage from " + decrypted.getSenderDevice() + ".\n" +
-                            "Complete the session by sending an empty response message.");
-                    try {
-                        sendRatchetUpdate(managerGuard, decrypted.getSenderDevice());
-                    } catch (CannotEstablishOmemoSessionException e) {
-                        throw new AssertionError("Since we successfully received a message, we MUST be able to " +
-                                "establish a session. " + e);
-                    } catch (NoSuchAlgorithmException | InterruptedException | SmackException.NotConnectedException | SmackException.NoResponseException e) {
-                        LOGGER.log(Level.WARNING, "Cannot send a ratchet update message.", e);
-                    }
-                }
+                completeSession(managerGuard, decrypted);
             } catch (NoRawSessionException e) {
                 OmemoDevice device = e.getDeviceWithoutSession();
                 LOGGER.log(Level.WARNING, "No raw session found for contact " + device + ". ", e);
@@ -1227,19 +1469,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                 LOGGER.log(Level.WARNING, "Could not decrypt incoming message: ", e);
             }
 
-            // Upload fresh bundle.
-            if (getOmemoStoreBackend().loadOmemoPreKeys(userDevice).size() < OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE) {
-                LOGGER.log(Level.FINE, "We used up a preKey. Upload a fresh bundle.");
-                try {
-                    getOmemoStoreBackend().replenishKeys(userDevice);
-                    OmemoBundleElement bundleElement = getOmemoStoreBackend().packOmemoBundle(userDevice);
-                    publishBundle(manager.getConnection(), userDevice, bundleElement);
-                } catch (CorruptedOmemoKeyException | InterruptedException | SmackException.NoResponseException
-                        | SmackException.NotConnectedException | XMPPException.XMPPErrorException
-                        | NotALeafNodeException e) {
-                    LOGGER.log(Level.WARNING, "Could not republish replenished bundle.", e);
-                }
-            }
+            refreshBundle(manager);
         }
     }
 
@@ -1257,7 +1487,6 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         OmemoManager manager = managerGuard.get();
         // Avoid the ratchet being manipulated and the bundle being published multiple times simultaneously
         synchronized (manager) {
-            OmemoDevice userDevice = manager.getOwnDevice();
             OmemoElement element = (OmemoElement) stanza.getExtensionElement(OmemoElement.NAME_ENCRYPTED, OmemoElement_VAxolotl.NAMESPACE);
             if (element == null) {
                 return null;
@@ -1290,18 +1519,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                     decrypted = decryptMessage(managerGuard, sender, element);
                 }
 
-                if (decrypted.isPreKeyMessage() && OmemoConfiguration.getCompleteSessionWithEmptyMessage()) {
-                    LOGGER.log(Level.FINE, "Received a preKeyMessage from " + decrypted.getSenderDevice() + ".\n" +
-                            "Complete the session by sending an empty response message.");
-                    try {
-                        sendRatchetUpdate(managerGuard, decrypted.getSenderDevice());
-                    } catch (CannotEstablishOmemoSessionException e) {
-                        throw new AssertionError("Since we successfully received a message, we MUST be able to " +
-                                "establish a session. " + e);
-                    } catch (NoSuchAlgorithmException | InterruptedException | SmackException.NotConnectedException | SmackException.NoResponseException e) {
-                        LOGGER.log(Level.WARNING, "Cannot send a ratchet update message.", e);
-                    }
-                }
+                completeSession(managerGuard, decrypted);
             } catch (NoRawSessionException e) {
                 OmemoDevice device = e.getDeviceWithoutSession();
                 LOGGER.log(Level.WARNING, "No raw session found for contact " + device + ". ", e);
@@ -1310,19 +1528,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
                 LOGGER.log(Level.WARNING, "Could not decrypt incoming message: ", e);
             }
 
-            // Upload fresh bundle.
-            if (getOmemoStoreBackend().loadOmemoPreKeys(userDevice).size() < OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE) {
-                LOGGER.log(Level.FINE, "We used up a preKey. Upload a fresh bundle.");
-                try {
-                    getOmemoStoreBackend().replenishKeys(userDevice);
-                    OmemoBundleElement bundleElement = getOmemoStoreBackend().packOmemoBundle(userDevice);
-                    publishBundle(manager.getConnection(), userDevice, bundleElement);
-                } catch (CorruptedOmemoKeyException | InterruptedException | SmackException.NoResponseException
-                        | SmackException.NotConnectedException | XMPPException.XMPPErrorException
-                        | NotALeafNodeException e) {
-                    LOGGER.log(Level.WARNING, "Could not republish replenished bundle.", e);
-                }
-            }
+            refreshBundle(manager);
             return decrypted;
         }
     }
@@ -1343,7 +1549,7 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         OmemoManager manager = managerGuard.get();
         try {
             // Create fresh session and send new preKeyMessage.
-            buildFreshSessionWithDevice(manager.getConnection(), manager.getOwnDevice(), brokenDevice);
+            buildFreshSessionWithDevice(manager.getConnection(), manager.getOwnDevice(), brokenDevice, true);
             sendRatchetUpdate(managerGuard, brokenDevice);
 
         } catch (CannotEstablishOmemoSessionException | CorruptedOmemoKeyException e) {
@@ -1352,6 +1558,36 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
             LOGGER.log(Level.WARNING, "Could not fetch fresh bundle for " + brokenDevice, e);
         } catch (CryptoFailedException | NoSuchAlgorithmException e) {
             LOGGER.log(Level.WARNING, "Could not create PreKeyMessage", e);
+        }
+    }
+
+    /**
+     * Answer a preKeyMessage with an empty message, if enabled, so that the sender knows that we have the session.
+     *
+     * @param managerGuard our OmemoManager.
+     * @param received the message we received.
+     *
+     * @throws CorruptedOmemoKeyException if a key is corrupted.
+     * @throws CryptoFailedException if the message can not be encrypted.
+     * @throws IOException if an I/O error occurred.
+     */
+    private void completeSession(OmemoManager.LoggedInOmemoManager managerGuard, OmemoMessage.Received received)
+            throws CorruptedOmemoKeyException, CryptoFailedException, IOException {
+        if (!received.isPreKeyMessage() || !OmemoConfiguration.getCompleteSessionWithEmptyMessage()) {
+            return;
+        }
+        // The session is replaced once there is something to send. Doing this for the answer could cause another one.
+        if (getOmemoRatchet(managerGuard.get()).isSessionToBeReplaced(received.getSenderDevice())) {
+            return;
+        }
+
+        LOGGER.log(Level.FINE, "Received a preKeyMessage from " + received.getSenderDevice() + ".\n" +
+                "Complete the session by sending an empty response message.");
+        try {
+            sendRatchetUpdate(managerGuard, received.getSenderDevice());
+        } catch (CannotEstablishOmemoSessionException | NoSuchAlgorithmException | InterruptedException
+                | SmackException.NotConnectedException | SmackException.NoResponseException e) {
+            LOGGER.log(Level.WARNING, "Cannot send a ratchet update message.", e);
         }
     }
 
@@ -1406,6 +1642,19 @@ public abstract class OmemoService<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
         }
 
         return null;
+    }
+
+    /**
+     * Check if a message was sent through a MUC, which includes private messages.
+     *
+     * @param connection the connection.
+     * @param message the message.
+     * @return <code>true</code> if the message was sent through a MUC.
+     */
+    private static boolean isMucMessage(XMPPConnection connection, Message message) {
+        return message.getType() == Message.Type.groupchat
+                || message.hasExtension(MUCUser.QNAME)
+                || getMuc(connection, message.getFrom()) != null;
     }
 
     /**

@@ -27,10 +27,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import org.jivesoftware.smack.SmackException.AlreadyConnectedException;
+import org.jivesoftware.smack.SmackException.NotConnectedException;
+import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.StanzaBuilder;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
 import org.junit.jupiter.api.Test;
@@ -148,6 +152,26 @@ public class AbstractXMPPConnectionTest extends SmackTestSuite {
         connection.connect();
         assertEquals(Arrays.asList("connectInternal"), connection.events);
         assertTrue(connection.isConnected());
+    }
+
+    /**
+     * A listener that throws because the connection was lost must not prevent that the listeners after it get the stanza.
+     *
+     * @throws InterruptedException if the test is interrupted.
+     */
+    @Test
+    public void notConnectedExceptionDoesNotAffectOtherSyncListeners() throws InterruptedException {
+        final TestConnection connection = new TestConnection();
+        final Message message = StanzaBuilder.buildMessage().build();
+        final CountDownLatch received = new CountDownLatch(1);
+
+        connection.addSyncStanzaListener(stanza -> {
+            throw new NotConnectedException();
+        }, stanza -> stanza == message);
+        connection.addSyncStanzaListener(stanza -> received.countDown(), stanza -> stanza == message);
+        connection.processStanza(message);
+
+        assertTrue(received.await(10, TimeUnit.SECONDS), "The second listener did not get the stanza");
     }
 
     private static void awaitBlocked(Thread thread) throws InterruptedException {

@@ -27,6 +27,7 @@ import java.io.Writer;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
 import java.security.cert.CertificateException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -54,6 +55,7 @@ import org.jivesoftware.smack.AbstractXMPPConnection;
 import org.jivesoftware.smack.ConnectionConfiguration;
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode;
 import org.jivesoftware.smack.ConnectionListener;
+import org.jivesoftware.smack.ScheduledAction;
 import org.jivesoftware.smack.SmackConfiguration;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.AlreadyConnectedException;
@@ -138,6 +140,22 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
      * The socket which is used for this connection.
      */
     private volatile Socket socket;
+
+    /**
+     * The socket which was created to connect to the server. Unlike {@link #socket}, this is never the TLS socket on top of it
+     * that is created by STARTTLS.
+     */
+    private volatile Socket tcpSocket;
+
+    /**
+     * Protects {@link #disconnecting}. May be acquired while the monitor of this connection is held, but not vice versa.
+     */
+    private final Object disconnectingMonitor = new Object();
+
+    /**
+     * Set while a thread, which holds the monitor of this connection, disconnects it orderly.
+     */
+    private boolean disconnecting;
 
     /**
      *
@@ -506,6 +524,27 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
      */
     @Override
     protected void shutdown() {
+        setDisconnecting(true);
+        try {
+            orderlyShutdown();
+        } finally {
+            setDisconnecting(false);
+        }
+    }
+
+    private void setDisconnecting(boolean disconnecting) {
+        synchronized (disconnectingMonitor) {
+            this.disconnecting = disconnecting;
+        }
+    }
+
+    private boolean isDisconnecting() {
+        synchronized (disconnectingMonitor) {
+            return disconnecting;
+        }
+    }
+
+    private void orderlyShutdown() {
         if (isSmEnabled()) {
             // Try to send a last SM Acknowledgement. Most servers won't find this information helpful, as the SM
             // state is dropped after a clean disconnect anyways. OTOH it doesn't hurt much either.
@@ -515,11 +554,117 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
     }
 
     @Override
-    public synchronized void instantShutdown() {
-        shutdown(true);
+    public synchronized void disconnect(Presence unavailablePresence) throws NotConnectedException {
+        // If the connection was lost, but its stream can still be resumed, then the presence can not be sent. But the listeners
+        // have to be told that the connection was closed on request, as otherwise it would, for example, be reconnected.
+        final boolean disconnectedButResumable = !isConnected() && isDisconnectedButSmResumptionPossible();
+        if (unavailablePresence != null && !disconnectedButResumable) {
+            setDisconnecting(true);
+            try {
+                sendUnavailablePresence(unavailablePresence);
+            } catch (InterruptedException e) {
+                LOGGER.log(Level.FINE,
+                                "Was interrupted while sending unavailable presence. Continuing to disconnect the connection",
+                                e);
+            } catch (NotConnectedException e) {
+                if (isConnected()) {
+                    // The connection broke, or is about to be shut down instantly, while we waited. The thread which does
+                    // so needs the monitor we hold. Disconnect nevertheless, so that the listeners are told that the
+                    // connection was closed on request, as otherwise it would, for example, be reconnected.
+                    super.disconnect(null);
+                }
+                throw e;
+            } finally {
+                setDisconnecting(false);
+            }
+        }
+        super.disconnect(null);
+    }
+
+    /**
+     * Send the unavailable presence, but do not wait longer than the reply timeout for free space in the queue. If the server
+     * does not read any more, then there will never be some.
+     *
+     * @param unavailablePresence the presence to send.
+     * @throws NotConnectedException if the connection is not connected, or if there was no free space in time.
+     * @throws InterruptedException if the calling thread was interrupted.
+     */
+    private void sendUnavailablePresence(Presence unavailablePresence) throws NotConnectedException, InterruptedException {
+        final AtomicBoolean finished = new AtomicBoolean();
+        final ScheduledAction timeout = schedule(() -> {
+            // Synchronized, so that this never affects the next connection.
+            synchronized (disconnectingMonitor) {
+                if (!finished.get()) {
+                    LOGGER.fine("Timeout while sending the unavailable presence of " + this);
+                    abortDisconnecting();
+                }
+            }
+        }, getReplyTimeout(), TimeUnit.MILLISECONDS);
+        try {
+            sendStanza(unavailablePresence);
+        } finally {
+            synchronized (disconnectingMonitor) {
+                finished.set(true);
+            }
+            timeout.cancel();
+        }
+    }
+
+    @Override
+    public void instantShutdown() {
+        synchronized (disconnectingMonitor) {
+            if (disconnecting) {
+                // Do this before the connection is locked, as the disconnecting thread holds the lock, and may wait for
+                // something that does not happen any more. Note that this is deliberately not done if a thread connects or
+                // logs in, as this would, for example, lose the stanzas which login() is about to send again.
+                abortDisconnecting();
+            }
+        }
+
+        synchronized (this) {
+            shutdown(true);
+        }
+    }
+
+    /**
+     * Let the thread that disconnects this connection finish, no matter if it waits for free space in the queue, for the
+     * server to close its stream, or for a write to the socket to finish.
+     */
+    private void abortDisconnecting() {
+        // The order is important: once the writer is shut down, the exceptions caused by closing the socket are ignored.
+        if (!packetWriter.done()) {
+            // This is not an instant shutdown, as the stream can not be resumed after it was requested to disconnect.
+            packetWriter.shutdown(false);
+        }
+        if (!hasCurrentConnectionException()) {
+            setCurrentConnectionExceptionAndNotify(new NotConnectedException(this, "The connection was shut down"));
+        }
+        closeWithoutWaiting(tcpSocket, true);
+    }
+
+    /**
+     * Close the given socket, even if another thread is blocked writing to it.
+     *
+     * @param socket the socket, may be <code>null</code>.
+     * @param possiblyBlocked if another thread is possibly blocked writing to the socket. This includes a thread that closes
+     *        a TLS socket, as it sends the close_notify alert.
+     */
+    private static void closeWithoutWaiting(Socket socket, boolean possiblyBlocked) {
+        if (socket instanceof SSLSocket && possiblyBlocked) {
+            // The configured socket factory creates TLS sockets. Closing one waits for the thread that writes to it, unless
+            // there is a linger time.
+            try {
+                socket.setSoLinger(true, 0);
+            } catch (SocketException e) {
+                LOGGER.log(Level.FINE, "Could not set the linger time", e);
+            }
+        }
+        CloseableUtil.maybeClose(socket, LOGGER);
     }
 
     private void shutdown(boolean instant) {
+        // If not, then the server does not cooperate, for example because the connection is broken.
+        boolean streamsClosed = false;
         // The writer thread may already been finished at this point, for example when the connection is in the
         // disconnected-but-resumable state. There is no need to wait for the closing stream tag from the server in this
         // case.
@@ -531,15 +676,20 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
             LOGGER.finer(packetWriter.threadName + " shutdown() returned");
 
             if (!instant) {
-                waitForClosingStreamTagFromServer();
+                streamsClosed = waitForClosingStreamTag() && waitForWriterToFinish();
             }
+        } else if (!instant && connected) {
+            // The connection broke while it was about to be disconnected, so the writer may have been shut down in a way which
+            // allows to resume the stream. This is no longer possible, so wake up the threads which wait for free space in
+            // the queue.
+            packetWriter.shutdown(false);
         }
 
         LOGGER.finer(packetReader.threadName + " shutdown()");
         packetReader.shutdown();
         LOGGER.finer(packetReader.threadName + " shutdown() returned");
 
-        CloseableUtil.maybeClose(socket, LOGGER);
+        closeSocket(streamsClosed);
 
         setWasAuthenticated();
 
@@ -594,6 +744,64 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         writer = null;
 
         initState();
+    }
+
+    /**
+     * Close the socket, but do not wait longer than the reply timeout to send the TLS close_notify alert.
+     *
+     * @param streamsClosed if both sides closed their stream. If not, then the server possibly does not read any more.
+     */
+    private void closeSocket(boolean streamsClosed) {
+        // The action must not close the socket of the next connection.
+        final Socket currentTcpSocket = tcpSocket;
+        // Schedule this first, as closing the TCP socket also blocks if the configured socket factory creates TLS sockets, and
+        // if there is no space left in the send buffer for the alert.
+        final ScheduledAction timeout = schedule(() -> closeWithoutWaiting(currentTcpSocket, true), getReplyTimeout(),
+                        TimeUnit.MILLISECONDS);
+        try {
+            if (!streamsClosed) {
+                // Closing the TLS socket sends a close_notify alert, which blocks forever if the server does not read any
+                // more. This is not the case if the TCP socket below it is already closed.
+                closeWithoutWaiting(currentTcpSocket, packetWriter.running);
+            }
+            CloseableUtil.maybeClose(socket, LOGGER);
+        } finally {
+            timeout.cancel();
+        }
+    }
+
+    /**
+     * Wait for the closing stream tag from the server. Unlike {@link #waitForClosingStreamTagFromServer()}, this does not
+     * wait any longer if the reader and the writer thread terminated, for example because the connection broke. They do not
+     * report this as error, because the connection is already being shut down.
+     *
+     * @return <code>true</code> if the closing stream tag was received.
+     */
+    private boolean waitForClosingStreamTag() {
+        try {
+            waitFor(() -> closingStreamReceived || hasCurrentConnectionException()
+                            || (!packetReader.running && !packetWriter.running));
+        } catch (InterruptedException e) {
+            LOGGER.log(Level.FINE, "Interrupted while waiting for the closing stream tag from the server", e);
+        }
+        if (!closingStreamReceived) {
+            LOGGER.info("Did not receive the closing stream tag from the server " + this);
+        }
+        return closingStreamReceived && !hasCurrentConnectionException();
+    }
+
+    /**
+     * Wait until the writer thread wrote everything that is left, including the closing stream tag.
+     *
+     * @return <code>true</code> if the writer thread finished.
+     */
+    private boolean waitForWriterToFinish() {
+        try {
+            return waitFor(() -> !packetWriter.running || hasCurrentConnectionException()) && !hasCurrentConnectionException();
+        } catch (InterruptedException e) {
+            LOGGER.log(Level.FINE, "Interrupted while waiting for the writer thread to finish", e);
+            return false;
+        }
     }
 
     /**
@@ -891,6 +1099,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
         // Establishes the TCP connection to the server and does setup the reader and writer. Throws an exception if
         // there is an error establishing the connection
         connectUsingConfiguration();
+        tcpSocket = socket;
 
         connected = true;
 
@@ -964,7 +1173,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
 
         private volatile boolean done;
 
-        private boolean running;
+        private volatile boolean running;
 
         /**
          * Initializes the reader in order to be used. The reader is initialized during the
@@ -1196,6 +1405,8 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                 // the reader and writer thread's 'running' value is false. Hence, we need to set it to false before calling
                 // notifyConnectionError() below, even though run() also sets it to false. Therefore, do not remove this.
                 running = false;
+                // The thread that waits for this may hold the monitor which notifyConnectionError() needs.
+                notifyWaitingThreads();
 
                 final Exception e;
                 if (t instanceof Exception) {
@@ -1320,7 +1531,7 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
          */
         private volatile BundleAndDefer currentBundleAndDefer;
 
-        private boolean running;
+        private volatile boolean running;
 
         /**
         * Initializes the writer in order to be used. It is called at the first connection and also
@@ -1393,6 +1604,14 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
          */
         protected void sendStreamElement(Element element) throws NotConnectedException, InterruptedException {
             throwNotConnectedExceptionIfSendingNotPossible(element);
+            if (Thread.holdsLock(XMPPTCPConnection.this) && isDisconnecting()) {
+                // Unlike put(), this does not wait if the queue was shut down right after the check above. Nobody would wake
+                // up this thread, as others need the monitor it holds.
+                if (!queue.putIfNotShutdown(element)) {
+                    throw new NotConnectedException(XMPPTCPConnection.this, "The connection was shut down");
+                }
+                return;
+            }
             try {
                 queue.put(element);
             }
@@ -1651,6 +1870,8 @@ public class XMPPTCPConnection extends AbstractXMPPConnection {
                     // Set running to false since this thread will exit here and notifyConnectionError() will wait until
                     // the reader and writer thread's 'running' value is false.
                     running = false;
+                    // The thread that waits for this may hold the monitor which notifyConnectionError() needs.
+                    notifyWaitingThreads();
                     notifyConnectionError(e);
                 } else {
                     LOGGER.log(Level.FINE, "Ignoring Exception in writePackets()", t);
