@@ -47,6 +47,7 @@ import org.jivesoftware.smack.sasl.sasl2.Sasl2Fallback;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Module.Sasl2AuthStateDescriptor;
 import org.jivesoftware.smack.sasl.sasl2.Sasl2Module.Sasl2InitStateDescriptor;
 import org.jivesoftware.smack.sasl.sasl2.internal.Sasl2AuthenticationContext;
+import org.jivesoftware.smack.util.StringUtils;
 
 public class FastModule extends ModularXmppClientToServerConnectionModule<FastModuleDescriptor> {
 
@@ -401,6 +402,11 @@ public class FastModule extends ModularXmppClientToServerConnectionModule<FastMo
         public StateTransitionResult.TransitionImpossible isTransitionToPossible(WalkStateGraphContext walkStateGraphContext) {
             if (!isEnabled()) {
                 return new StateTransitionResult.TransitionImpossibleReason("FastModule is disabled");
+            }
+
+            // The SASL-HT mechanisms require the username, as the server uses it to look up the token.
+            if (StringUtils.isNullOrEmpty(walkStateGraphContext.getLoginContext().username)) {
+                return new StateTransitionResult.TransitionImpossibleReason("FAST requires a username, but none was provided");
             }
 
             Sasl2Feature sasl2Feature = connectionInternal.connection.getFeature(Sasl2Feature.class);

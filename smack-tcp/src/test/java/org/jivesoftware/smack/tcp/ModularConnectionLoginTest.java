@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -48,6 +49,9 @@ import org.jivesoftware.smack.SmackException.SmackSaslException;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
+import org.jivesoftware.smack.fast.FastModule;
+import org.jivesoftware.smack.fast.FastModuleDescriptor;
+import org.jivesoftware.smack.fast.FastToken;
 import org.jivesoftware.smack.sasl.SASLErrorException;
 import org.jivesoftware.smack.sasl.core.SASLAnonymous;
 import org.jivesoftware.smack.test.util.SmackTestSuite;
@@ -70,6 +74,8 @@ public class ModularConnectionLoginTest extends SmackTestSuite {
     private static final String BOUND = "<bound xmlns='urn:xmpp:bind:0'/>";
 
     private static final String BIND2 = "<bind xmlns='urn:xmpp:bind:0'/>";
+
+    private static final String FAST_MECHANISM = "HT-SHA-256-NONE";
 
     private static final String EMPTY_FEATURES = "<stream:features/>";
 
@@ -404,6 +410,56 @@ public class ModularConnectionLoginTest extends SmackTestSuite {
                 connection.connect().login();
                 assertTrue(connection.isAuthenticated());
                 server.get(30, TimeUnit.SECONDS);
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * The mechanisms used by FAST require the username. If there is none, then a stored token must not be used, and no token
+     * must be requested, as the next login would fail with it.
+     *
+     * @param tokenStored if there is already a token.
+     * @throws IOException if an I/O error occurs.
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws XMPPException if an XMPP protocol error was received.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws ExecutionException if the scripted server failed.
+     * @throws TimeoutException if the scripted server did not finish in time.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    public void fastIsNotUsedWithoutUsername(boolean tokenStored) throws IOException, SmackException, XMPPException,
+                    InterruptedException, ExecutionException, TimeoutException {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(
+                            ModularXmppClientToServerConnectionConfiguration.builder()
+                                            .setXmppDomain("example.org")
+                                            .allowEmptyOrNullUsernames()
+                                            .addEnabledSaslMechanism(Arrays.asList("ANONYMOUS", FAST_MECHANISM))
+                                            .setHostAddress(serverSocket.getInetAddress())
+                                            .setPort(serverSocket.getLocalPort())
+                                            .setSecurityMode(SecurityMode.disabled)
+                                            .setSendPresence(false));
+            if (tokenStored) {
+                FastModule fastModule = connection.getConnectionModuleFor(FastModuleDescriptor.class);
+                fastModule.setFastToken(new FastToken("token", FAST_MECHANISM));
+            }
+            CompletableFuture<String> authenticate = new CompletableFuture<>();
+            FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket,
+                            s -> authenticate.complete(s.authenticateWithSasl2(
+                                            BIND2 + "<fast xmlns='urn:xmpp:fast:0'><mechanism>" + FAST_MECHANISM
+                                                            + "</mechanism></fast>",
+                                            BOUND, EMPTY_FEATURES)));
+            try {
+                connection.connect().login();
+                assertTrue(connection.isAuthenticated());
+                server.get(30, TimeUnit.SECONDS);
+
+                String authenticateElement = authenticate.get(30, TimeUnit.SECONDS);
+                assertTrue(authenticateElement.contains("mechanism='ANONYMOUS'"), authenticateElement);
+                assertFalse(authenticateElement.contains("urn:xmpp:fast:0"), authenticateElement);
             } finally {
                 connection.instantShutdown();
             }
