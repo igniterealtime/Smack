@@ -58,7 +58,7 @@ public class OpenPgpPubSubUtil {
      *
      * @see <a href="https://xmpp.org/extensions/xep-0373.html#announcing-pubkey-list">XEP-0373 §4.2</a>
      */
-    public static final String PEP_NODE_PUBLIC_KEYS = "urn:xmpp:openpgp:0:public-keys";
+    public static final String PEP_NODE_PUBLIC_KEYS = PubSubNodes.PUBLIC_KEYS;
 
     /**
      * Name of the OX secret key node.

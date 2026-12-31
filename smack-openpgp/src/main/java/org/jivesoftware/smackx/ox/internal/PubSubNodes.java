@@ -47,6 +47,11 @@ import org.jxmpp.jid.BareJid;
  */
 public final class PubSubNodes {
 
+    /**
+     * The name of the node with the list of the public keys. It is also the prefix of the names of the nodes with the keys.
+     */
+    public static final String PUBLIC_KEYS = "urn:xmpp:openpgp:0:public-keys";
+
     private static final Logger LOGGER = Logger.getLogger(PubSubNodes.class.getName());
 
     private PubSubNodes() {
