@@ -1,0 +1,1 @@
+Announcing the own OpenPGP key no longer removes the entries of other clients from the list of public keys (XEP-0373) if Smack does not understand them. They are available with the new method `PublicKeysListElement.getUnknownEntries()`.

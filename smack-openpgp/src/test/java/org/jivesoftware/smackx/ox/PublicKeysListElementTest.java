@@ -18,12 +18,18 @@ package org.jivesoftware.smackx.ox;
 
 import static org.jivesoftware.smack.test.util.XmlAssertUtil.assertXmlSimilar;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.text.ParseException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.Locale;
 
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.XmlEnvironment;
@@ -46,8 +52,8 @@ import org.jxmpp.util.XmppDateTime;
 
 public class PublicKeysListElementTest extends SmackTestSuite {
 
-    private static final String FINGERPRINT = "1357B01865B2503C18453D208CAC2A9678548E35";
-    private static final String OTHER_FINGERPRINT = "67819B343B2AB70DED9320872C6464AF2A8E4C02";
+    private static final OpenPgpV4Fingerprint FINGERPRINT = OpenPgpV4Fingerprint.from("1357B01865B2503C18453D208CAC2A9678548E35");
+    private static final OpenPgpV4Fingerprint OTHER_FINGERPRINT = OpenPgpV4Fingerprint.from("67819B343B2AB70DED9320872C6464AF2A8E4C02");
     private static final String DATE = "2018-03-01T15:26:12.000+00:00";
     private static final String GOOD_ENTRY = "<pubkey-metadata v4-fingerprint='" + FINGERPRINT + "' date='" + DATE + "'/>";
 
@@ -63,6 +69,8 @@ public class PublicKeysListElementTest extends SmackTestSuite {
             "<foo><pubkey-metadata v4-fingerprint='" + OTHER_FINGERPRINT + "' date='" + DATE + "'/></foo>",
             "<public-keys-list xmlns='urn:example:foo'/>",
             "<public-keys-list/>",
+            "<foo xmlns=''/>",
+            "<foo><bar><foo xmlns=''><bar/></foo></bar></foo>",
             "text",
     };
 
@@ -133,11 +141,10 @@ public class PublicKeysListElementTest extends SmackTestSuite {
     @EnumSource(SmackTestUtil.XmlPullParserKind.class)
     public void malformedEntriesAreSkippedTest(SmackTestUtil.XmlPullParserKind parserKind)
                     throws XmlPullParserException, IOException, SmackParsingException {
-        OpenPgpV4Fingerprint fingerprint = OpenPgpV4Fingerprint.from(FINGERPRINT);
         for (String malformedEntry : MALFORMED_ENTRIES) {
-            assertEquals(Collections.singleton(fingerprint),
+            assertEquals(Collections.singleton(FINGERPRINT),
                             parse(malformedEntry + GOOD_ENTRY, parserKind).getMetadata().keySet(), malformedEntry);
-            assertEquals(Collections.singleton(fingerprint),
+            assertEquals(Collections.singleton(FINGERPRINT),
                             parse(GOOD_ENTRY + malformedEntry, parserKind).getMetadata().keySet(), malformedEntry);
         }
 
@@ -160,6 +167,16 @@ public class PublicKeysListElementTest extends SmackTestSuite {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void entryWithElementWithoutNamespaceIsUsedTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, SmackParsingException {
+        String entry = GOOD_ENTRY.replace("/>", "><foo xmlns=''><bar/></foo></pubkey-metadata>");
+        PublicKeysListElement parsed = parse(entry + GOOD_ENTRY.replace(FINGERPRINT, OTHER_FINGERPRINT), parserKind);
+        assertEquals(new HashSet<>(Arrays.asList(FINGERPRINT, OTHER_FINGERPRINT)), parsed.getMetadata().keySet());
+        assertEquals(Collections.emptyList(), parsed.getUnknownEntries());
+    }
+
     @SuppressWarnings("UndefinedEquals")
     @ParameterizedTest
     @EnumSource(SmackTestUtil.XmlPullParserKind.class)
@@ -170,7 +187,59 @@ public class PublicKeysListElementTest extends SmackTestSuite {
         for (String entries : new String[] { olderEntry + GOOD_ENTRY, GOOD_ENTRY + olderEntry }) {
             PublicKeysListElement parsed = parse(entries, parserKind);
             assertEquals(1, parsed.getMetadata().size());
-            assertEquals(newestDate, parsed.getMetadata().get(OpenPgpV4Fingerprint.from(FINGERPRINT)).getDate());
+            assertEquals(newestDate, parsed.getMetadata().get(FINGERPRINT).getDate());
+        }
+    }
+
+    /**
+     * The entries belong to other clients of the account, which would not notice that they are gone.
+     *
+     * @param parserKind the kind of the parser.
+     * @throws XmlPullParserException if the XML is invalid.
+     * @throws IOException never.
+     * @throws SmackParsingException if an element is invalid.
+     */
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void entriesAreKeptAsTheyAreTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, SmackParsingException {
+        String[] entries = {
+            // Known, but with a date that Smack writes differently, and with something from the future.
+            "<pubkey-metadata v4-fingerprint='" + FINGERPRINT + "' date='2018-03-01T15:26:12Z' foo='bar'><foo>&lt;</foo></pubkey-metadata>",
+            "<pubkey-metadata v4-fingerprint='" + FINGERPRINT.toString().toLowerCase(Locale.US) + "' date='2018-03-01T15:26:12.123456Z'/>",
+            // Unknown.
+            "<pubkey-metadata v6-fingerprint='" + FINGERPRINT + "1357B01865B2503C18453D20' date='2018-03-01T15:26:12Z'/>",
+            "<pubkey-metadata v4-fingerprint='" + FINGERPRINT + "' date='yesterday'/>",
+            "<foo xmlns='urn:example:foo' xml:lang='en'><bar xmlns='urn:example:bar'>text</bar></foo>",
+        };
+        for (String entry : entries) {
+            PublicKeysListElement parsed = parse(entry, parserKind);
+            assertXmlSimilar(list(entry), parsed.toXML().toString());
+            assertXmlSimilar(list(entry), parsed.asBuilder().build().toXML().toString());
+            assertEquals(1, parsed.getMetadata().size() + parsed.getUnknownEntries().size());
+        }
+
+        PublicKeysListElement parsed = parse(String.join("", entries), parserKind);
+        assertEquals(Collections.singleton(FINGERPRINT), parsed.getMetadata().keySet());
+        assertEquals(3, parsed.getUnknownEntries().size());
+        assertThrows(UnsupportedOperationException.class, () -> parsed.getUnknownEntries().clear());
+    }
+
+    @ParameterizedTest
+    @EnumSource(SmackTestUtil.XmlPullParserKind.class)
+    public void removeMetadataTest(SmackTestUtil.XmlPullParserKind parserKind)
+                    throws XmlPullParserException, IOException, SmackParsingException {
+        String otherEntries = "<pubkey-metadata v4-fingerprint='" + OTHER_FINGERPRINT + "' date='" + DATE + "'/>"
+                        + "<pubkey-metadata xmlns='urn:example:foo' v4-fingerprint='" + FINGERPRINT + "' date='" + DATE + "'/>";
+        String malformedEntry = "<pubkey-metadata v4-fingerprint=' " + FINGERPRINT.toString().toLowerCase(Locale.US) + "' date='yesterday'/>";
+        for (String entry : new String[] { GOOD_ENTRY, malformedEntry, GOOD_ENTRY + malformedEntry }) {
+            PublicKeysListElement parsed = parse(entry + otherEntries, parserKind);
+            PublicKeysListElement.Builder builder = parsed.asBuilder();
+            assertTrue(builder.removeMetadata(FINGERPRINT), entry);
+            assertFalse(builder.removeMetadata(FINGERPRINT), entry);
+            assertXmlSimilar(list(otherEntries), builder.build().toXML().toString());
+            // The original list did not change.
+            assertTrue(parsed.asBuilder().removeMetadata(FINGERPRINT));
         }
     }
 }

@@ -22,7 +22,10 @@ import java.util.Date;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smack.packet.StandardExtensionElement;
 import org.jivesoftware.smack.packet.XmlEnvironment;
+import org.jivesoftware.smack.parsing.SmackParsingException;
+import org.jivesoftware.smack.parsing.StandardExtensionElementProvider;
 import org.jivesoftware.smack.provider.ExtensionElementProvider;
 import org.jivesoftware.smack.util.ParserUtils;
 import org.jivesoftware.smack.util.StringUtils;
@@ -35,8 +38,8 @@ import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jxmpp.JxmppContext;
 
 /**
- * {@link ExtensionElementProvider} implementation for the {@link PublicKeysListElement}. Malformed entries of the list
- * are ignored, as they should not prevent the use of the other keys.
+ * {@link ExtensionElementProvider} implementation for the {@link PublicKeysListElement}. Entries of the list that are
+ * malformed or unknown do not prevent the use of the other keys, see {@link PublicKeysListElement#getUnknownEntries()}.
  */
 public final class PublicKeysListElementProvider extends ExtensionElementProvider<PublicKeysListElement> {
 
@@ -46,49 +49,60 @@ public final class PublicKeysListElementProvider extends ExtensionElementProvide
 
     @Override
     public PublicKeysListElement parse(XmlPullParser parser, int initialDepth, XmlEnvironment xmlEnvironment, JxmppContext jxmppContext)
-                    throws XmlPullParserException, IOException, ParseException {
+                    throws XmlPullParserException, IOException, SmackParsingException {
 
         PublicKeysListElement.Builder builder = PublicKeysListElement.builder();
 
         while (true) {
             XmlPullParser.Event event = parser.next();
             if (event == XmlPullParser.Event.START_ELEMENT) {
-                int childDepth = parser.getDepth();
-                if (PublicKeysListElement.PubkeyMetadataElement.ELEMENT.equals(parser.getName())
-                                && PublicKeysListElement.NAMESPACE.equals(parser.getNamespace())) {
-                    PublicKeysListElement.PubkeyMetadataElement metadata = parseMetadata(parser);
-                    if (metadata != null) {
-                        builder.addMetadata(metadata);
-                    }
+                // Read this first, as the entry may be usable even if one of its child elements is not.
+                boolean isMetadata = PublicKeysListElement.PubkeyMetadataElement.ELEMENT.equals(parser.getName())
+                                && PublicKeysListElement.NAMESPACE.equals(parser.getNamespace());
+                String fingerprint = parser.getAttributeValue("", PublicKeysListElement.PubkeyMetadataElement.ATTR_V4_FINGERPRINT);
+                String date = parser.getAttributeValue("", PublicKeysListElement.PubkeyMetadataElement.ATTR_DATE);
+                StandardExtensionElement entry = parseEntryOrNull(parser, xmlEnvironment, jxmppContext);
+
+                PublicKeysListElement.PubkeyMetadataElement metadata = isMetadata ? toMetadataOrNull(fingerprint, date, entry) : null;
+                if (metadata != null) {
+                    builder.addMetadata(metadata);
+                } else if (entry != null) {
+                    builder.addUnknownEntry(entry);
                 }
-                ParserUtils.forwardToEndTagOfDepth(parser, childDepth);
             } else if (event == XmlPullParser.Event.END_ELEMENT && parser.getDepth() == initialDepth) {
                 return builder.build();
             }
         }
     }
 
-    private static PublicKeysListElement.PubkeyMetadataElement parseMetadata(XmlPullParser parser) {
-        String fingerprintString = parser.getAttributeValue(null,
-                        PublicKeysListElement.PubkeyMetadataElement.ATTR_V4_FINGERPRINT);
-        String dateString = parser.getAttributeValue(null, PublicKeysListElement.PubkeyMetadataElement.ATTR_DATE);
+    private static StandardExtensionElement parseEntryOrNull(XmlPullParser parser, XmlEnvironment xmlEnvironment,
+                    JxmppContext jxmppContext) throws XmlPullParserException, IOException, SmackParsingException {
+        final int entryDepth = parser.getDepth();
+        try {
+            return StandardExtensionElementProvider.INSTANCE.parse(parser, xmlEnvironment, jxmppContext);
+        } catch (IllegalArgumentException e) {
+            // A StandardExtensionElement can not represent an element without a namespace.
+            LOGGER.log(Level.FINE, "Can not keep an entry of the public key list", e);
+            ParserUtils.forwardToEndTagOfDepth(parser, entryDepth);
+            return null;
+        }
+    }
 
+    private static PublicKeysListElement.PubkeyMetadataElement toMetadataOrNull(String fingerprint, String dateString,
+                    StandardExtensionElement entry) {
         Date date = parseDateOrNull(dateString);
-        if (date == null || StringUtils.isNullOrEmpty(fingerprintString)) {
-            LOGGER.log(Level.FINE, "Ignoring entry of the public key list with the fingerprint '" + fingerprintString
+        if (date == null || StringUtils.isNullOrEmpty(fingerprint)) {
+            LOGGER.log(Level.FINE, "Unknown entry of the public key list with the fingerprint '" + fingerprint
                             + "' and the date '" + dateString + "'");
             return null;
         }
 
-        final OpenPgpV4Fingerprint fingerprint;
         try {
-            fingerprint = OpenPgpV4Fingerprint.from(fingerprintString);
+            return new PublicKeysListElement.PubkeyMetadataElement(OpenPgpV4Fingerprint.from(fingerprint), date, entry);
         } catch (IllegalArgumentException e) {
-            LOGGER.log(Level.FINE, "Ignoring entry of the public key list with an invalid fingerprint", e);
+            LOGGER.log(Level.FINE, "Unknown entry of the public key list with an invalid fingerprint", e);
             return null;
         }
-
-        return new PublicKeysListElement.PubkeyMetadataElement(fingerprint, date);
     }
 
     static Date parseDateOrNull(String dateString) {

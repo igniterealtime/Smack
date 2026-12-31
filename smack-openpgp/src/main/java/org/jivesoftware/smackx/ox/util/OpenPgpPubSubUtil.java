@@ -172,7 +172,7 @@ public class OpenPgpPubSubUtil {
         LeafNode metadataNode = getOrCreateNode(pm, PEP_NODE_PUBLIC_KEYS, AccessModel.open);
         PublicKeysListElement publishedList = getPayload(metadataNode, PublicKeysListElement.class);
 
-        PublicKeysListElement.Builder builder = PublicKeysListElement.builder();
+        PublicKeysListElement.Builder builder = publishedList != null ? publishedList.asBuilder() : PublicKeysListElement.builder();
         if (publishedList != null) {
             PublicKeysListElement.PubkeyMetadataElement publishedEntry = publishedList.getMetadata().get(fingerprint);
             // The entry is older than the key if a previous attempt to publish both was aborted.
@@ -180,11 +180,6 @@ public class OpenPgpPubSubUtil {
                     && (publishedKey.getDate() == null || !publishedEntry.getDate().before(publishedKey.getDate()))) {
                 LOGGER.log(Level.FINE, "The key is already announced. Skip.");
                 return;
-            }
-
-            // Add old entries back to list.
-            for (PublicKeysListElement.PubkeyMetadataElement meta : publishedList.getMetadata().values()) {
-                builder.addMetadata(meta);
             }
         }
 
@@ -196,6 +191,8 @@ public class OpenPgpPubSubUtil {
                 keyNode.publish(new PayloadItem<>(new PubkeyElement(publishedKey.getDataElement(), new Date())));
             }
         }
+        // All other entries of the list are kept.
+        builder.removeMetadata(fingerprint);
         builder.addMetadata(new PublicKeysListElement.PubkeyMetadataElement(fingerprint, new Date()));
 
         // Publish IDs to metadata node
