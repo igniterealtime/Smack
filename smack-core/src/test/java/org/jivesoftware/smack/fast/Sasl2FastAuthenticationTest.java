@@ -109,6 +109,7 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
 
     private static final class MockConnectionInternal extends ModularXmppClientToServerConnectionInternal {
         private final List<Nonza> sentNonzas = new ArrayList<>();
+        private final List<String> usedSaslMechanisms = new ArrayList<>();
         private final Queue<Function<Nonza, Nonza>> responseHandlers = new ArrayDeque<>();
         private final SSLSession sslSession;
 
@@ -315,6 +316,11 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
 
         @Override
         public void setBoundUser(EntityFullJid boundUser) {
+        }
+
+        @Override
+        public void setUsedSaslMechanism(SASLMechanism mechanism) {
+            usedSaslMechanisms.add(mechanism.getName());
         }
     }
 
@@ -561,6 +567,9 @@ public class Sasl2FastAuthenticationTest extends SmackTestSuite {
         FastToken savedToken = fastModule.getFastToken();
         assertNotNull(savedToken);
         assertEquals("brand-new-token-456", savedToken.getToken());
+
+        // The mechanism of the failed attempt must not be reported.
+        assertEquals(Collections.singletonList("ANONYMOUS"), mockInternal.usedSaslMechanisms);
     }
 
     @Test

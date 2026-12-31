@@ -381,14 +381,6 @@ public final class SASLAuthentication {
         }
     }
 
-    String getNameOfLastUsedSaslMechansism() {
-        SASLMechanism lastUsedMech = currentMechanism;
-        if (lastUsedMech == null) {
-            return null;
-        }
-        return lastUsedMech.getName();
-    }
-
     private SASLMechanism selectMechanism(EntityBareJid authzid, String password, SSLSession sslSession)
                     throws SmackException.SmackSaslException {
         final List<String> serverMechanisms = getServerMechanisms();

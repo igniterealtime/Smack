@@ -529,6 +529,11 @@ public final class ModularXmppClientToServerConnection extends AbstractXMPPConne
                 ModularXmppClientToServerConnection.this.xmppServiceDomain = boundUser.asDomainBareJid();
                 ModularXmppClientToServerConnection.this.resourceBound = true;
             }
+
+            @Override
+            public void setUsedSaslMechanism(SASLMechanism mechanism) {
+                ModularXmppClientToServerConnection.this.setUsedSaslMechanism(mechanism);
+            }
         };
 
         // Construct the modules from the module descriptor. We do this before constructing the state graph, as the

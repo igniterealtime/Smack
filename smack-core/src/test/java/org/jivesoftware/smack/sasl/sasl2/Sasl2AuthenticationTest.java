@@ -95,6 +95,7 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
 
     private static final class MockConnectionInternal extends ModularXmppClientToServerConnectionInternal {
         private final List<Nonza> sentNonzas = new ArrayList<>();
+        private final List<String> usedSaslMechanisms = new ArrayList<>();
         private final Queue<Function<Nonza, Nonza>> responseHandlers = new ArrayDeque<>();
 
         private MockConnectionInternal(ModularXmppClientToServerConnection connection) {
@@ -303,6 +304,11 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
 
         @Override
         public void setBoundUser(EntityFullJid boundUser) {
+        }
+
+        @Override
+        public void setUsedSaslMechanism(SASLMechanism mechanism) {
+            usedSaslMechanisms.add(mechanism.getName());
         }
     }
 
@@ -725,6 +731,7 @@ public class Sasl2AuthenticationTest extends SmackTestSuite {
 
         assertEquals(SASLAnonymous.NAME, thrown.getMechanism());
         assertSame(failureNonza, thrown.getSASLFailure());
+        assertEquals(Collections.emptyList(), connectionInternal.usedSaslMechanisms);
         assertEquals(SASLError.not_authorized, thrown.getSASLError());
         assertEquals("Invalid credentials", thrown.getSASLFailure().getDescriptiveText());
     }

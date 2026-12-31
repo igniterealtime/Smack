@@ -16,7 +16,9 @@
  */
 package org.jivesoftware.smack.tcp;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -47,6 +49,7 @@ import org.jivesoftware.smack.ConnectionListener;
 import org.jivesoftware.smack.SASLAuthentication;
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.SmackException.SmackSaslException;
+import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnection;
 import org.jivesoftware.smack.c2s.ModularXmppClientToServerConnectionConfiguration;
@@ -411,6 +414,84 @@ public class ModularConnectionLoginTest extends SmackTestSuite {
                                 s -> s.authenticateWithSasl2(BIND2, BOUND, EMPTY_FEATURES));
                 connection.connect().login();
                 assertTrue(connection.isAuthenticated());
+                server.get(30, TimeUnit.SECONDS);
+            } finally {
+                connection.instantShutdown();
+            }
+        }
+    }
+
+    /**
+     * The used SASL mechanism is already known when the connection listeners are notified.
+     *
+     * @param sasl2 if SASL2 (XEP-0388) is used.
+     * @throws IOException if an I/O error occurs.
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws XMPPException if an XMPP protocol error was received.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws ExecutionException if the scripted server failed.
+     * @throws TimeoutException if the scripted server did not finish in time.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    public void usedSaslMechanismIsReported(boolean sasl2) throws IOException, SmackException, XMPPException,
+                    InterruptedException, ExecutionException, TimeoutException {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket, s -> {
+                if (sasl2) {
+                    s.authenticateWithSasl2(BIND2, BOUND, EMPTY_FEATURES);
+                } else {
+                    s.authenticate("<bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'/>");
+                    s.bind();
+                }
+            });
+            CompletableFuture<Boolean> anonymousInListener = new CompletableFuture<>();
+            connection.addConnectionListener(new ConnectionListener() {
+                @Override
+                public void authenticated(XMPPConnection authenticatedConnection, boolean resumed) {
+                    anonymousInListener.complete(authenticatedConnection.isAnonymous());
+                }
+            });
+            try {
+                connection.connect();
+                assertNull(connection.getUsedSaslMechansism());
+
+                connection.login();
+                assertEquals("ANONYMOUS", connection.getUsedSaslMechansism());
+                assertTrue(connection.isAnonymous());
+                assertTrue(anonymousInListener.get(30, TimeUnit.SECONDS));
+                server.get(30, TimeUnit.SECONDS);
+            } finally {
+                connection.instantShutdown();
+            }
+            assertFalse(connection.isAnonymous());
+            assertEquals("ANONYMOUS", connection.getUsedSaslMechansism());
+        }
+    }
+
+    /**
+     * The connection was never authenticated, hence no mechanism must be reported.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws SmackException if Smack detected an exceptional situation.
+     * @throws XMPPException if an XMPP protocol error was received.
+     * @throws InterruptedException if the calling thread was interrupted.
+     * @throws ExecutionException if the scripted server failed.
+     * @throws TimeoutException if the scripted server did not finish in time.
+     */
+    @Test
+    public void noUsedSaslMechanismIsReportedAfterFailedLogin() throws IOException, SmackException, XMPPException,
+                    InterruptedException, ExecutionException, TimeoutException {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ModularXmppClientToServerConnection connection = createConnection(serverSocket);
+            FutureTask<ScriptedServerConnection> server = ScriptedServerConnection.accept(serverSocket,
+                            ScriptedServerConnection::rejectAuthentication);
+            try {
+                connection.connect();
+                assertThrows(SASLErrorException.class, () -> connection.login());
+                assertNull(connection.getUsedSaslMechansism());
+                connection.disconnect();
                 server.get(30, TimeUnit.SECONDS);
             } finally {
                 connection.instantShutdown();

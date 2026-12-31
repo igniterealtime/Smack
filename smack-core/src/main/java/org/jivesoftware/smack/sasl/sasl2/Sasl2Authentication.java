@@ -263,6 +263,7 @@ public class Sasl2Authentication {
             mechanism.evaluateChallengeString(success.getAdditionalData());
         }
         mechanism.afterFinalSaslChallenge();
+        connectionInternal.setUsedSaslMechanism(mechanism);
 
         EntityFullJid boundFullJid = null;
         Resourcepart boundResource = null;
