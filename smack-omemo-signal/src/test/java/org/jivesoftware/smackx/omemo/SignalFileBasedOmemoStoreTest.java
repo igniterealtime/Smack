@@ -23,6 +23,7 @@ package org.jivesoftware.smackx.omemo;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -31,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -53,6 +55,23 @@ public class SignalFileBasedOmemoStoreTest {
 
     @TempDir
     Path directory;
+
+    @SuppressWarnings("JavaUtilDate")
+    @Test
+    public void truncatedDateIsIgnored() throws IOException {
+        SignalFileBasedOmemoStore store = new SignalFileBasedOmemoStore(directory.toFile());
+        store.setDateOfLastSignedPreKeyRenewal(DEVICE, new Date(1000));
+        List<Path> files;
+        try (Stream<Path> stream = Files.walk(directory)) {
+            files = stream.filter(path -> Files.isRegularFile(path)).collect(Collectors.toList());
+        }
+        assertEquals(1, files.size());
+        Files.write(files.get(0), new byte[3]);
+
+        assertNull(store.getDateOfLastSignedPreKeyRenewal(DEVICE));
+        store.setDateOfLastSignedPreKeyRenewal(DEVICE, new Date(2000));
+        assertEquals(2000, store.getDateOfLastSignedPreKeyRenewal(DEVICE).getTime());
+    }
 
     @Test
     public void filesAreOnlyAccessibleByOwner() throws IOException {

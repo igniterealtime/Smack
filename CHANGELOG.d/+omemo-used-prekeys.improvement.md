@@ -1,0 +1,1 @@
+OMEMO messages of several devices that used the same preKey can now be decrypted. Used preKeys are kept in memory for 24 hours, which can be changed with `OmemoConfiguration.setKeepUsedPreKeysForHours()`.

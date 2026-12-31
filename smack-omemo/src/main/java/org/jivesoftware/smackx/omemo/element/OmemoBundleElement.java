@@ -110,13 +110,13 @@ public abstract class OmemoBundleElement implements ExtensionElement {
     /**
      * Return the signedPreKey of the OmemoBundleElement.
      *
-     * @return signedPreKey as byte array
+     * @return signedPreKey as byte array, or <code>null</code> if it is not valid Base64
      */
     public byte[] getSignedPreKey() {
         if (signedPreKey == null) {
             signedPreKey = Base64.decode(signedPreKeyB64);
         }
-        return this.signedPreKey.clone();
+        return cloneIfNotNull(signedPreKey);
     }
 
     /**
@@ -131,13 +131,13 @@ public abstract class OmemoBundleElement implements ExtensionElement {
     /**
      * Get the signature of the signedPreKey.
      *
-     * @return signature as byte array
+     * @return signature as byte array, or <code>null</code> if it is not valid Base64
      */
     public byte[] getSignedPreKeySignature() {
         if (signedPreKeySignature == null) {
             signedPreKeySignature = Base64.decode(signedPreKeySignatureB64);
         }
-        return signedPreKeySignature.clone();
+        return cloneIfNotNull(signedPreKeySignature);
     }
 
     /**
@@ -145,18 +145,19 @@ public abstract class OmemoBundleElement implements ExtensionElement {
      * This can be used to check the signedPreKeys signature.
      * The fingerprint of this key is, what the user has to verify.
      *
-     * @return public identityKey as byte array
+     * @return public identityKey as byte array, or <code>null</code> if it is not valid Base64
      */
     public byte[] getIdentityKey() {
         if (identityKey == null) {
             identityKey = Base64.decode(identityKeyB64);
         }
-        return this.identityKey.clone();
+        return cloneIfNotNull(identityKey);
     }
 
     /**
      * Return the Map of preKeys in the bundle.
-     * The map uses the preKeys ids as key and the preKeys as value.
+     * The map uses the preKeys ids as key and the preKeys as value. The value is <code>null</code> if a preKey is not valid
+     * Base64.
      *
      * @return preKeys Pre-Keys contained in the bundle
      */
@@ -174,10 +175,14 @@ public abstract class OmemoBundleElement implements ExtensionElement {
      * Return a single preKey from the map.
      *
      * @param id id of the preKey
-     * @return the preKey
+     * @return the preKey, or <code>null</code> if there is no preKey with this id, or if it is not valid Base64
      */
     public byte[] getPreKey(int id) {
         return getPreKeys().get(id);
+    }
+
+    private static byte[] cloneIfNotNull(byte[] bytes) {
+        return bytes != null ? bytes.clone() : null;
     }
 
     @Override

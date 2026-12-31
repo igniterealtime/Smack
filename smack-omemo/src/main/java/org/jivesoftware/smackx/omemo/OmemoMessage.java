@@ -67,10 +67,10 @@ public class OmemoMessage {
     /**
      * Return the initialization vector belonging to the key.
      *
-     * @return initialization vector
+     * @return initialization vector, or <code>null</code> if there is no valid one in a received message without a body
      */
     public byte[] getIv() {
-        return iv.clone();
+        return iv != null ? iv.clone() : null;
     }
 
     /**

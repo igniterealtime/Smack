@@ -19,6 +19,7 @@ package org.jivesoftware.smackx.omemo;
 import static org.jivesoftware.smackx.omemo.util.OmemoConstants.OMEMO_NAMESPACE_V_AXOLOTL;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -32,6 +33,7 @@ import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -62,7 +64,6 @@ import org.jivesoftware.smackx.mam.MamManager;
 import org.jivesoftware.smackx.muc.MultiUserChat;
 import org.jivesoftware.smackx.muc.MultiUserChatManager;
 import org.jivesoftware.smackx.muc.RoomInfo;
-import org.jivesoftware.smackx.omemo.element.OmemoBundleElement;
 import org.jivesoftware.smackx.omemo.element.OmemoDeviceListElement;
 import org.jivesoftware.smackx.omemo.element.OmemoDeviceListElement_VAxolotl;
 import org.jivesoftware.smackx.omemo.element.OmemoElement;
@@ -135,6 +136,18 @@ public final class OmemoManager extends Manager {
     private BareJid ownJid;
     private Integer deviceId;
 
+    final OmemoBundleState bundleState = new OmemoBundleState();
+
+    /**
+     * The devices whose sessions could not be replaced, and the time of the last attempt.
+     */
+    final Map<OmemoDevice, Long> failedSessionReplacements = new HashMap<>();
+
+    /**
+     * This belongs to the {@link OmemoService}. It is stored here, so that it is garbage collected together with this manager.
+     */
+    OmemoRatchet<?, ?, ?, ?, ?, ?, ?, ?, ?> ratchet;
+
     /**
      * Private constructor.
      *
@@ -151,14 +164,15 @@ public final class OmemoManager extends Manager {
 
         if (connection.isAuthenticated()) {
             initBareJidAndDeviceId(this);
-        } else {
-            connection.addConnectionListener(new ConnectionListener() {
-                @Override
-                public void authenticated(XMPPConnection connection, boolean resumed) {
-                    initBareJidAndDeviceId(OmemoManager.this);
-                }
-            });
         }
+        connection.addConnectionListener(new ConnectionListener() {
+            @Override
+            public void authenticated(XMPPConnection connection, boolean resumed) {
+                initBareJidAndDeviceId(OmemoManager.this);
+                // Another thread may hold our monitor while it waits for a response, so do not require it here.
+                runInBackground(() -> service.resumeBundlePublication(OmemoManager.this), 0);
+            }
+        });
 
         service.registerRatchetForManager(this);
 
@@ -426,11 +440,18 @@ public final class OmemoManager extends Manager {
             throws SmackException.NotLoggedInException, CorruptedOmemoKeyException, NoRawSessionException,
             CryptoFailedException, IOException {
         LoggedInOmemoManager managerGuard = new LoggedInOmemoManager(this);
-        return getOmemoService().decryptMessage(managerGuard, sender, omemoElement);
+        synchronized (this) {
+            try {
+                return getOmemoService().decryptArchivedMessage(managerGuard, sender, omemoElement);
+            } finally {
+                getOmemoService().refreshBundle(this);
+            }
+        }
     }
 
     /**
-     * Decrypt messages from a MAM query.
+     * Decrypt messages from a MAM query. Messages of MUCs are returned as they are, because the archive does not tell which
+     * device sent them.
      *
      * @param mamQuery The MAM query
      * @return list of decrypted OmemoMessages
@@ -761,6 +782,11 @@ public final class OmemoManager extends Manager {
     }
 
     public List<Exception> purgeEverything() throws NotConnectedException, InterruptedException, IOException {
+        synchronized (this) {
+            // Do not publish the bundle again after it was deleted.
+            bundleState.setPurged();
+        }
+
         List<Exception> exceptions = new ArrayList<>(5);
         PubSubManager pm = PubSubManager.getInstanceFor(getConnection(), getOwnJid());
         try {
@@ -829,9 +855,7 @@ public final class OmemoManager extends Manager {
         // generate key
         getOmemoService().getOmemoStoreBackend().changeSignedPreKey(getOwnDevice());
 
-        // publish
-        OmemoBundleElement bundle = getOmemoService().getOmemoStoreBackend().packOmemoBundle(getOwnDevice());
-        OmemoService.publishBundle(connection(), getOwnDevice(), bundle);
+        getOmemoService().publishBundle(this);
     }
 
     /**
@@ -908,6 +932,40 @@ public final class OmemoManager extends Manager {
         INSTANCES.get(connection()).put(nDeviceId, this);
 
         this.deviceId = nDeviceId;
+    }
+
+    /**
+     * Run something in another thread.
+     *
+     * @param runnable the action to run, which may block.
+     * @param delayMillis the time to wait before.
+     */
+    void runInBackground(Runnable runnable, long delayMillis) {
+        scheduleBlocking(() -> {
+            try {
+                runnable.run();
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.SEVERE, "Exception in background action", e);
+            }
+        }, delayMillis, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Remove the used preKeys as soon as they expire, even if no more messages are received.
+     */
+    void scheduleRemovalOfExpiredPreKeys() {
+        int hours = OmemoConfiguration.getKeepUsedPreKeysForHours();
+        if (hours == 0) {
+            return;
+        }
+        // Do not prevent the manager, and hence the connection, from being garbage collected in the meantime.
+        WeakReference<OmemoManager> reference = new WeakReference<>(this);
+        runInBackground(() -> {
+            OmemoManager manager = reference.get();
+            if (manager != null) {
+                manager.getOmemoService().removeExpiredPreKeys(manager);
+            }
+        }, TimeUnit.HOURS.toMillis(hours));
     }
 
     /**

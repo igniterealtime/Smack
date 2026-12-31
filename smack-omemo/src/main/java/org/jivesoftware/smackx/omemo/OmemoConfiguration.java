@@ -104,12 +104,13 @@ public final class OmemoConfiguration {
      * Upload a new signed prekey in intervals. This improves forward secrecy. Old keys are kept for some more time and
      * then deleted.
      */
-    private static boolean RENEW_OLD_SIGNED_PREKEYS = false;
+    private static boolean RENEW_OLD_SIGNED_PREKEYS = true;
     private static int RENEW_OLD_SIGNED_PREKEYS_AFTER_HOURS = 24 * 7;    //One week
+    private static int KEEP_OLD_SIGNED_PREKEYS_FOR_HOURS = 24 * 30;    //30 days
     private static int MAX_NUMBER_OF_STORED_SIGNED_PREKEYS = 4;
 
     /**
-     * Decide, whether signed preKeys are automatically rotated or not.
+     * Decide, whether signed preKeys are automatically rotated or not. This is enabled by default.
      * It is highly recommended to rotate signed preKeys to preserve forward secrecy.
      *
      * @param renew automatically rotate signed preKeys?
@@ -151,9 +152,37 @@ public final class OmemoConfiguration {
     }
 
     /**
+     * Set the time in hours for which a signed preKey is kept after it was replaced by a new one. Messages that others
+     * encrypted using the old one can not be decrypted once it is deleted. So this time should not be too small in order to
+     * prevent message loss, but also not too big to preserve forward secrecy.
+     *
+     * @param hours hours after which replaced signed preKeys are deleted.
+     */
+    public static void setKeepOldSignedPreKeysForHours(int hours) {
+        if (hours <= 0) {
+            throw new IllegalArgumentException("Hours must be greater than 0.");
+        }
+        KEEP_OLD_SIGNED_PREKEYS_FOR_HOURS = hours;
+    }
+
+    /**
+     * Get the time in hours for which a signed preKey is kept after it was replaced by a new one.
+     *
+     * @return hours after which replaced signed preKeys are deleted.
+     */
+    public static int getKeepOldSignedPreKeysForHours() {
+        return KEEP_OLD_SIGNED_PREKEYS_FOR_HOURS;
+    }
+
+    /**
      * Set the maximum number of signed preKeys that are cached until the oldest one gets deleted.
      * This number should not be too small in order to prevent message loss, but also not too big
      * to preserve forward secrecy.
+     * <p>
+     * This is only used if the creation time of the signed preKeys is not known, see
+     * {@link org.jivesoftware.smackx.omemo.util.OmemoKeyUtil#getSignedPreKeyCreationTime(Object)}. Otherwise,
+     * {@link #setKeepOldSignedPreKeysForHours(int)} applies.
+     * </p>
      *
      * @param number number of cached signed preKeys.
      */
@@ -170,6 +199,35 @@ public final class OmemoConfiguration {
      */
     public static int getMaxNumberOfStoredSignedPreKeys() {
         return MAX_NUMBER_OF_STORED_SIGNED_PREKEYS;
+    }
+
+    private static int KEEP_USED_PREKEYS_FOR_HOURS = 24;
+
+    /**
+     * Set the time in hours for which a preKey is kept after it was used and replaced in our published bundle. Another
+     * device may have used the same preKey for a message that did not arrive yet, or that is still in the archive of the
+     * server. Such a message can not be decrypted without the preKey.
+     * <p>
+     * Used preKeys are only kept in memory. A greater value means that fewer messages are lost, but weakens forward
+     * secrecy for the first messages of a session.
+     * </p>
+     *
+     * @param hours hours for which used preKeys are kept, or 0 to delete them at once.
+     */
+    public static void setKeepUsedPreKeysForHours(int hours) {
+        if (hours < 0) {
+            throw new IllegalArgumentException("Hours must not be negative.");
+        }
+        KEEP_USED_PREKEYS_FOR_HOURS = hours;
+    }
+
+    /**
+     * Get the time in hours for which a preKey is kept after it was used and replaced in our published bundle.
+     *
+     * @return hours for which used preKeys are kept, or 0 if they are deleted at once.
+     */
+    public static int getKeepUsedPreKeysForHours() {
+        return KEEP_USED_PREKEYS_FOR_HOURS;
     }
 
     /**

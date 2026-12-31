@@ -41,4 +41,13 @@ public class Whitebox {
         return fieldType.cast(res);
     }
 
+    public static void setInternalState(Object object, String fieldName, Object value) {
+        Field field = FieldUtils.getField(object.getClass(), fieldName, true);
+
+        try {
+            field.set(object, value);
+        } catch (IllegalArgumentException | IllegalAccessException e) {
+            throw new AssertionError(e);
+        }
+    }
 }

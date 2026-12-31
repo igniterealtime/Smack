@@ -17,6 +17,7 @@
 package org.jivesoftware.smackx.omemo.util;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
@@ -120,8 +121,17 @@ public abstract class OmemoKeyUtil<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
          * @throws CorruptedOmemoKeyException when one of the keys cannot be parsed
          */
         public Map<Integer, T_Bundle> bundles(OmemoBundleElement bundle, OmemoDevice contact) throws CorruptedOmemoKeyException {
+            if (bundle.getIdentityKey() == null || bundle.getSignedPreKey() == null
+                    || bundle.getSignedPreKeySignature() == null) {
+                throw new CorruptedOmemoKeyException("Bundle contains a key or signature that is not valid Base64.");
+            }
+
             Map<Integer, T_Bundle> bundles = new HashMap<>();
             for (int deviceId : bundle.getPreKeys().keySet()) {
+                if (bundle.getPreKey(deviceId) == null) {
+                    LOGGER.log(Level.INFO, "PreKey " + deviceId + " is not valid Base64");
+                    continue;
+                }
                 try {
                     bundles.put(deviceId, bundleFromOmemoBundle(bundle, contact, deviceId));
                 } catch (CorruptedOmemoKeyException e) {
@@ -226,6 +236,15 @@ public abstract class OmemoKeyUtil<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, 
      */
     public abstract T_SigPreKey generateOmemoSignedPreKey(T_IdKeyPair identityKeyPair, int signedPreKeyId) throws CorruptedOmemoKeyException;
 
+    /**
+     * Get the time at which a signed preKey was created. The default implementation returns <code>null</code>.
+     *
+     * @param signedPreKey signed preKey
+     * @return the creation time, or <code>null</code> if it is not known
+     */
+    public Instant getSignedPreKeyCreationTime(T_SigPreKey signedPreKey) {
+        return null;
+    }
 
     /**
      * Deserialize a public signedPreKey from bytes.

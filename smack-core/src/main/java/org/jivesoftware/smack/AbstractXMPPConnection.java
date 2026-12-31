@@ -1981,7 +1981,7 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
                     stanzaListener.processStanza(packet);
                 }
                 catch (NotConnectedException e) {
-                    LOGGER.log(Level.WARNING, "Got not connected exception, aborting", e);
+                    LOGGER.log(Level.WARNING, "A stanza listener threw a not connected exception", e);
                 }
                 catch (Exception e) {
                     LOGGER.log(Level.SEVERE, "Exception in packet listener", e);
@@ -2024,8 +2024,9 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
                     try {
                         listener.processStanza(packet);
                     } catch (NotConnectedException e) {
-                        LOGGER.log(Level.WARNING, "Got not connected exception, aborting", e);
-                        break;
+                        // Continue with the other listeners. They are independent of this one, and the stanza is not
+                        // received again, as it already counts as handled.
+                        LOGGER.log(Level.WARNING, "A stanza listener threw a not connected exception", e);
                     } catch (Exception e) {
                         LOGGER.log(Level.SEVERE, "Exception in packet listener", e);
                     }
@@ -2493,14 +2494,14 @@ public abstract class AbstractXMPPConnection implements XMPPConnection {
         return unregisteredHandler;
     }
 
-    private long lastStanzaReceived;
+    private volatile long lastStanzaReceived;
 
     @Override
     public long getLastStanzaReceived() {
         return lastStanzaReceived;
     }
 
-    private long lastDataReceived;
+    private volatile long lastDataReceived;
 
     protected void notifyDataReceived() {
         lastDataReceived = System.currentTimeMillis();

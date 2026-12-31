@@ -2126,7 +2126,12 @@ public class XmppTcpTransportModuleTest extends SmackTestSuite {
                             configurationBuilder.build());
 
             try {
-                assertThrows(SmackException.SmackCertificateException.class, () -> connection.connect());
+                SmackException.SmackCertificateException exception = assertThrows(
+                                SmackException.SmackCertificateException.class, () -> connection.connect());
+                // The message has to name the reason, as it is often the only thing that is shown to the user.
+                final String reason = exception.getCertificateException().getMessage();
+                assertTrue(reason.contains("b\u00fccher.example"), reason);
+                assertEquals("The certificate of the server was not accepted: " + reason, exception.getMessage());
                 // The verifier is passed the ASCII Compatible Encoding of the domain, as used by certificates.
                 assertEquals(Collections.singletonList("xn--bcher-kva.example"), verifiedHostnames);
                 assertFalse(connection.isConnected());

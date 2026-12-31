@@ -19,6 +19,8 @@ package org.jivesoftware.smackx.omemo;
 import static org.jivesoftware.smackx.omemo.util.OmemoConstants.PRE_KEY_COUNT_PER_BUNDLE;
 
 import java.io.IOException;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.Map;
 import java.util.SortedSet;
@@ -134,7 +136,8 @@ public abstract class OmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_
 
     /**
      * Renew our singed preKey. This should be done once every 7-14 days.
-     * The old signed PreKey should be kept for around a month or so (look it up in the XEP).
+     * The old signed PreKey should be kept for around a month or so (look it up in the XEP), see
+     * {@link #removeOldSignedPreKeys(OmemoDevice)}.
      *
      * @param userDevice our OmemoDevice.
      *
@@ -162,28 +165,32 @@ public abstract class OmemoStore<T_IdKeyPair, T_IdKey, T_PreKey, T_SigPreKey, T_
         }
 
         setDateOfLastSignedPreKeyRenewal(userDevice, new Date());
-        removeOldSignedPreKeys(userDevice);
     }
 
     /**
-     * Remove the oldest signedPreKey until there are only MAX_NUMBER_OF_STORED_SIGNED_PREKEYS left.
+     * Remove the signed preKeys that were replaced some time ago. The current one is never removed. Must only be called
+     * if the current signed preKey was published, as others may still use its predecessor otherwise.
      *
      * @param userDevice our OmemoDevice.
      *
      * @throws IOException if an I/O error occurred.
      */
-    private void removeOldSignedPreKeys(OmemoDevice userDevice) throws IOException {
-        if (OmemoConfiguration.getMaxNumberOfStoredSignedPreKeys() <= 0) {
-            return;
-        }
-
+    void removeOldSignedPreKeys(OmemoDevice userDevice) throws IOException {
+        Instant limit = Instant.now().minus(OmemoConfiguration.getKeepOldSignedPreKeysForHours(), ChronoUnit.HOURS);
         TreeMap<Integer, T_SigPreKey> signedPreKeys = loadOmemoSignedPreKeys(userDevice);
+        int count = signedPreKeys.size();
 
-        for (int i = 0; i < signedPreKeys.keySet().size() - OmemoConfiguration.getMaxNumberOfStoredSignedPreKeys(); i++) {
-            int keyId = signedPreKeys.firstKey();
-            LOGGER.log(Level.INFO, "Remove signedPreKey " + keyId + ".");
-            removeOmemoSignedPreKey(userDevice, i);
-            signedPreKeys = loadOmemoSignedPreKeys(userDevice);
+        while (signedPreKeys.size() > 1) {
+            int keyId = signedPreKeys.pollFirstEntry().getKey();
+            // The key was in use until its successor was created.
+            Instant replaced = keyUtil().getSignedPreKeyCreationTime(signedPreKeys.firstEntry().getValue());
+            boolean old = replaced != null ? replaced.isBefore(limit)
+                    : count > OmemoConfiguration.getMaxNumberOfStoredSignedPreKeys();
+            if (old) {
+                LOGGER.log(Level.INFO, "Remove signedPreKey " + keyId + ".");
+                removeOmemoSignedPreKey(userDevice, keyId);
+                count--;
+            }
         }
     }
 
