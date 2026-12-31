@@ -17,6 +17,9 @@
 package org.jivesoftware.smackx.ox;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -111,10 +114,6 @@ public class OpenPgpMessage {
     /**
      * Get the content of this message, which is the UTF-8 encoded XML representation of an {@link OpenPgpContentElement}.
      * Only if {@link #isVerified()} returns <code>true</code>, it is what the sender signed.
-     * <p>
-     * {@link #getOpenPgpContentElement()} replaces malformed UTF-8 sequences. Hence the element may differ from the returned
-     * content if this is not valid UTF-8.
-     * </p>
      *
      * @return a copy of the content.
      */
@@ -146,13 +145,13 @@ public class OpenPgpMessage {
      * To determine, whether the element is a {@link SignElement}, {@link CryptElement} or {@link SigncryptElement},
      * please consult {@link #getState()}.
      * <p>
-     * The first invocation parses the content, for which the registered extension element providers are used. Hence first
+     * The content has to be valid UTF-8, and nothing may follow the element. The first invocation parses the content, for which the registered extension element providers are used. Hence first
      * check {@link #isVerified()} if the message has to be signed by the sender.
      * </p>
      *
      * @return {@link OpenPgpContentElement}
      * @throws XmlPullParserException if the parser encounters an error, or if the element does not match the state.
-     * @throws IOException if the parser encounters an error.
+     * @throws IOException if the parser encounters an error, or if the content is not valid UTF-8.
      */
     public final synchronized OpenPgpContentElement getOpenPgpContentElement() throws XmlPullParserException, IOException {
         ensureOpenPgpContentElementSet();
@@ -165,7 +164,7 @@ public class OpenPgpMessage {
             return;
 
         OpenPgpContentElement openPgpContentElement = OpenPgpContentElementProvider.parseOpenPgpContentElement(
-                        new String(content, StandardCharsets.UTF_8));
+                        decodeUtf8(content));
 
         // Determine the state of the content element.
         if (openPgpContentElement instanceof SigncryptElement) {
@@ -183,6 +182,15 @@ public class OpenPgpMessage {
         }
 
         this.openPgpContentElement = openPgpContentElement;
+    }
+
+    private static String decodeUtf8(byte[] content) throws CharacterCodingException {
+        // By default, malformed sequences are replaced. Then the content would no longer be what the sender signed.
+        return StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(content))
+                        .toString();
     }
 
     /**

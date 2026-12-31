@@ -216,16 +216,16 @@ public class OpenPgpElementTest extends SmackTestSuite {
 
     @ParameterizedTest
     @EnumSource(SmackTestUtil.XmlPullParserKind.class)
-    public void manyPayloadElementsWithoutProviderTest(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
+    public void manyElementsWithoutProviderTest(SmackTestUtil.XmlPullParserKind parserKind) throws Exception {
         StringBuilder sb = new StringBuilder();
         sb.append("<sign xmlns='urn:xmpp:openpgp:0'>");
         sb.append("<to jid='alice@wonderland.lit'/>");
         sb.append("<to jid='bob@builder.lit'/>");
         sb.append("<time stamp='2014-07-10T15:06:00.000+00:00'/>");
-        for (int i = 0; i < 1000; i++) {
-            sb.append("<payload><unknown xmlns='urn:example:no-provider'/></payload>");
-        }
         sb.append("<payload>");
+        for (int i = 0; i < 1000; i++) {
+            sb.append("<unknown xmlns='urn:example:no-provider'/>");
+        }
         sb.append("<body xmlns='jabber:client' xml:lang='en'>Hello World!</body>");
         sb.append("</payload>");
         sb.append("</sign>");
