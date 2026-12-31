@@ -18,6 +18,7 @@ package org.jivesoftware.smack.bind2.element;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -56,7 +57,7 @@ public class Bind2Elements {
         }
 
         public Bind(Set<String> inlineFeatures, String tag, List<? extends XmlElement> extensionElements) {
-            this.inlineFeatures = inlineFeatures == null ? Collections.emptySet() : Collections.unmodifiableSet(inlineFeatures);
+            this.inlineFeatures = inlineFeatures == null ? Collections.emptySet() : Collections.unmodifiableSet(new LinkedHashSet<>(inlineFeatures));
             this.tag = tag;
             this.extensionElements = extensionElements == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(extensionElements));
 
