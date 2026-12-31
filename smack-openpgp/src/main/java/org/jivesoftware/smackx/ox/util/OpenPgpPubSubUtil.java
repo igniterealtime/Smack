@@ -16,22 +16,15 @@
  */
 package org.jivesoftware.smackx.ox.util;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.util.Arrays;
 import java.util.Date;
-import java.util.List;
-import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.XMPPConnection;
 import org.jivesoftware.smack.XMPPException;
-import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.packet.StanzaError;
-import org.jivesoftware.smack.packet.XmlElement;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
@@ -41,12 +34,11 @@ import org.jivesoftware.smackx.ox.element.PubkeyElement;
 import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
 import org.jivesoftware.smackx.ox.internal.KeyRingMerger;
+import org.jivesoftware.smackx.ox.internal.PubSubNodes;
 import org.jivesoftware.smackx.pep.PepManager;
 import org.jivesoftware.smackx.pubsub.AccessModel;
 import org.jivesoftware.smackx.pubsub.ConfigureNodeFields;
-import org.jivesoftware.smackx.pubsub.Item;
 import org.jivesoftware.smackx.pubsub.LeafNode;
-import org.jivesoftware.smackx.pubsub.Node;
 import org.jivesoftware.smackx.pubsub.PayloadItem;
 import org.jivesoftware.smackx.pubsub.PubSubException;
 import org.jivesoftware.smackx.pubsub.PubSubManager;
@@ -109,12 +101,7 @@ public class OpenPgpPubSubUtil {
     public static void changeAccessModelIfNecessary(LeafNode node, AccessModel accessModel)
             throws XMPPException.XMPPErrorException, SmackException.NotConnectedException, InterruptedException,
             SmackException.NoResponseException {
-        ConfigureForm current = node.getNodeConfiguration();
-        if (current.getAccessModel() != accessModel) {
-            FillableConfigureForm updateConfig = current.getFillableForm();
-            updateConfig.setAccessModel(accessModel);
-            node.sendConfigurationForm(updateConfig);
-        }
+        PubSubNodes.changeAccessModelIfNecessary(node, accessModel);
     }
 
     /**
@@ -154,7 +141,7 @@ public class OpenPgpPubSubUtil {
         // Check if everything our version of the key contains is available at data node
         // If not, publish key to data node
         LeafNode keyNode = getOrCreateNode(pm, keyNodeName, AccessModel.open);
-        PubkeyElement publishedKey = getPayload(keyNode, PubkeyElement.class);
+        PubkeyElement publishedKey = PubSubNodes.getPayload(keyNode, PubkeyElement.class);
         PubkeyElement changedKey = addChanges(publishedKey, pubkeyElement, fingerprint);
         if (changedKey == null) {
             LOGGER.log(Level.FINE, "Node " + keyNodeName + " already contains key. Skip.");
@@ -165,7 +152,7 @@ public class OpenPgpPubSubUtil {
 
         // Fetch IDs from metadata node
         LeafNode metadataNode = getOrCreateNode(pm, PEP_NODE_PUBLIC_KEYS, AccessModel.open);
-        PublicKeysListElement publishedList = getPayload(metadataNode, PublicKeysListElement.class);
+        PublicKeysListElement publishedList = PubSubNodes.getPayload(metadataNode, PublicKeysListElement.class);
 
         PublicKeysListElement.Builder builder = publishedList != null ? publishedList.asBuilder() : PublicKeysListElement.builder();
         if (publishedList != null) {
@@ -181,7 +168,7 @@ public class OpenPgpPubSubUtil {
         if (changedKey == null && publishedKey.getDate() != null && publishedKey.getDate().after(new Date())) {
             // It was published by a client whose clock is ahead. The new entry would be older than the key again, and hence be
             // replaced at each call. Fetch the key again, as another client may have changed it in the meantime.
-            publishedKey = getPayload(keyNode, PubkeyElement.class);
+            publishedKey = PubSubNodes.getPayload(keyNode, PubkeyElement.class);
             if (publishedKey != null) {
                 keyNode.publish(new PayloadItem<>(new PubkeyElement(publishedKey.getDataElement(), new Date())));
             }
@@ -260,8 +247,8 @@ public class OpenPgpPubSubUtil {
             PubSubException.NotALeafNodeException, SmackException.NotConnectedException, PubSubException.NotAPubSubNodeException {
         PubSubManager pm = PubSubManager.getInstanceFor(connection, contact);
 
-        LeafNode node = getLeafNode(pm, PEP_NODE_PUBLIC_KEYS);
-        return getPayload(node, PublicKeysListElement.class);
+        LeafNode node = PubSubNodes.getLeafNode(pm, PEP_NODE_PUBLIC_KEYS);
+        return PubSubNodes.getPayload(node, PublicKeysListElement.class);
     }
 
     /**
@@ -325,72 +312,8 @@ public class OpenPgpPubSubUtil {
         PubSubManager pm = PubSubManager.getInstanceFor(connection, contact);
         String nodeName = PEP_NODE_PUBLIC_KEY(v4_fingerprint);
 
-        LeafNode node = getLeafNode(pm, nodeName);
-        return getPayload(node, PubkeyElement.class);
-    }
-
-    /**
-     * Fetch the payload of the latest item of a node. The owner of the node can publish anything.
-     *
-     * @param node the node.
-     * @param payloadType the expected type of the payload.
-     * @param <E> the expected type of the payload.
-     * @return the payload, or <code>null</code> if there is no item, or if it has another or no payload.
-     *
-     * @throws InterruptedException if the thread gets interrupted.
-     * @throws XMPPException.XMPPErrorException in case of an XMPP protocol error.
-     * @throws SmackException.NotConnectedException in case we are not connected.
-     * @throws SmackException.NoResponseException if the server doesn't respond.
-     */
-    private static <E extends ExtensionElement> E getPayload(LeafNode node, Class<E> payloadType)
-            throws InterruptedException, XMPPException.XMPPErrorException, SmackException.NotConnectedException,
-            SmackException.NoResponseException {
-        List<Item> items = node.getItems(1);
-        if (items.isEmpty()) {
-            return null;
-        }
-
-        Item item = items.get(0);
-        XmlElement payload = item instanceof PayloadItem ? ((PayloadItem<?>) item).getPayload() : null;
-        if (!payloadType.isInstance(payload)) {
-            LOGGER.log(Level.FINE, "The item of node " + node.getId() + " does not contain a " + payloadType.getSimpleName());
-            return null;
-        }
-        return payloadType.cast(payload);
-    }
-
-    /**
-     * Try to get a {@link LeafNode} the traditional way (first query information using disco#info), then query the node.
-     * If that fails, query the node directly.
-     *
-     * @param pm PubSubManager
-     * @param nodeName name of the node
-     * @return the node.
-     *
-     * @throws XMPPException.XMPPErrorException in case of an XMPP protocol error.
-     * @throws PubSubException.NotALeafNodeException if the queried node is not a {@link LeafNode}.
-     * @throws InterruptedException in case the thread gets interrupted
-     * @throws PubSubException.NotAPubSubNodeException in case the queried entity is not a PubSub node.
-     * @throws SmackException.NotConnectedException in case the connection is not connected.
-     * @throws SmackException.NoResponseException in case the server doesn't respond.
-     */
-    static LeafNode getLeafNode(PubSubManager pm, String nodeName)
-            throws XMPPException.XMPPErrorException, PubSubException.NotALeafNodeException, InterruptedException,
-            PubSubException.NotAPubSubNodeException, SmackException.NotConnectedException, SmackException.NoResponseException {
-        LeafNode node;
-        try {
-            node = pm.getLeafNode(nodeName);
-        } catch (XMPPException.XMPPErrorException e) {
-            // It might happen, that the server doesn't allow disco#info queries from strangers.
-            // In that case we have to fetch the node directly
-            if (e.getStanzaError().getCondition() == StanzaError.Condition.subscription_required) {
-                node = getOpenLeafNode(pm, nodeName);
-            } else {
-                throw e;
-            }
-        }
-
-        return node;
+        LeafNode node = PubSubNodes.getLeafNode(pm, nodeName);
+        return PubSubNodes.getPayload(node, PubkeyElement.class);
     }
 
     /**
@@ -527,7 +450,7 @@ public class OpenPgpPubSubUtil {
         SecretkeyElement secretkeyElement = null;
         if (secretKeyNode != null) {
             try {
-                secretkeyElement = getPayload(secretKeyNode, SecretkeyElement.class);
+                secretkeyElement = PubSubNodes.getPayload(secretKeyNode, SecretkeyElement.class);
             } catch (XMPPException.XMPPErrorException e) {
                 // The PubSubManager may still know a node that was deleted by another client.
                 if (e.getStanzaError().getCondition() != StanzaError.Condition.item_not_found) {
@@ -579,50 +502,8 @@ public class OpenPgpPubSubUtil {
      *
      * @throws PubSubException.NotALeafNodeException in case we already have the node cached, but it is not a LeafNode.
      */
-    @SuppressWarnings("unchecked")
     public static LeafNode getOpenLeafNode(PubSubManager pubSubManager, String nodeName)
             throws PubSubException.NotALeafNodeException {
-
-        try {
-
-            // Get access to the PubSubManager's nodeMap
-            Field field = pubSubManager.getClass().getDeclaredField("nodeMap");
-            field.setAccessible(true);
-            Map<String, Node> nodeMap = (Map<String, Node>) field.get(pubSubManager);
-
-            // Check, if the node already exists
-            Node existingNode = nodeMap.get(nodeName);
-            if (existingNode != null) {
-
-                if (existingNode instanceof LeafNode) {
-                    // We already know that node
-                    return (LeafNode) existingNode;
-
-                } else {
-                    // Throw a new NotALeafNodeException, as the node is not a LeafNode.
-                    // Again use reflections to access the exceptions constructor.
-                    Constructor<PubSubException.NotALeafNodeException> exceptionConstructor =
-                            PubSubException.NotALeafNodeException.class.getDeclaredConstructor(String.class, BareJid.class);
-                    exceptionConstructor.setAccessible(true);
-                    throw exceptionConstructor.newInstance(nodeName, pubSubManager.getServiceJid());
-                }
-            }
-
-            // Node does not exist. Create the node
-            Constructor<LeafNode> constructor;
-            constructor = LeafNode.class.getDeclaredConstructor(PubSubManager.class, String.class);
-            constructor.setAccessible(true);
-            LeafNode node = constructor.newInstance(pubSubManager, nodeName);
-
-            // Add it to the node map
-            nodeMap.put(nodeName, node);
-
-            // And return
-            return node;
-
-        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException | InstantiationException |
-                NoSuchFieldException e) {
-            throw new LinkageError("Using reflections to create a LeafNode and put it into PubSubManagers nodeMap failed.", e);
-        }
+        return PubSubNodes.getOpenLeafNode(pubSubManager, nodeName);
     }
 }
