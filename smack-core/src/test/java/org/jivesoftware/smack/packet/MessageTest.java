@@ -17,14 +17,9 @@
 package org.jivesoftware.smack.packet;
 
 import static org.jivesoftware.smack.test.util.XmlAssertUtil.assertXmlSimilar;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
@@ -117,6 +112,7 @@ public class MessageTest {
                         .build();
         assertEquals(messageBody, message.getBody());
         assertXmlSimilar(control, message.toXML(StreamOpen.CLIENT_NAMESPACE).toString());
+        assertTrue(message.getBodyLanguages().isEmpty());
     }
 
     @Test
@@ -150,14 +146,11 @@ public class MessageTest {
                         .addBody(lang2, messageBody2)
                         .addBody(lang3, messageBody3)
                         .build();
+        assertEquals(messageBody1, message.getBody());
         assertXmlSimilar(control, message.toXML(StreamOpen.CLIENT_NAMESPACE));
 
         Collection<String> languages = message.getBodyLanguages();
-        List<String> controlLanguages = new ArrayList<>();
-        controlLanguages.add(lang2);
-        controlLanguages.add(lang3);
-        controlLanguages.removeAll(languages);
-        assertTrue(controlLanguages.size() == 0);
+        assertIterableEquals(List.of(lang2, lang3), languages);
     }
 
     @Test
@@ -165,16 +158,25 @@ public class MessageTest {
         Message message = StanzaBuilder.buildMessage()
                         .setBody("test")
                         .build();
-        assertTrue(message.getBodies().size() == 1);
+        var bodies = message.getBodies();
+        assertEquals(1, bodies.size());
+        var body = bodies.iterator().next();
+        assertEquals("test", body.getMessage());
+        assertNull(body.getLanguage());
 
         message = StanzaBuilder.buildMessage().build();
-        assertTrue(message.getBodies().size() == 0);
+        bodies = message.getBodies();
+        assertEquals(0, bodies.size());
 
 
         message = StanzaBuilder.buildMessage()
                         .addBody("es", "test")
                         .build();
-        assertTrue(message.getBodies().size() == 1);
+        bodies = message.getBodies();
+        assertEquals(1, bodies.size());
+        body = bodies.iterator().next();
+        assertEquals("test", body.getMessage());
+        assertEquals("es", body.getLanguage());
     }
 
     @Test
@@ -235,10 +237,28 @@ public class MessageTest {
             .addBody("de", "Hallo, wie geht es dir?")
             .addBody("en", "Hello, how are you?")
             .build();
+        // A null body is returned when no msg language is set
         assertNull(message.getBody());
 
+        // But we still can request specifically a body by a lang
         var deBody = message.getBody("de");
         assertEquals("Hallo, wie geht es dir?", deBody);
+
+        // message with lang specified will return a body for the leng
+        message = StanzaBuilder.buildMessage()
+                .setLanguage("de")
+                .addBody("de", "Hallo, wie geht es dir?")
+                .addBody("en", "Hello, how are you?")
+                .build();
+        assertEquals("Hallo, wie geht es dir?", message.getBody());
+
+        // message with a lang but unexisting body with the lang again returns null
+        message = StanzaBuilder.buildMessage()
+                .setLanguage("es")
+                .addBody("de", "Hallo, wie geht es dir?")
+                .addBody("en", "Hello, how are you?")
+                .build();
+        assertNull(message.getBody());
     }
 
     @ParameterizedTest
@@ -286,7 +306,7 @@ public class MessageTest {
 
         var message = assertInstanceOf(Message.class, stanzas.get(0));
         // In this case, no xml:lang on the stream or the message and no explicit language argument provided to
-        // getBody(), it is anbiguous which body we should return.
+        // getBody(), it is ambiguous which body we should return.
         var body = message.getBody();
         assertNull(body);
     }

@@ -33,7 +33,7 @@ public final class MessageWithBodiesFilter extends FlexibleStanzaTypeFilter<Mess
     @Override
     protected boolean acceptSpecific(Message message) {
         // Accept only messages which have at least one body
-        return !message.getBodies().isEmpty();
+        return message.hasExtension(Message.Body.class);
     }
 
     @Override
