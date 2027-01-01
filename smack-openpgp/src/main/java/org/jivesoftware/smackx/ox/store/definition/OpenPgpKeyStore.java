@@ -23,6 +23,7 @@ import java.security.NoSuchProviderException;
 import java.util.Date;
 import java.util.Map;
 
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 
 import org.bouncycastle.openpgp.PGPException;
@@ -31,7 +32,6 @@ import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Store for the OpenPGP keys of a user and its contacts.

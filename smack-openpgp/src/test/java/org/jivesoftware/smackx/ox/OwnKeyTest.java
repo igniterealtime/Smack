@@ -50,6 +50,7 @@ import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.PubkeyElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 import org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil;
@@ -67,7 +68,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.util.XmppDateTime;
 import org.pgpainless.PGPainless;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 
@@ -102,7 +102,7 @@ public class OwnKeyTest extends SmackTestSuite {
         manager.setOpenPgpProvider(new PainlessOpenPgpProvider(store));
         ownJid = manager.getJidOrThrow();
         key = store.generateKeyRing(ownJid);
-        fingerprint = new OpenPgpV4Fingerprint(key);
+        fingerprint = OpenPgpKeyUtil.getFingerprint(key);
     }
 
     @Test
@@ -334,7 +334,7 @@ public class OwnKeyTest extends SmackTestSuite {
 
         OpenPgpV4Fingerprint firstFingerprint = manager.getOurFingerprint();
         PGPSecretKeyRing firstKey = firstFingerprint.equals(fingerprint) ? key : otherKey;
-        OpenPgpV4Fingerprint secondFingerprint = new OpenPgpV4Fingerprint(firstKey.equals(key) ? otherKey : key);
+        OpenPgpV4Fingerprint secondFingerprint = OpenPgpKeyUtil.getFingerprint(firstKey.equals(key) ? otherKey : key);
         connection.nodes.put(getKeyNode(firstFingerprint), toItem(
                         PGPainless.modifyKeyRing(firstKey).revoke(UNPROTECTED).done().getPGPSecretKeyRing().toCertificate().getEncoded()));
         takePublishRequests();
@@ -383,7 +383,7 @@ public class OwnKeyTest extends SmackTestSuite {
         store.importSecretKey(ownJid, key);
         manager.announceSupportAndPublish();
 
-        OpenPgpV4Fingerprint otherFingerprint = new OpenPgpV4Fingerprint("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
+        OpenPgpV4Fingerprint otherFingerprint = OpenPgpV4Fingerprint.from("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
         connection.nodes.put(PUBLIC_KEYS, "<item id='1'><public-keys-list xmlns='urn:xmpp:openpgp:0'><pubkey-metadata "
                         + "v4-fingerprint='" + otherFingerprint + "' date='" + OLD_DATE + "'/></public-keys-list></item>");
         takePublishRequests();

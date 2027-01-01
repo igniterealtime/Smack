@@ -37,10 +37,12 @@ import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.element.PubkeyElement;
 import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
 import org.jivesoftware.smackx.ox.internal.KeyRingMerger;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.pep.PepManager;
 import org.jivesoftware.smackx.pubsub.AccessModel;
 import org.jivesoftware.smackx.pubsub.ConfigureNodeFields;
@@ -59,7 +61,6 @@ import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 public class OpenPgpPubSubUtil {
 
@@ -220,7 +221,7 @@ public class OpenPgpPubSubUtil {
 
         try {
             PGPPublicKeyRing publishedKeys = decode(publishedKey);
-            if (!fingerprint.equals(new OpenPgpV4Fingerprint(publishedKeys))) {
+            if (!fingerprint.equals(OpenPgpKeyUtil.getFingerprint(publishedKeys))) {
                 LOGGER.log(Level.FINE, "The node of the key " + fingerprint + " contains another key");
                 return key;
             }

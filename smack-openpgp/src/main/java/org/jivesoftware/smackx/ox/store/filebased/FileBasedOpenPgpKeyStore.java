@@ -33,6 +33,7 @@ import org.jivesoftware.smack.internal.AtomicFileWriter;
 import org.jivesoftware.smack.util.FileUtils;
 import org.jivesoftware.smack.util.Objects;
 
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.store.abstr.AbstractOpenPgpKeyStore;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpKeyStore;
 
@@ -42,7 +43,6 @@ import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.bouncycastle.openpgp.PGPUtil;
 import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * This class is an implementation of the {@link OpenPgpKeyStore}, which stores keys in a file structure.

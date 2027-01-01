@@ -44,10 +44,12 @@ import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
@@ -60,7 +62,6 @@ import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.impl.JidCreate;
 import org.pgpainless.PGPainless;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 
 /**
@@ -225,7 +226,7 @@ public class SendOxMessageTest extends SmackTestSuite {
     @SuppressWarnings("JavaUtilDate")
     private OpenPgpContact announceAndTrust(BareJid jid, PGPSecretKeyRing key) throws IOException, PGPException,
                     MissingUserIdOnKeyException {
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(key);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(key);
         store.importPublicKey(jid, key.toCertificate());
         store.setAnnouncedFingerprintsOf(jid, Collections.singletonMap(fingerprint, new Date()));
         OpenPgpContact contact = store.getOpenPgpContact(jid);

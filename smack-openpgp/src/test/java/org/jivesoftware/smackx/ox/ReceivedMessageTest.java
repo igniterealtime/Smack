@@ -78,7 +78,6 @@ import org.jxmpp.jid.impl.JidCreate;
 import org.pgpainless.PGPainless;
 import org.pgpainless.exception.MessageNotIntegrityProtectedException;
 import org.pgpainless.exception.MissingDecryptionMethodException;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 
 /**
@@ -143,7 +142,7 @@ public class ReceivedMessageTest extends SmackTestSuite {
             assertArrayEquals(content, message.getContentBytes());
             assertEquals(1, message.getVerifiedSignatures().size());
             OpenPgpSignatureInfo signature = message.getVerifiedSignatures().get(0);
-            assertEquals(new OpenPgpV4Fingerprint(alice).toString(), signature.getCertificateFingerprint());
+            assertEquals(OpenPgpKeyUtil.getFingerprint(alice), signature.getCertificateFingerprint());
             assertEquals(now.toInstant().truncatedTo(ChronoUnit.SECONDS), signature.getCreationTime());
         }
     }
@@ -219,7 +218,7 @@ public class ReceivedMessageTest extends SmackTestSuite {
         }
 
         // Do not even look up the keys of the sender.
-        store.deletePublicKeyRing(ALICE, new OpenPgpV4Fingerprint(alice.toCertificate()));
+        store.deletePublicKeyRing(ALICE, OpenPgpKeyUtil.getFingerprint(alice.toCertificate()));
         for (byte[] message : messages) {
             assertThrows(PGPException.class, () -> decrypt(message, ALICE));
             assertNull(connection.getSentPacket(0));
@@ -256,7 +255,7 @@ public class ReceivedMessageTest extends SmackTestSuite {
 
     private void assertNotVerifiedAsMessageOfMallory(PGPPublicKeyRing certificateOfMallory)
             throws IOException, MissingUserIdOnKeyException, PGPException {
-        store.deletePublicKeyRing(MALLORY, new OpenPgpV4Fingerprint(mallory));
+        store.deletePublicKeyRing(MALLORY, OpenPgpKeyUtil.getFingerprint(mallory));
         learnCertificate(MALLORY, certificateOfMallory);
         assertFalse(isVerified(MALLORY, alice, now));
         assertTrue(isVerified(MALLORY, mallory, now));
@@ -293,7 +292,7 @@ public class ReceivedMessageTest extends SmackTestSuite {
 
     @Test
     public void messageWithoutOwnKeyTest() throws IOException, PGPException, XmlPullParserException {
-        store.deleteSecretKeyRing(BOB, new OpenPgpV4Fingerprint(bob));
+        store.deleteSecretKeyRing(BOB, OpenPgpKeyUtil.getFingerprint(bob));
         assertNull(store.getSecretKeysOf(BOB));
 
         byte[] content = bytes(new SignElement(Collections.singleton(BOB), now, payload()));
@@ -412,8 +411,8 @@ public class ReceivedMessageTest extends SmackTestSuite {
         PGPSecretKeyRing currentKey = OpenPgpPackets.generateKey(carol, new Date(now.getTime() - 6 * DAY), 0);
         store.importPublicKey(carol, currentKey.toCertificate());
         Map<OpenPgpV4Fingerprint, Date> announced = new HashMap<>();
-        announced.put(new OpenPgpV4Fingerprint(expiredKey), now);
-        announced.put(new OpenPgpV4Fingerprint(currentKey), now);
+        announced.put(OpenPgpKeyUtil.getFingerprint(expiredKey), now);
+        announced.put(OpenPgpKeyUtil.getFingerprint(currentKey), now);
         store.setAnnouncedFingerprintsOf(carol, announced);
         byte[] content = signcrypt();
         PainlessOpenPgpMessage message = decrypt(encryptToBob(concat(signature(expiredKey, content, now),
@@ -665,7 +664,7 @@ public class ReceivedMessageTest extends SmackTestSuite {
     private void learnCertificate(BareJid owner, PGPPublicKeyRing certificate)
             throws IOException, MissingUserIdOnKeyException, PGPException {
         store.importPublicKey(owner, certificate);
-        store.setAnnouncedFingerprintsOf(owner, Collections.singletonMap(new OpenPgpV4Fingerprint(certificate), now));
+        store.setAnnouncedFingerprintsOf(owner, Collections.singletonMap(OpenPgpKeyUtil.getFingerprint(certificate), now));
     }
 
     private byte[] encryptToBob(byte[] packets) throws IOException, PGPException {

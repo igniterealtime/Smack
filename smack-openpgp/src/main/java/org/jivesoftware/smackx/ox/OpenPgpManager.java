@@ -68,6 +68,7 @@ import org.jivesoftware.smackx.ox.exception.MissingOpenPgpKeyException;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.exception.NoBackupFoundException;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.listener.CryptElementReceivedListener;
 import org.jivesoftware.smackx.ox.listener.OpenPgpMessageFailedListener;
 import org.jivesoftware.smackx.ox.listener.OpenPgpMessageFailedListener.Reason;
@@ -93,7 +94,6 @@ import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.EntityFullJid;
 import org.jxmpp.jid.Jid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 
 /**
@@ -164,7 +164,7 @@ import org.pgpainless.key.protection.SecretKeyRingProtector;
  *
  * Messages of the type normal or chat which contain an {@link OpenPgpElement} are decrypted and verified automatically. A
  * signed message is ignored, unless it is signed by a key of the sender and we are one of its signed recipients. The trust
- * state of the key does not matter, see {@link OpenPgpContact#distrust(OpenPgpV4Fingerprint)}. Everything else, for example
+ * state of the key does not matter, see {@link OpenPgpContact#distrust(OpenPgpFingerprint)}. Everything else, for example
  * messages of a group chat, carbon copies, and messages of an archive, is not processed. Use
  * {@link #decryptOpenPgpElement(OpenPgpElement, BareJid)} in this case, or
  * {@link OXInstantMessagingManager#decryptAndVerify(OpenPgpElement, BareJid)}, which also checks the signature and
@@ -381,7 +381,7 @@ public final class OpenPgpManager extends Manager {
         PGPSecretKeyRing keys = store.generateKeyRing(ourJid);
         importKeyRing(store, ourJid, keys);
 
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(keys);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(keys);
 
         store.setTrust(ourJid, fingerprint, OpenPgpTrustStore.Trust.trusted);
 
@@ -477,7 +477,7 @@ public final class OpenPgpManager extends Manager {
         try {
             publicKeys = new PGPPublicKeyRing(Base64.decode(publishedKey.getDataElement().getB64Data()),
                     new BcKeyFingerprintCalculator());
-            if (!fingerprint.equals(new OpenPgpV4Fingerprint(publicKeys))) {
+            if (!fingerprint.equals(OpenPgpKeyUtil.getFingerprint(publicKeys))) {
                 LOGGER.log(Level.FINE, "The node of our key " + fingerprint + " contains another key");
                 return;
             }
@@ -628,7 +628,7 @@ public final class OpenPgpManager extends Manager {
 
         Set<OpenPgpV4Fingerprint> availableKeyPairs = new HashSet<>();
         for (PGPSecretKeyRing ring : secretKeyRings) {
-            availableKeyPairs.add(new OpenPgpV4Fingerprint(ring));
+            availableKeyPairs.add(OpenPgpKeyUtil.getFingerprint(ring));
         }
 
         Set<OpenPgpV4Fingerprint> selectedKeyPairs = selectKeyCallback.selectKeysToBackup(availableKeyPairs);
@@ -709,7 +709,7 @@ public final class OpenPgpManager extends Manager {
             }
 
             // Only create the fingerprint once the key was imported, as the import checks the version of the key.
-            OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
+            OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(secretKeys);
             store.setTrust(ownJid, fingerprint, OpenPgpTrustStore.Trust.trusted);
             restoredKeys.add(fingerprint);
         }

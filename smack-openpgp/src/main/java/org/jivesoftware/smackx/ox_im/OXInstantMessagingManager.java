@@ -44,6 +44,7 @@ import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.eme.element.ExplicitMessageEncryptionElement;
 import org.jivesoftware.smackx.hints.element.StoreHint;
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
@@ -55,7 +56,6 @@ import org.jivesoftware.smackx.ox.exception.OpenPgpException;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.Jid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Entry point of Smacks API for XEP-0374: OpenPGP for XMPP: Instant Messaging.
@@ -117,10 +117,10 @@ import org.pgpainless.key.OpenPgpV4Fingerprint;
  * <br><br>
  * Note, that you have to decide, whether to trust the contacts keys prior to sending a message, otherwise undecided
  * keys are not included in the encryption process. You can trust keys by calling
- * {@link OpenPgpContact#trust(OpenPgpV4Fingerprint)}. Same goes for your own key! It is already trusted if it was generated
+ * {@link OpenPgpContact#trust(OpenPgpFingerprint)}. Same goes for your own key! It is already trusted if it was generated
  * or restored by the {@link OpenPgpManager}, but not if you imported it into the store yourself. In order to determine, whether
  * there are undecided keys, call {@link OpenPgpContact#hasUndecidedKeys()}. The trust state of a single key can be
- * determined using {@link OpenPgpContact#getTrust(OpenPgpV4Fingerprint)}. It is not possible to send a message if either the
+ * determined using {@link OpenPgpContact#getTrust(OpenPgpFingerprint)}. It is not possible to send a message if either the
  * contact or you have no trusted key that can be used.
  *
  * Note: This implementation does not yet have support for sending/receiving messages to/from MUCs.

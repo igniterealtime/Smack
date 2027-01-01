@@ -47,6 +47,7 @@ import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 import org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil;
@@ -63,7 +64,6 @@ import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
 import org.jxmpp.util.XmppDateTime;
 import org.pgpainless.PGPainless;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 
@@ -94,7 +94,7 @@ public class FetchKeysTest extends SmackTestSuite {
         store = new FileBasedOpenPgpStore(directory.toFile());
         alice = store.getOpenPgpContact(ALICE);
         key = store.generateKeyRing(ALICE);
-        fingerprint = new OpenPgpV4Fingerprint(key);
+        fingerprint = OpenPgpKeyUtil.getFingerprint(key);
     }
 
     @Test
@@ -122,7 +122,7 @@ public class FetchKeysTest extends SmackTestSuite {
     @Test
     public void nodeWithoutKeyTest() throws SmackException, XMPPException, InterruptedException, IOException,
                     PGPException {
-        OpenPgpV4Fingerprint otherFingerprint = new OpenPgpV4Fingerprint("0000000000000000000000000000000000000001");
+        OpenPgpV4Fingerprint otherFingerprint = OpenPgpV4Fingerprint.from("0000000000000000000000000000000000000001");
         for (String content : new String[] { "", "<data/>", "<data>!!!</data>" }) {
             announce(DATE, otherFingerprint, fingerprint);
             connection.nodes.put(PepTestConnection.PUBLIC_KEYS + ":" + otherFingerprint,
@@ -142,7 +142,8 @@ public class FetchKeysTest extends SmackTestSuite {
     @Test
     public void announcedSubkeyTest() throws IOException, PGPException, MissingUserIdOnKeyException {
         store.importPublicKey(ALICE, key.toCertificate());
-        OpenPgpV4Fingerprint fingerprintOfSubkey = new OpenPgpV4Fingerprint(new KeyRingInfo(key).getSigningSubkeys().get(0));
+        OpenPgpV4Fingerprint fingerprintOfSubkey = OpenPgpV4Fingerprint.fromBytes(
+                new KeyRingInfo(key).getSigningSubkeys().get(0).getPGPPublicKey().getFingerprint());
 
         Map<OpenPgpV4Fingerprint, Date> announcedFingerprints = new HashMap<>();
         announcedFingerprints.put(fingerprintOfSubkey, new Date());
@@ -296,7 +297,7 @@ public class FetchKeysTest extends SmackTestSuite {
     @Test
     public void fetchDatesOfOtherUpdateAreKeptTest() throws SmackException, XMPPException, InterruptedException,
                     IOException {
-        OpenPgpV4Fingerprint otherFingerprint = new OpenPgpV4Fingerprint("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
+        OpenPgpV4Fingerprint otherFingerprint = OpenPgpV4Fingerprint.from("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
         announce(DATE, fingerprint);
         publish(fingerprint, key.toCertificate());
         connection.beforeItems = () -> {
@@ -331,7 +332,7 @@ public class FetchKeysTest extends SmackTestSuite {
     private static OpenPgpV4Fingerprint[] createFingerprints(int number) {
         OpenPgpV4Fingerprint[] fingerprints = new OpenPgpV4Fingerprint[number];
         for (int i = 0; i < number; i++) {
-            fingerprints[i] = new OpenPgpV4Fingerprint(String.format("%040X", i));
+            fingerprints[i] = OpenPgpV4Fingerprint.from(String.format("%040X", i));
         }
         return fingerprints;
     }
@@ -359,7 +360,7 @@ public class FetchKeysTest extends SmackTestSuite {
     public void durationOfUpdateIsLimitedTest() throws SmackException, XMPPException, InterruptedException, IOException,
                     PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException {
         PGPSecretKeyRing otherKey = store.generateKeyRing(ALICE);
-        OpenPgpV4Fingerprint otherFingerprint = new OpenPgpV4Fingerprint(otherKey);
+        OpenPgpV4Fingerprint otherFingerprint = OpenPgpKeyUtil.getFingerprint(otherKey);
         announce(DATE, fingerprint, otherFingerprint);
         publish(fingerprint, key.toCertificate());
         publish(otherFingerprint, otherKey.toCertificate());

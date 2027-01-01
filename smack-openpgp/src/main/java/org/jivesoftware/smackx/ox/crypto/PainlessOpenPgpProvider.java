@@ -83,7 +83,6 @@ import org.pgpainless.encryption_signing.EncryptionResult;
 import org.pgpainless.encryption_signing.EncryptionStream;
 import org.pgpainless.encryption_signing.ProducerOptions;
 import org.pgpainless.encryption_signing.SigningOptions;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
 import org.pgpainless.policy.Policy;
 
@@ -540,7 +539,8 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     private static PGPPublicKeyRing find(PGPPublicKeyRingCollection keys, KeyIdentifier keyIdentifier) {
         if (keys != null) {
             for (PGPPublicKeyRing key : keys) {
-                if (key.getPublicKey(keyIdentifier) != null) {
+                // Other versions are not supported by XEP-0373, hence their signatures count as made by an unknown key.
+                if (key.getPublicKey().getVersion() == 4 && key.getPublicKey(keyIdentifier) != null) {
                     return key;
                 }
             }
@@ -675,7 +675,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                     exception = e;
                 }
                 if (!isUsable) {
-                    LOGGER.log(Level.WARNING, "Not encrypting to the key " + new OpenPgpV4Fingerprint(key) + " of "
+                    LOGGER.log(Level.WARNING, "Not encrypting to the key " + OpenPgpKeyUtil.getFingerprint(key) + " of "
                             + contact.getJid() + ", as it can not be used to encrypt", exception);
                 }
             }

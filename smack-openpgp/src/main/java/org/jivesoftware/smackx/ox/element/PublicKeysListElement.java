@@ -25,7 +25,7 @@ import org.jivesoftware.smack.packet.ExtensionElement;
 import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.XmlStringBuilder;
 
-import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 
 /**
  * Class that represents a public key list which was announced to a users metadata node.

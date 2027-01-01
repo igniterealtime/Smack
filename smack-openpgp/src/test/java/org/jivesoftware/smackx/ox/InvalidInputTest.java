@@ -61,8 +61,10 @@ import org.bouncycastle.openpgp.PGPCompressedDataGenerator;
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKey;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
+import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKey;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
+import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSignature;
 import org.bouncycastle.openpgp.PGPSignatureGenerator;
 import org.bouncycastle.openpgp.PGPSignatureSubpacketGenerator;
@@ -81,7 +83,6 @@ import org.pgpainless.encryption_signing.EncryptionOptions;
 import org.pgpainless.encryption_signing.EncryptionStream;
 import org.pgpainless.encryption_signing.ProducerOptions;
 import org.pgpainless.encryption_signing.SigningOptions;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.generation.KeySpec;
 import org.pgpainless.key.generation.type.KeyType;
 import org.pgpainless.key.generation.type.eddsa_legacy.EdDSALegacyCurve;
@@ -155,26 +156,14 @@ public class InvalidInputTest extends SmackTestSuite {
      */
     @Test
     public void missingKeysAreFetchedOnceTest() throws Exception {
-        PGPainless api = PGPainless.getInstance();
         List<PGPSecretKeyRing> unknownKeys = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
             unknownKeys.add(aliceStore.generateKeyRing(ALICE));
         }
-        // Keys that are generated after the creation of the options are considered to be not yet valid.
-        SigningOptions signingOptions = SigningOptions.get(api);
-        for (PGPSecretKeyRing unknownKey : unknownKeys) {
-            signingOptions.addInlineSignature(bobStore.getKeyRingProtector(), api.toKey(unknownKey),
-                    DocumentSignatureType.BINARY_DOCUMENT);
-        }
-        ByteArrayOutputStream message = new ByteArrayOutputStream();
-        EncryptionStream signingStream = api.generateMessage()
-                .onOutputStream(message)
-                .withOptions(ProducerOptions.sign(signingOptions).setAsciiArmor(false));
-        signingStream.write("Hello World!".getBytes(StandardCharsets.UTF_8));
-        signingStream.close();
+        byte[] message = signedMessage(unknownKeys);
 
-        OpenPgpDecryptionRequest firstRequest = requestOfBob(message.toByteArray());
-        OpenPgpDecryptionRequest secondRequest = requestOfBob(message.toByteArray());
+        OpenPgpDecryptionRequest firstRequest = requestOfBob(message);
+        OpenPgpDecryptionRequest secondRequest = requestOfBob(message);
 
         PainlessOpenPgpMessage decrypted = bobProvider.decryptAndOrVerify(firstRequest);
         assertTrue(decrypted.getMetadata().getHasSignature());
@@ -188,7 +177,7 @@ public class InvalidInputTest extends SmackTestSuite {
         assertNull(connection.getSentPacket(0));
 
         // The server may respond again.
-        decrypted = bobProvider.decryptAndOrVerify(requestOfBob(message.toByteArray()));
+        decrypted = bobProvider.decryptAndOrVerify(requestOfBob(message));
         assertFalse(decrypted.getMetadata().isVerifiedSigned());
         assertNotNull(connection.getSentPacket(0));
     }
@@ -201,7 +190,7 @@ public class InvalidInputTest extends SmackTestSuite {
     @SuppressWarnings("JavaUtilDate")
     @Test
     public void ownKeyIsMissingTest() throws Exception {
-        aliceStore.deleteSecretKeyRing(ALICE, new OpenPgpV4Fingerprint(aliceCertificate));
+        aliceStore.deleteSecretKeyRing(ALICE, OpenPgpKeyUtil.getFingerprint(aliceCertificate));
         OpenPgpSelf alice = new OpenPgpSelf(ALICE, aliceStore);
         Set<OpenPgpContact> recipients = Collections.singleton(aliceStore.getOpenPgpContact(BOB));
         List<ExtensionElement> payload = Collections.singletonList(new Message.Body(null, "Hello World!"));
@@ -256,6 +245,51 @@ public class InvalidInputTest extends SmackTestSuite {
             assertNull(store.getSecretKeysOf(owner));
             assertFalse(store.getOpenPgpContact(owner).hasUndecidedKeys());
         }
+    }
+
+    /**
+     * The key may be part of the store of an application, or was imported by an older version of Smack.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a key or a message can not be processed.
+     */
+    @Test
+    public void signatureOfVersion6KeyIsNotVerifiedTest() throws IOException, PGPException {
+        PGPSecretKeyRing key = new PGPSecretKeyRing(Base64.decode(ALICE_VERSION_6_KEY), new BcKeyFingerprintCalculator());
+        OpenPgpContact sender = new OpenPgpContact(ALICE, bobStore) {
+            @Override
+            public PGPPublicKeyRingCollection getAnyPublicKeys() {
+                return new PGPPublicKeyRingCollection(Collections.singleton(key.toCertificate()));
+            }
+        };
+
+        PainlessOpenPgpMessage message = decryptAsBob(signedMessage(Collections.singletonList(key)), sender);
+        assertTrue(message.getMetadata().getHasSignature());
+        assertFalse(message.isVerified());
+        assertFalse(message.getMetadata().isVerifiedSigned());
+    }
+
+    /**
+     * The secret key may also be part of the store.
+     *
+     * @throws IOException if an I/O error occurs.
+     * @throws PGPException if a key or a message can not be processed.
+     */
+    @Test
+    @SuppressWarnings("JavaUtilDate")
+    public void version6KeyIsNotUsedToSignTest() throws IOException, PGPException {
+        PGPSecretKeyRing version6Key = new PGPSecretKeyRing(Base64.decode(ALICE_VERSION_6_KEY), new BcKeyFingerprintCalculator());
+        Date creation = new Date(version6Key.getPublicKey().getCreationTime().getTime() - 24 * 60 * 60 * 1000L);
+        PGPSecretKeyRing olderKey = OpenPgpPackets.generateKey(ALICE, creation, 0);
+        OpenPgpSelf self = new OpenPgpSelf(ALICE, aliceStore) {
+            @Override
+            public PGPSecretKeyRingCollection getSecretKeys() {
+                return new PGPSecretKeyRingCollection(Arrays.asList(olderKey, version6Key));
+            }
+        };
+
+        assertTrue(OpenPgpKeyUtil.getUsableSigningKeys(version6Key).isEmpty());
+        assertEquals(OpenPgpKeyUtil.getFingerprint(olderKey), self.getSigningKeyFingerprint());
     }
 
     /**
@@ -377,7 +411,7 @@ public class InvalidInputTest extends SmackTestSuite {
     @Test
     public void announcedKeyIsMissingTest() throws Exception {
         byte[] message = messageFromAlice();
-        bobStore.deletePublicKeyRing(ALICE, new OpenPgpV4Fingerprint(aliceCertificate));
+        bobStore.deletePublicKeyRing(ALICE, OpenPgpKeyUtil.getFingerprint(aliceCertificate));
 
         OpenPgpContact contactWithoutKeys = new OpenPgpContact(ALICE, bobStore) {
             @Override
@@ -425,7 +459,7 @@ public class InvalidInputTest extends SmackTestSuite {
         for (PGPPublicKey newKey : aliceKey.toCertificate()) {
             newKeys.add(Math.min(newKeys.size(), 1), newKey);
         }
-        bobStore.deletePublicKeyRing(ALICE, new OpenPgpV4Fingerprint(aliceKey));
+        bobStore.deletePublicKeyRing(ALICE, OpenPgpKeyUtil.getFingerprint(aliceKey));
         bobStore.importPublicKey(ALICE, new PGPPublicKeyRing(newKeys));
         assertTrue(isVerified(messageSignedBy(signingKey, signer, signer)));
 
@@ -466,6 +500,23 @@ public class InvalidInputTest extends SmackTestSuite {
         }
     }
 
+    private byte[] signedMessage(List<PGPSecretKeyRing> keys) throws IOException, PGPException {
+        PGPainless api = PGPainless.getInstance();
+        // Keys that are generated after the creation of the options are considered to be not yet valid.
+        SigningOptions signingOptions = SigningOptions.get(api);
+        for (PGPSecretKeyRing key : keys) {
+            signingOptions.addInlineSignature(bobStore.getKeyRingProtector(), api.toKey(key),
+                    DocumentSignatureType.BINARY_DOCUMENT);
+        }
+        ByteArrayOutputStream message = new ByteArrayOutputStream();
+        EncryptionStream signingStream = api.generateMessage()
+                .onOutputStream(message)
+                .withOptions(ProducerOptions.sign(signingOptions).setAsciiArmor(false));
+        signingStream.write("Hello World!".getBytes(StandardCharsets.UTF_8));
+        signingStream.close();
+        return message.toByteArray();
+    }
+
     private byte[] messageFromAlice() throws Exception {
         OpenPgpElement element = new PainlessOpenPgpProvider(aliceStore).signAndEncrypt(signcryptElement(),
                 new OpenPgpSelf(ALICE, aliceStore), Collections.singleton(aliceStore.getOpenPgpContact(BOB))).getElement();
@@ -493,7 +544,7 @@ public class InvalidInputTest extends SmackTestSuite {
     @SuppressWarnings("JavaUtilDate")
     private static void importCertificate(OpenPgpStore store, BareJid owner, PGPPublicKeyRing certificate)
             throws Exception {
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(certificate);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(certificate);
         store.importPublicKey(owner, certificate);
         store.setAnnouncedFingerprintsOf(owner, Collections.singletonMap(fingerprint, new Date()));
         store.getOpenPgpContact(owner).trust(fingerprint);

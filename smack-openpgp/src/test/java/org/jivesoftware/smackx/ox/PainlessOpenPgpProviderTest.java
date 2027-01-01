@@ -47,6 +47,7 @@ import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
@@ -59,7 +60,6 @@ import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.Jid;
 import org.jxmpp.jid.JidTestUtil;
 import org.pgpainless.key.OpenPgpFingerprint;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.UnprotectedKeysProtector;
 
 public class PainlessOpenPgpProviderTest extends SmackTestSuite {
@@ -92,8 +92,8 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
         PGPPublicKeyRing alicePubKeys = aliceKeys.toCertificate();
         PGPPublicKeyRing bobPubKeys = bobKeys.toCertificate();
 
-        OpenPgpV4Fingerprint aliceFingerprint = new OpenPgpV4Fingerprint(aliceKeys);
-        OpenPgpV4Fingerprint bobFingerprint = new OpenPgpV4Fingerprint(bobKeys);
+        OpenPgpV4Fingerprint aliceFingerprint = OpenPgpKeyUtil.getFingerprint(aliceKeys);
+        OpenPgpV4Fingerprint bobFingerprint = OpenPgpKeyUtil.getFingerprint(bobKeys);
 
         aliceStore.importSecretKey(alice, aliceKeys);
         bobStore.importSecretKey(bob, bobKeys);

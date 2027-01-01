@@ -31,7 +31,6 @@ import org.jivesoftware.smackx.pubsub.PubSubException;
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * The sender of a received message.
@@ -76,7 +75,7 @@ final class OpenPgpMessageSender extends OpenPgpContact {
     }
 
     @Override
-    public OpenPgpTrustStore.Trust getTrust(OpenPgpV4Fingerprint fingerprint) throws IOException {
+    public OpenPgpTrustStore.Trust getTrust(OpenPgpFingerprint fingerprint) throws IOException {
         return contact.getTrust(fingerprint);
     }
 
@@ -113,17 +112,17 @@ final class OpenPgpMessageSender extends OpenPgpContact {
     }
 
     @Override
-    public boolean isTrusted(OpenPgpV4Fingerprint fingerprint) throws IOException {
+    public boolean isTrusted(OpenPgpFingerprint fingerprint) throws IOException {
         return contact.isTrusted(fingerprint);
     }
 
     @Override
-    public void trust(OpenPgpV4Fingerprint fingerprint) throws IOException {
+    public void trust(OpenPgpFingerprint fingerprint) throws IOException {
         contact.trust(fingerprint);
     }
 
     @Override
-    public void distrust(OpenPgpV4Fingerprint fingerprint) throws IOException {
+    public void distrust(OpenPgpFingerprint fingerprint) throws IOException {
         contact.distrust(fingerprint);
     }
 

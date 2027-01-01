@@ -19,6 +19,7 @@ package org.jivesoftware.smackx.ox.listener;
 import org.jivesoftware.smack.packet.Message;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
 import org.jivesoftware.smackx.ox.OpenPgpManager;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.crypto.OpenPgpProvider;
@@ -26,7 +27,6 @@ import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox_im.OxMessageListener;
 
 import org.jxmpp.jid.EntityBareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 public interface SigncryptElementReceivedListener {
 
@@ -36,7 +36,7 @@ public interface SigncryptElementReceivedListener {
      * OX-IM messages, please refer to the {@link OxMessageListener} instead.
      * <p>
      * The message is signed by a key of the sender, but not necessarily by one that is trusted, see
-     * {@link OpenPgpContact#distrust(OpenPgpV4Fingerprint)}. Smack neither checks the timestamp of the message, see
+     * {@link OpenPgpContact#distrust(OpenPgpFingerprint)}. Smack neither checks the timestamp of the message, see
      * {@link SigncryptElement#getTimestamp()}, nor if the same message was already received before.
      * </p>
      * <p>

@@ -29,12 +29,12 @@ import org.jivesoftware.smack.internal.AtomicFileWriter;
 import org.jivesoftware.smack.util.CloseableUtil;
 import org.jivesoftware.smack.util.FileUtils;
 
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
 import org.jivesoftware.smackx.ox.store.abstr.AbstractOpenPgpTrustStore;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore;
 import org.jivesoftware.smackx.ox.util.Util;
 
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Implementation of the {@link OpenPgpTrustStore} which stores information in a directory structure.
@@ -53,7 +53,7 @@ public class FileBasedOpenPgpTrustStore extends AbstractOpenPgpTrustStore {
 
     private final File basePath;
 
-    public static String TRUST_RECORD(OpenPgpV4Fingerprint fingerprint) {
+    public static String TRUST_RECORD(OpenPgpFingerprint fingerprint) {
         return fingerprint.toString() + ".trust";
     }
 
@@ -62,7 +62,7 @@ public class FileBasedOpenPgpTrustStore extends AbstractOpenPgpTrustStore {
     }
 
     @Override
-    protected Trust readTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException {
+    protected Trust readTrust(BareJid owner, OpenPgpFingerprint fingerprint) throws IOException {
         File file = getTrustPath(owner, fingerprint);
         BufferedReader reader = null;
         try {
@@ -94,7 +94,7 @@ public class FileBasedOpenPgpTrustStore extends AbstractOpenPgpTrustStore {
     }
 
     @Override
-    protected void writeTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint, Trust trust) throws IOException {
+    protected void writeTrust(BareJid owner, OpenPgpFingerprint fingerprint, Trust trust) throws IOException {
         File file = getTrustPath(owner, fingerprint);
 
         if (trust == null || trust == Trust.undecided) {
@@ -105,7 +105,7 @@ public class FileBasedOpenPgpTrustStore extends AbstractOpenPgpTrustStore {
         AtomicFileWriter.writeAtomically(file, outputStream -> outputStream.write(trust.toString().getBytes(Util.UTF8)));
     }
 
-    private File getTrustPath(BareJid owner, OpenPgpV4Fingerprint fingerprint) {
+    private File getTrustPath(BareJid owner, OpenPgpFingerprint fingerprint) {
         return new File(FileBasedOpenPgpStore.getContactsPath(basePath, owner), TRUST_RECORD(fingerprint));
     }
 }

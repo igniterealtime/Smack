@@ -20,17 +20,17 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore;
 
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Abstract {@link OpenPgpTrustStore}, which caches the trust records. This class is thread-safe.
  */
 public abstract class AbstractOpenPgpTrustStore implements OpenPgpTrustStore {
 
-    private final Map<BareJid, Map<OpenPgpV4Fingerprint, Trust>> trustCache = new HashMap<>();
+    private final Map<BareJid, Map<OpenPgpFingerprint, Trust>> trustCache = new HashMap<>();
 
     /**
      * Read the trust record for the key with fingerprint {@code fingerprint} of user {@code owner} from local storage.
@@ -42,7 +42,7 @@ public abstract class AbstractOpenPgpTrustStore implements OpenPgpTrustStore {
      *
      * @throws IOException IO is dangerous
      */
-    protected abstract Trust readTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException;
+    protected abstract Trust readTrust(BareJid owner, OpenPgpFingerprint fingerprint) throws IOException;
 
     /**
      * Write the trust record for the key with fingerprint {@code fingerprint} of user {@code owner} to local storage.
@@ -53,12 +53,12 @@ public abstract class AbstractOpenPgpTrustStore implements OpenPgpTrustStore {
      *
      * @throws IOException IO is dangerous
      */
-    protected abstract void writeTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint, Trust trust) throws IOException;
+    protected abstract void writeTrust(BareJid owner, OpenPgpFingerprint fingerprint, Trust trust) throws IOException;
 
     @Override
-    public synchronized Trust getTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException {
+    public synchronized Trust getTrust(BareJid owner, OpenPgpFingerprint fingerprint) throws IOException {
         Trust trust;
-        Map<OpenPgpV4Fingerprint, Trust> trustMap = trustCache.get(owner);
+        Map<OpenPgpFingerprint, Trust> trustMap = trustCache.get(owner);
 
         if (trustMap != null) {
             trust = trustMap.get(fingerprint);
@@ -77,12 +77,12 @@ public abstract class AbstractOpenPgpTrustStore implements OpenPgpTrustStore {
     }
 
     @Override
-    public synchronized void setTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint, Trust trust) throws IOException {
+    public synchronized void setTrust(BareJid owner, OpenPgpFingerprint fingerprint, Trust trust) throws IOException {
         if (trust == null) {
             trust = Trust.undecided;
         }
 
-        Map<OpenPgpV4Fingerprint, Trust> trustMap = trustCache.get(owner);
+        Map<OpenPgpFingerprint, Trust> trustMap = trustCache.get(owner);
         if (trustMap == null) {
             trustMap = new HashMap<>();
             trustCache.put(owner, trustMap);

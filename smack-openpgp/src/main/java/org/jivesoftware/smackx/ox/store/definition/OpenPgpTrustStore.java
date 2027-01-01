@@ -18,8 +18,9 @@ package org.jivesoftware.smackx.ox.store.definition;
 
 import java.io.IOException;
 
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
+
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 public interface OpenPgpTrustStore {
 
@@ -34,7 +35,7 @@ public interface OpenPgpTrustStore {
      *
      * @throws IOException IO is dangerous
      */
-    Trust getTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException;
+    Trust getTrust(BareJid owner, OpenPgpFingerprint fingerprint) throws IOException;
 
     /**
      * Store the {@link Trust} state of {@code owner}s key with fingerprint {@code fingerprint}.
@@ -45,7 +46,7 @@ public interface OpenPgpTrustStore {
      *
      * @throws IOException IO is dangerous
      */
-    void setTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint, Trust trust) throws IOException;
+    void setTrust(BareJid owner, OpenPgpFingerprint fingerprint, Trust trust) throws IOException;
 
     enum Trust {
         /**

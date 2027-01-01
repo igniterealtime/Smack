@@ -91,7 +91,6 @@ import org.pgpainless.PGPainless;
 import org.pgpainless.algorithm.EncryptionPurpose;
 import org.pgpainless.algorithm.KeyFlag;
 import org.pgpainless.encryption_signing.EncryptionResult;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.generation.KeySpec;
 import org.pgpainless.key.generation.type.KeyType;
 import org.pgpainless.key.generation.type.eddsa_legacy.EdDSALegacyCurve;
@@ -131,7 +130,7 @@ public class KeyUpdateTest extends SmackTestSuite {
     public void setUp() throws Exception {
         store = new FileBasedOpenPgpStore(directory.resolve("alice").toFile());
         key = store.generateKeyRing(ALICE);
-        fingerprint = new OpenPgpV4Fingerprint(key);
+        fingerprint = OpenPgpKeyUtil.getFingerprint(key);
     }
 
     @Test
@@ -793,7 +792,7 @@ public class KeyUpdateTest extends SmackTestSuite {
     private static void importAndTrust(OpenPgpStore store, BareJid owner, PGPSecretKeyRing... keys) throws Exception {
         Map<OpenPgpV4Fingerprint, Date> announcedFingerprints = new HashMap<>();
         for (PGPSecretKeyRing key : keys) {
-            OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(key);
+            OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(key);
             store.importPublicKey(owner, key.toCertificate());
             store.getOpenPgpContact(owner).trust(fingerprint);
             announcedFingerprints.put(fingerprint, new Date());

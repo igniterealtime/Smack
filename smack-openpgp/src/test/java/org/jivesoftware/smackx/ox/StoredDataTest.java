@@ -39,6 +39,7 @@ import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.InvalidBackupCodeException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 import org.jivesoftware.smackx.ox.util.SecretKeyBackupHelper;
@@ -54,7 +55,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Tests that keys, messages and secret key backups of other versions of PGPainless, and of other OpenPGP
@@ -158,7 +158,7 @@ public class StoredDataTest extends SmackTestSuite {
     @SuppressWarnings("JavaUtilDate")
     private static void importCertificate(OpenPgpStore store, BareJid owner, PGPPublicKeyRing certificate)
             throws Exception {
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(certificate);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(certificate);
         store.importPublicKey(owner, certificate);
         store.setAnnouncedFingerprintsOf(owner, Collections.singletonMap(fingerprint, new Date()));
         store.getOpenPgpContact(owner).trust(fingerprint);

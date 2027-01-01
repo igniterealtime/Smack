@@ -89,7 +89,8 @@ public class OpenPgpProviderInjectionTest extends SmackTestSuite {
     private static final String ELEMENT_CONTENT = "AAAA";
 
     private static final OpenPgpSignatureInfo SIGNATURE = new OpenPgpSignatureInfo(
-                    "0123456789ABCDEF0123456789ABCDEF01234567", null, Instant.ofEpochSecond(1767225600));
+                    OpenPgpV4Fingerprint.from("0123456789ABCDEF0123456789ABCDEF01234567"), null,
+                    Instant.ofEpochSecond(1767225600));
 
     private DummyConnection connection;
     private OpenPgpManager manager;

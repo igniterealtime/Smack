@@ -27,6 +27,8 @@ import java.util.Map;
 import org.jivesoftware.smack.util.Objects;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpKeyStore;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpMetadataStore;
@@ -39,7 +41,6 @@ import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 import org.pgpainless.key.protection.UnprotectedKeysProtector;
 
@@ -158,12 +159,12 @@ public abstract class AbstractOpenPgpStore implements OpenPgpStore {
      */
 
     @Override
-    public Trust getTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint) throws IOException {
+    public Trust getTrust(BareJid owner, OpenPgpFingerprint fingerprint) throws IOException {
         return trustStore.getTrust(owner, fingerprint);
     }
 
     @Override
-    public void setTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint, Trust trust) throws IOException {
+    public void setTrust(BareJid owner, OpenPgpFingerprint fingerprint, Trust trust) throws IOException {
         trustStore.setTrust(owner, fingerprint, trust);
     }
 }

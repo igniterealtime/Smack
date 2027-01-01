@@ -39,8 +39,6 @@ import org.jivesoftware.smackx.ox.element.OpenPgpContentElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.jxmpp.jid.impl.JidCreate;
 
 /**
@@ -48,7 +46,7 @@ import org.jxmpp.jid.impl.JidCreate;
  */
 public class OpenPgpMessageTest extends SmackTestSuite {
 
-    private static final String FINGERPRINT = "0123456789abcdef0123456789ABCDEF01234567";
+    private static final OpenPgpV4Fingerprint FINGERPRINT = OpenPgpV4Fingerprint.from("0123456789ABCDEF0123456789ABCDEF01234567");
     private static final Instant NOW = Instant.ofEpochSecond(1767225600);
 
     private static final String SIGN = "<sign xmlns='urn:xmpp:openpgp:0'><to jid='bob@example.org'/>"
@@ -103,25 +101,12 @@ public class OpenPgpMessageTest extends SmackTestSuite {
 
     @Test
     public void signatureInfoTest() {
-        String subkey = "ABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789";
+        OpenPgpV4Fingerprint subkey = OpenPgpV4Fingerprint.from("ABCDEF0123456789ABCDEF0123456789ABCDEF01");
         OpenPgpSignatureInfo signature = new OpenPgpSignatureInfo(FINGERPRINT, subkey, NOW);
-        assertEquals("0123456789ABCDEF0123456789ABCDEF01234567", signature.getCertificateFingerprint());
-        assertEquals("ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789", signature.getSigningKeyFingerprint());
+        assertEquals(FINGERPRINT, signature.getCertificateFingerprint());
+        assertEquals(subkey, signature.getSigningKeyFingerprint());
         assertEquals(NOW, signature.getCreationTime());
 
         assertNull(new OpenPgpSignatureInfo(FINGERPRINT, null, NOW).getSigningKeyFingerprint());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {
-        "",
-        // A key ID.
-        "0123456789ABCDEF",
-        "0123456789ABCDEF0123456789ABCDEF0123456X",
-        "0123 4567 89AB CDEF 0123  4567 89AB CDEF 0123 4567",
-    })
-    public void malformedFingerprintTest(String malformed) {
-        assertThrows(IllegalArgumentException.class, () -> new OpenPgpSignatureInfo(malformed, null, NOW));
-        assertThrows(IllegalArgumentException.class, () -> new OpenPgpSignatureInfo(FINGERPRINT, malformed, NOW));
     }
 }

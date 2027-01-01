@@ -16,8 +16,9 @@
  */
 package org.jivesoftware.smackx.ox.exception;
 
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
+
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * This exception gets thrown, if the user tries to import a key of a user which is lacking a user-id with the users

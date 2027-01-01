@@ -43,7 +43,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.jxmpp.JxmppContext;
 import org.jxmpp.util.XmppDateTime;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 public class PublicKeysListElementTest extends SmackTestSuite {
 
@@ -95,10 +94,10 @@ public class PublicKeysListElementTest extends SmackTestSuite {
         Date date2 = XmppDateTime.parseDate("1953-05-16T12:00:00.000+00:00");
         PublicKeysListElement.PubkeyMetadataElement child1 =
                 new PublicKeysListElement.PubkeyMetadataElement(
-                        new OpenPgpV4Fingerprint("1357B01865B2503C18453D208CAC2A9678548E35"), date1);
+                        OpenPgpV4Fingerprint.from("1357B01865B2503C18453D208CAC2A9678548E35"), date1);
         PublicKeysListElement.PubkeyMetadataElement child2 =
                 new PublicKeysListElement.PubkeyMetadataElement(
-                        new OpenPgpV4Fingerprint("67819B343B2AB70DED9320872C6464AF2A8E4C02"), date2);
+                        OpenPgpV4Fingerprint.from("67819B343B2AB70DED9320872C6464AF2A8E4C02"), date2);
 
         PublicKeysListElement element = PublicKeysListElement.builder()
                 .addMetadata(child1)
@@ -122,11 +121,11 @@ public class PublicKeysListElementTest extends SmackTestSuite {
         Date otherDate = new Date(8888348384L);
 
         // Check if size of metadata is one after insert.
-        builder.addMetadata(new PublicKeysListElement.PubkeyMetadataElement(new OpenPgpV4Fingerprint(fp40), oneDate));
+        builder.addMetadata(new PublicKeysListElement.PubkeyMetadataElement(OpenPgpV4Fingerprint.from(fp40), oneDate));
         assertEquals(builder.build().getMetadata().size(), 1);
 
         // Check if size is still one after inserting element with same fp.
-        builder.addMetadata(new PublicKeysListElement.PubkeyMetadataElement(new OpenPgpV4Fingerprint(fp40), otherDate));
+        builder.addMetadata(new PublicKeysListElement.PubkeyMetadataElement(OpenPgpV4Fingerprint.from(fp40), otherDate));
         assertEquals(builder.build().getMetadata().size(), 1);
     }
 
@@ -134,7 +133,7 @@ public class PublicKeysListElementTest extends SmackTestSuite {
     @EnumSource(SmackTestUtil.XmlPullParserKind.class)
     public void malformedEntriesAreSkippedTest(SmackTestUtil.XmlPullParserKind parserKind)
                     throws XmlPullParserException, IOException, SmackParsingException {
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(FINGERPRINT);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpV4Fingerprint.from(FINGERPRINT);
         for (String malformedEntry : MALFORMED_ENTRIES) {
             assertEquals(Collections.singleton(fingerprint),
                             parse(malformedEntry + GOOD_ENTRY, parserKind).getMetadata().keySet(), malformedEntry);
@@ -171,7 +170,7 @@ public class PublicKeysListElementTest extends SmackTestSuite {
         for (String entries : new String[] { olderEntry + GOOD_ENTRY, GOOD_ENTRY + olderEntry }) {
             PublicKeysListElement parsed = parse(entries, parserKind);
             assertEquals(1, parsed.getMetadata().size());
-            assertEquals(newestDate, parsed.getMetadata().get(new OpenPgpV4Fingerprint(FINGERPRINT)).getDate());
+            assertEquals(newestDate, parsed.getMetadata().get(OpenPgpV4Fingerprint.from(FINGERPRINT)).getDate());
         }
     }
 }

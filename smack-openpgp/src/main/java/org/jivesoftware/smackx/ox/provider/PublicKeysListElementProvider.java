@@ -29,10 +29,10 @@ import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.xml.XmlPullParser;
 import org.jivesoftware.smack.xml.XmlPullParserException;
 
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 
 import org.jxmpp.JxmppContext;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * {@link ExtensionElementProvider} implementation for the {@link PublicKeysListElement}. Malformed entries of the list
@@ -82,7 +82,7 @@ public final class PublicKeysListElementProvider extends ExtensionElementProvide
 
         final OpenPgpV4Fingerprint fingerprint;
         try {
-            fingerprint = new OpenPgpV4Fingerprint(fingerprintString);
+            fingerprint = OpenPgpV4Fingerprint.from(fingerprintString);
         } catch (IllegalArgumentException e) {
             LOGGER.log(Level.FINE, "Ignoring entry of the public key list with an invalid fingerprint", e);
             return null;
