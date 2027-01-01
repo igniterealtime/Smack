@@ -16,19 +16,23 @@
  */
 package org.jivesoftware.smack.util;
 
+import java.util.AbstractSet;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.LinkedHashMap;
+import java.util.ConcurrentModificationException;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Set;
-import java.util.function.Consumer;
 
 /**
  * A lightweight implementation of a MultiMap, that is a Map that is able to hold multiple values for every key.
  * <p>
- * This MultiMap uses a {@link LinkedHashMap} together with a {@link ArrayList} in order to keep the order of its entries.
+ * This MultiMap uses an array together with an {@link ArrayList} for each key in order to keep the order of its entries.
  * </p>
  *
  * @param <K> the type of the keys the map uses.
@@ -43,7 +47,16 @@ public class MultiMap<K, V> {
 
     private static final int ENTRY_LIST_SIZE = 3;
 
-    private final Map<K, List<V>> map;
+    private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
+    private static final int MAX_KEY_COUNT = MAX_ARRAY_SIZE / 2;
+
+    // Keys and their value lists are stored in adjacent slots.
+    private Object[] entries;
+
+    private int keyCount;
+    private int modCount;
+
+    private boolean unmodifiable;
 
     /**
      * Constructs a new MultiMap with a initial capacity of {@link #DEFAULT_MAP_SIZE}.
@@ -58,32 +71,34 @@ public class MultiMap<K, V> {
      * @param size the initial capacity.
      */
     public MultiMap(int size) {
-        this(new LinkedHashMap<>(size));
-    }
-
-    private MultiMap(Map<K, List<V>> map) {
-        this.map = map;
+        if (size < 0) {
+            size = 0;
+        }
+        if (size > MAX_KEY_COUNT) {
+            throw new OutOfMemoryError("Required array size too large");
+        }
+        entries = new Object[size << 1];
     }
 
     public int size() {
         int size = 0;
-        for (List<V> list : map.values()) {
-            size += list.size();
+        for (int i = 0; i < keyCount; i++) {
+            size += valuesAt(i).size();
         }
         return size;
     }
 
     public boolean isEmpty() {
-        return map.isEmpty();
+        return keyCount == 0;
     }
 
     public boolean containsKey(K key) {
-        return map.containsKey(key);
+        return findKey(key) >= 0;
     }
 
     public boolean containsValue(V value) {
-        for (List<V> list : map.values()) {
-            if (list.contains(value)) {
+        for (int i = 0; i < keyCount; i++) {
+            if (valuesAt(i).contains(value)) {
                 return true;
             }
         }
@@ -97,12 +112,12 @@ public class MultiMap<K, V> {
      * @return the first value or null.
      */
     public V getFirst(K key) {
-        List<V> res = getAll(key);
-        if (res.isEmpty()) {
+        int index = findKey(key);
+        if (index < 0) {
             return null;
-        } else {
-            return res.iterator().next();
         }
+        List<V> values = valuesAt(index);
+        return values.isEmpty() ? null : values.get(0);
     }
 
     /**
@@ -115,35 +130,46 @@ public class MultiMap<K, V> {
      * @return all values for the given key.
      */
     public List<V> getAll(K key) {
-        List<V> res = map.get(key);
-        if (res == null) {
-            res = Collections.emptyList();
-        }
-        return res;
+        int index = findKey(key);
+        return index < 0 ? Collections.emptyList() : valuesAt(index);
     }
 
     public boolean put(K key, V value) {
-        return putInternal(key, list -> list.add(value));
+        return putInternal(key, value, false);
     }
 
     public boolean putFirst(K key, V value) {
-        return putInternal(key, list -> list.add(0, value));
+        return putInternal(key, value, true);
     }
 
-    private boolean putInternal(K key, Consumer<List<V>> valueListConsumer) {
-        boolean keyExisted;
-        List<V> list = map.get(key);
-        if (list == null) {
-            list = new ArrayList<>(ENTRY_LIST_SIZE);
-            map.put(key, list);
-            keyExisted = false;
-        } else {
-            keyExisted = true;
+    private boolean putInternal(K key, V value, boolean first) {
+        checkModifiable();
+        int index = findKey(key);
+        if (index >= 0) {
+            List<V> values = valuesAt(index);
+            if (first) {
+                values.add(0, value);
+            } else {
+                values.add(value);
+            }
+            return true;
         }
 
-        valueListConsumer.accept(list);
+        ensureCapacity(keyCount + 1);
+        List<V> values = new ArrayList<>(ENTRY_LIST_SIZE);
+        int offset = keyCount << 1;
+        entries[offset] = key;
+        entries[offset + 1] = values;
+        keyCount++;
+        modCount++;
 
-        return keyExisted;
+        if (first) {
+            values.add(0, value);
+        } else {
+            values.add(value);
+        }
+
+        return false;
     }
 
     /**
@@ -153,12 +179,17 @@ public class MultiMap<K, V> {
      * @return the first value of the given key or null.
      */
     public V remove(K key) {
-        List<V> res = map.remove(key);
-        if (res == null) {
+        checkModifiable();
+        int index = findKey(key);
+        if (index < 0) {
             return null;
         }
-        assert !res.isEmpty();
-        return res.iterator().next();
+        List<V> values = valuesAt(index);
+        removeKeyAt(index);
+        if (values.isEmpty()) {
+            return null;
+        }
+        return values.iterator().next();
     }
 
     /**
@@ -172,14 +203,15 @@ public class MultiMap<K, V> {
      * @return true if the mapping was removed, false otherwise.
      */
     public boolean removeOne(K key, V value) {
-        List<V> list = map.get(key);
-        if (list == null) {
+        int index = findKey(key);
+        if (index < 0) {
             return false;
         }
-        boolean res = list.remove(value);
-        if (list.isEmpty()) {
+        List<V> values = valuesAt(index);
+        boolean res = values.remove(value);
+        if (values.isEmpty()) {
             // Remove the key also if the value set is now empty
-            map.remove(key);
+            removeKeyAt(index);
         }
         return res;
     }
@@ -194,11 +226,12 @@ public class MultiMap<K, V> {
      */
     @SuppressWarnings("MixedMutabilityReturnType")
     public List<V> remove(K key, int num) {
-        List<V> values = map.get(key);
-        if (values == null) {
+        int index = findKey(key);
+        if (index < 0) {
             return Collections.emptyList();
         }
 
+        List<V> values = valuesAt(index);
         final int resultSize = values.size() > num ? num : values.size();
         final List<V> result = new ArrayList<>(resultSize);
         for (int i = 0; i < resultSize; i++) {
@@ -206,7 +239,7 @@ public class MultiMap<K, V> {
         }
 
         if (values.isEmpty()) {
-            map.remove(key);
+            removeKeyAt(index);
         }
 
         return result;
@@ -219,11 +252,18 @@ public class MultiMap<K, V> {
     }
 
     public void clear() {
-        map.clear();
+        checkModifiable();
+        Arrays.fill(entries, 0, keyCount << 1, null);
+        keyCount = 0;
+        modCount++;
     }
 
     public Set<K> keySet() {
-        return map.keySet();
+        var keySet = new KeySet();
+        if (!unmodifiable) {
+            return keySet;
+        }
+        return Collections.unmodifiableSet(keySet);
     }
 
     /**
@@ -233,17 +273,17 @@ public class MultiMap<K, V> {
      */
     public List<V> values() {
         List<V> values = new ArrayList<>(size());
-        for (List<V> list : map.values()) {
-            values.addAll(list);
+        for (int i = 0; i < keyCount; i++) {
+            values.addAll(valuesAt(i));
         }
         return values;
     }
 
     public Set<Map.Entry<K, V>> entrySet() {
         Set<Map.Entry<K, V>> entrySet = new LinkedHashSet<>(size());
-        for (Map.Entry<K, List<V>> entries : map.entrySet()) {
-            K key = entries.getKey();
-            for (V value : entries.getValue()) {
+        for (int i = 0; i < keyCount; i++) {
+            K key = keyAt(i);
+            for (V value : valuesAt(i)) {
                 entrySet.add(new SimpleMapEntry<>(key, value));
             }
         }
@@ -251,31 +291,167 @@ public class MultiMap<K, V> {
     }
 
     public MultiMap<K, V> asUnmodifiableMultiMap() {
-        LinkedHashMap<K, List<V>> mapCopy = new LinkedHashMap<>(map.size());
-        for (Map.Entry<K, List<V>> entry : map.entrySet()) {
-            K key = entry.getKey();
-            List<V> values = entry.getValue();
-
-            mapCopy.put(key, Collections.unmodifiableList(values));
+        MultiMap<K, V> unmodifiableMultiMap = new MultiMap<>(keyCount);
+        for (int i = 0; i < keyCount; i++) {
+            int offset = i << 1;
+            unmodifiableMultiMap.entries[offset] = keyAt(i);
+            unmodifiableMultiMap.entries[offset + 1] = Collections.unmodifiableList(valuesAt(i));
         }
-
-        return new MultiMap<K, V>(Collections.unmodifiableMap(mapCopy));
+        unmodifiableMultiMap.keyCount = keyCount;
+        unmodifiableMultiMap.unmodifiable = true;
+        return unmodifiableMultiMap;
     }
 
     @Override
     public MultiMap<K, V> clone() {
-        Map<K, List<V>> clonedMap = new LinkedHashMap<>(map.size());
+        MultiMap<K, V> clone = new MultiMap<>(keyCount);
+        for (int i = 0; i < keyCount; i++) {
+            int offset = i << 1;
+            clone.entries[offset] = keyAt(i);
+            clone.entries[offset + 1] = CollectionUtil.newListWith(valuesAt(i));
+        }
+        clone.keyCount = keyCount;
+        return clone;
+    }
 
-        map.forEach((k, v) -> {
-            List<V> clonedList = CollectionUtil.newListWith(v);
-            clonedMap.put(k, clonedList);
-        });
+    private int findKey(Object key) {
+        if (keyCount == 0) {
+            return -1;
+        }
+        int lastIndex = keyCount - 1;
+        if (Objects.equals(key, entries[lastIndex << 1])) {
+            return lastIndex;
+        }
+        for (int i = 0; i < lastIndex; i++) {
+            Object storedKey = entries[i << 1];
+            if (Objects.equals(key, storedKey)) {
+                return i;
+            }
+        }
+        return -1;
+    }
 
-        return new MultiMap<>(clonedMap);
+    @SuppressWarnings("unchecked")
+    private K keyAt(int index) {
+        return (K) entries[index << 1];
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<V> valuesAt(int index) {
+        return (List<V>) entries[(index << 1) + 1];
+    }
+
+    private void ensureCapacity(int minKeyCapacity) {
+        int currentCapacity = entries.length >> 1;
+        if (currentCapacity >= minKeyCapacity) {
+            return;
+        }
+
+        int newCapacity = currentCapacity + (currentCapacity >> 1) + 1;
+        if (newCapacity < minKeyCapacity) {
+            newCapacity = minKeyCapacity;
+        }
+        if (newCapacity > MAX_KEY_COUNT) {
+            if (minKeyCapacity > MAX_KEY_COUNT) {
+                throw new OutOfMemoryError("Required array size too large");
+            }
+            newCapacity = MAX_KEY_COUNT;
+        }
+        entries = Arrays.copyOf(entries, newCapacity << 1);
+    }
+
+    private void removeKeyAt(int index) {
+        checkModifiable();
+        int numKeysToMove = keyCount - index - 1;
+        if (numKeysToMove > 0) {
+            System.arraycopy(entries, (index + 1) << 1, entries, index << 1, numKeysToMove << 1);
+        }
+        keyCount--;
+        entries[keyCount << 1] = null;
+        entries[(keyCount << 1) + 1] = null;
+        modCount++;
+    }
+
+    private void checkModifiable() {
+        if (unmodifiable) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private final class KeySet extends AbstractSet<K> {
+        @Override
+        public int size() {
+            return keyCount;
+        }
+
+        @Override
+        public boolean contains(Object key) {
+            return findKey(key) >= 0;
+        }
+
+        @Override
+        public Iterator<K> iterator() {
+            return new KeyIterator();
+        }
+
+        @Override
+        public boolean remove(Object key) {
+            checkModifiable();
+            int index = findKey(key);
+            if (index < 0) {
+                return false;
+            }
+            removeKeyAt(index);
+            return true;
+        }
+
+        @Override
+        public void clear() {
+            MultiMap.this.clear();
+        }
+    }
+
+    private final class KeyIterator implements Iterator<K> {
+        private int nextIndex;
+        private int lastIndex = -1;
+        private int expectedModCount = modCount;
+
+        @Override
+        public boolean hasNext() {
+            return nextIndex < keyCount;
+        }
+
+        @Override
+        public K next() {
+            checkForComodification();
+            if (nextIndex >= keyCount) {
+                throw new NoSuchElementException();
+            }
+            lastIndex = nextIndex++;
+            return keyAt(lastIndex);
+        }
+
+        @Override
+        public void remove() {
+            checkForComodification();
+            if (lastIndex < 0) {
+                throw new IllegalStateException();
+            }
+            checkModifiable();
+            removeKeyAt(lastIndex);
+            nextIndex = lastIndex;
+            lastIndex = -1;
+            expectedModCount = modCount;
+        }
+
+        private void checkForComodification() {
+            if (modCount != expectedModCount) {
+                throw new ConcurrentModificationException();
+            }
+        }
     }
 
     private static final class SimpleMapEntry<K, V> implements Map.Entry<K, V> {
-
         private final K key;
         private V value;
 
