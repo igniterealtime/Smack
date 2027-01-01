@@ -18,7 +18,7 @@ package org.jivesoftware.smackx.ox.callback.backup;
 
 import java.util.Set;
 
-import org.pgpainless.key.OpenPgpV4Fingerprint;
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 
 
 /**

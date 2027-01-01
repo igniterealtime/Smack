@@ -17,69 +17,52 @@
 package org.jivesoftware.smackx.ox;
 
 import java.time.Instant;
-import java.util.Locale;
-import java.util.regex.Pattern;
 
 import org.jivesoftware.smack.util.Objects;
 
 /**
  * A signature of an {@link OpenPgpMessage} which was verified with a key of the sender.
- * <p>
- * Fingerprints are represented as strings, so that they do not depend on a particular OpenPGP implementation or version of
- * OpenPGP keys. The ones of version 4 keys have 40 hexadecimal digits, the ones of version 6 keys have 64.
- * </p>
  *
  * @see OpenPgpMessage#getVerifiedSignatures()
  * @since 4.6
  */
 public final class OpenPgpSignatureInfo {
 
-    private static final Pattern FINGERPRINT = Pattern.compile("[0-9A-F]{40}|[0-9A-F]{64}");
-
-    private final String certificateFingerprint;
-    private final String signingKeyFingerprint;
+    private final OpenPgpFingerprint certificateFingerprint;
+    private final OpenPgpFingerprint signingKeyFingerprint;
     private final Instant creationTime;
 
     /**
      * Create the information about a verified signature.
      *
-     * @param certificateFingerprint the hexadecimal fingerprint of the primary key of the certificate.
-     * @param signingKeyFingerprint the hexadecimal fingerprint of the key that made the signature, or <code>null</code> if it
+     * @param certificateFingerprint the fingerprint of the primary key of the certificate.
+     * @param signingKeyFingerprint the fingerprint of the key that made the signature, or <code>null</code> if it
      *        is not known. It is the same as the one of the certificate if the signature was made by the primary key.
      * @param creationTime the time at which the signature was created according to the signer.
-     * @throws IllegalArgumentException if a fingerprint does not consist of 40 or 64 hexadecimal digits. In particular, key
-     *         IDs are not accepted, as they do not identify a key reliably.
      */
-    public OpenPgpSignatureInfo(String certificateFingerprint, String signingKeyFingerprint, Instant creationTime) {
-        this.certificateFingerprint = normalize(Objects.requireNonNull(certificateFingerprint));
-        this.signingKeyFingerprint = signingKeyFingerprint != null ? normalize(signingKeyFingerprint) : null;
+    public OpenPgpSignatureInfo(OpenPgpFingerprint certificateFingerprint, OpenPgpFingerprint signingKeyFingerprint,
+                    Instant creationTime) {
+        this.certificateFingerprint = Objects.requireNonNull(certificateFingerprint);
+        this.signingKeyFingerprint = signingKeyFingerprint;
         this.creationTime = Objects.requireNonNull(creationTime);
-    }
-
-    private static String normalize(String fingerprint) {
-        String normalizedFingerprint = fingerprint.toUpperCase(Locale.US);
-        if (!FINGERPRINT.matcher(normalizedFingerprint).matches()) {
-            throw new IllegalArgumentException("Not a fingerprint of an OpenPGP key: " + fingerprint);
-        }
-        return normalizedFingerprint;
     }
 
     /**
      * Get the fingerprint of the primary key of the certificate. This is the one that identifies the key of a contact, for
-     * example in {@link OpenPgpContact#getTrust(org.pgpainless.key.OpenPgpV4Fingerprint)}.
+     * example in the list of public keys of XEP-0373 § 4.2.
      *
-     * @return the fingerprint in upper case hexadecimal digits.
+     * @return the fingerprint.
      */
-    public String getCertificateFingerprint() {
+    public OpenPgpFingerprint getCertificateFingerprint() {
         return certificateFingerprint;
     }
 
     /**
      * Get the fingerprint of the key that made the signature, which may be a subkey of the certificate.
      *
-     * @return the fingerprint in upper case hexadecimal digits, or <code>null</code> if it is not known.
+     * @return the fingerprint, or <code>null</code> if it is not known.
      */
-    public String getSigningKeyFingerprint() {
+    public OpenPgpFingerprint getSigningKeyFingerprint() {
         return signingKeyFingerprint;
     }
 

@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
@@ -47,6 +46,7 @@ import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
@@ -59,7 +59,6 @@ import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.Jid;
 import org.jxmpp.jid.JidTestUtil;
 import org.pgpainless.key.OpenPgpFingerprint;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.UnprotectedKeysProtector;
 
 public class PainlessOpenPgpProviderTest extends SmackTestSuite {
@@ -92,8 +91,8 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
         PGPPublicKeyRing alicePubKeys = aliceKeys.toCertificate();
         PGPPublicKeyRing bobPubKeys = bobKeys.toCertificate();
 
-        OpenPgpV4Fingerprint aliceFingerprint = new OpenPgpV4Fingerprint(aliceKeys);
-        OpenPgpV4Fingerprint bobFingerprint = new OpenPgpV4Fingerprint(bobKeys);
+        OpenPgpV4Fingerprint aliceFingerprint = OpenPgpKeyUtil.getFingerprint(aliceKeys);
+        OpenPgpV4Fingerprint bobFingerprint = OpenPgpKeyUtil.getFingerprint(bobKeys);
 
         aliceStore.importSecretKey(alice, aliceKeys);
         bobStore.importSecretKey(bob, bobKeys);
@@ -151,9 +150,10 @@ public class PainlessOpenPgpProviderTest extends SmackTestSuite {
         assertEquals(body.getMessage(), decryptedSignCrypt.<Message.Body>getExtension(Message.Body.ELEMENT, Message.Body.NAMESPACE).getMessage());
 
         // The methods that do not use types of PGPainless
-        byte[] content = signcryptElement.toXML().toString().getBytes(StandardCharsets.UTF_8);
-        OpenPgpElement element = aliceProvider.signAndEncrypt(content, alice, Collections.singleton(bob));
-        decrypted = bobProvider.decryptAndOrVerify(new OpenPgpDecryptionRequest(bobConnection, null, element, alice, bob));
+        byte[] content = signcryptElement.toBytes();
+        OpenPgpElement element = new OpenPgpElement(aliceProvider.signAndEncrypt(
+                        new OpenPgpEncryptionRequest(content, alice, Collections.singleton(bob), null)));
+        decrypted = bobProvider.decryptAndOrVerify(new OpenPgpDecryptionRequest(bobConnection, null, element, alice, bob, null));
         assertEquals(OpenPgpMessage.State.signcrypt, decrypted.getState());
         assertTrue(decrypted.isVerified());
         assertArrayEquals(content, decrypted.getContentBytes());

@@ -20,8 +20,9 @@ import java.io.IOException;
 import java.util.Date;
 import java.util.Map;
 
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
+
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 public interface OpenPgpMetadataStore {
 

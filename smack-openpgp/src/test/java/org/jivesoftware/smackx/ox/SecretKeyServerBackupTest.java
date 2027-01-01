@@ -45,6 +45,7 @@ import org.jivesoftware.smackx.ox.exception.InvalidBackupCodeException;
 import org.jivesoftware.smackx.ox.exception.MissingOpenPgpKeyException;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.exception.NoBackupFoundException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 import org.jivesoftware.smackx.ox.util.SecretKeyBackupHelper;
@@ -56,7 +57,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Tests the backup of the own secret keys on the server.
@@ -94,7 +94,7 @@ public class SecretKeyServerBackupTest extends SmackTestSuite {
         assertEquals("whitelist", connection.getAccessModel(NODE));
 
         useEmptyStore();
-        assertEquals(Collections.singletonList(new OpenPgpV4Fingerprint(key)),
+        assertEquals(Collections.singletonList(OpenPgpKeyUtil.getFingerprint(key)),
                         manager.restoreSecretKeyServerBackup(() -> passphrase));
         assertArrayEquals(key.getEncoded(), store.getSecretKeysOf(ownJid).getEncoded());
     }
@@ -184,7 +184,7 @@ public class SecretKeyServerBackupTest extends SmackTestSuite {
         assertEquals(3, store.getSecretKeysOf(ownJid).size());
         assertEquals(3, store.getPublicKeysOf(ownJid).size());
         for (PGPSecretKeyRing key : keys) {
-            OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(key);
+            OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(key);
             assertArrayEquals(key.getEncoded(), store.getSecretKeyRing(ownJid, fingerprint).getEncoded());
             assertArrayEquals(key.toCertificate().getEncoded(), store.getPublicKeyRing(ownJid, fingerprint).getEncoded());
             assertTrue(manager.getOpenPgpSelf().isTrusted(fingerprint));
@@ -227,7 +227,7 @@ public class SecretKeyServerBackupTest extends SmackTestSuite {
         assertThrows(IOException.class, () -> manager.announceSupportAndPublish());
         assertThrows(IOException.class, () -> store.getSecretKeysOf(ownJid));
 
-        assertEquals(Collections.singletonList(new OpenPgpV4Fingerprint(key)),
+        assertEquals(Collections.singletonList(OpenPgpKeyUtil.getFingerprint(key)),
                         manager.restoreSecretKeyServerBackup(() -> passphrase));
         assertArrayEquals(key.getEncoded(), store.getSecretKeysOf(ownJid).getEncoded());
     }

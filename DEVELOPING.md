@@ -105,7 +105,7 @@ You may use AI tools for your contribution, but it is *your* contribution, and y
 
 - Review everything that you submit. You have to understand it, and be able to explain and defend it in the review.
 - Verify that a bug is real, and that your change fixes it, ideally with a test. State what you could not test.
-- Say so in the pull request if a meaningful part of it was created by a tool.
+- You may disclose the usage of AI in the pull request.
 
 Contributions whose author can not answer questions about them may be closed without a detailed review.
 
@@ -157,6 +157,21 @@ If it has to know whether compression is possible with the active transport, the
 The transport then does not need to know that compression exists, and any other filter can use the same method.
 
 There is older code in Smack that does not follow these rules. Do not take it as an example.
+
+# Types Instead of Strings
+
+Data with a defined syntax or meaning gets its own type, even if it can be represented as a string.
+For example, use `Jid` of jXMPP for XMPP addresses, `DnsName` and `DnsLabel` of MiniDNS for DNS names, and `OpenPgpFingerprint` for the fingerprints of OpenPGP keys.
+The compiler then finds swapped arguments, the syntax is only checked in one place, and everybody who gets such an object knows that it is valid.
+
+- Use `String` for free text, like the body of a message, and for input that was not parsed yet. Parse the input as early as possible, for example in the `ExtensionElementProvider`, and use the type from there on.
+- Look for an existing type first. Do not use one of a library that is only needed by a particular implementation, as otherwise the API requires this library, too.
+- The type is immutable, and its factory method, for example `from(String)`, refuses invalid data.
+- `toString()` returns the canonical representation, and `equals()` and `hashCode()` are consistent with it. Two different things are not equal, even if they have the same string representation, for example the fingerprints of different versions of OpenPGP keys.
+- The type is `Serializable` if it is used in stanzas or extension elements, and `Comparable` if it has an order.
+- If there may be further formats in the future, then use an abstract supertype with a subclass for each format, like `OpenPgpFingerprint` and `OpenPgpV4Fingerprint`. Use the supertype where the format does not matter, and the subclass where a specification requires a particular format.
+
+There is older code in Smack that uses strings for such data. Do not take it as an example.
 
 # Smack Providers
 

@@ -1,0 +1,1 @@
+The content of a received OpenPGP message has to be exactly one content element of XEP-0373, encoded as valid UTF-8, with exactly one `<time/>` and `<payload/>`, and at most one `<rpad/>`. Previously, malformed UTF-8 was replaced, whatever followed the element was ignored, and several payloads were merged. Such messages are now rejected with `Reason.INVALID_CONTENT`.

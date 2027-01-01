@@ -28,7 +28,6 @@ import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRingCollection;
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * This class acts as our own OpenPGP identity. It can be seen as a special view on the {@link OpenPgpStore}, giving
@@ -125,7 +124,7 @@ public class OpenPgpSelf extends OpenPgpContact {
      */
     public OpenPgpV4Fingerprint getSigningKeyFingerprint() throws IOException, PGPException {
         PGPSecretKeyRing signingKeyRing = getSigningKeyRing();
-        return signingKeyRing != null ? new OpenPgpV4Fingerprint(signingKeyRing.getPublicKey()) : null;
+        return signingKeyRing != null ? OpenPgpKeyUtil.getFingerprint(signingKeyRing) : null;
     }
 
     /**

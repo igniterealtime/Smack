@@ -23,6 +23,8 @@ import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.XmlStringBuilder;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+
 /**
  * Class representing a pubkey element which is used to transport OpenPGP public keys.
  *
@@ -105,9 +107,20 @@ public class PubkeyElement implements ExtensionElement {
 
         private transient byte[] pubKeyBytesCache;
 
-        public byte[] getPubKeyBytes() {
+        /**
+         * Get the public key. Nobody has checked it, except that it is valid Base64.
+         *
+         * @return the binary public key.
+         * @throws OpenPgpException if the text of the element is not valid Base64.
+         */
+        public byte[] getPubKeyBytes() throws OpenPgpException {
+            byte[] pubKeyBytesCache = this.pubKeyBytesCache;
             if (pubKeyBytesCache == null) {
                 pubKeyBytesCache = Base64.decode(b64Data);
+                if (pubKeyBytesCache == null) {
+                    throw new OpenPgpException("The <" + ELEMENT + "/> element does not contain valid Base64");
+                }
+                this.pubKeyBytesCache = pubKeyBytesCache;
             }
             return pubKeyBytesCache.clone();
         }

@@ -87,6 +87,10 @@ final class PepTestConnection extends DummyConnection {
         return result;
     }
 
+    synchronized void setAccessModel(String node, String accessModel) {
+        accessModels.put(node, accessModel);
+    }
+
     synchronized String getAccessModel(String node) {
         return accessModels.get(node);
     }
@@ -150,6 +154,10 @@ final class PepTestConnection extends DummyConnection {
             nodes.put(node, "");
             accessModels.put(node, accessModel != null ? accessModel : "presence");
             return "";
+        } else if (xml.contains("<delete ")) {
+            requests.add("delete " + node);
+            accessModels.remove(node);
+            return nodes.remove(node) != null ? "" : "item-not-found";
         } else if (xml.contains("<configure ")) {
             requests.add((request.getType() == IQ.Type.set ? "configure " : "configuration ") + node);
             if (!nodes.containsKey(node)) {

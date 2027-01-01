@@ -21,6 +21,8 @@ import java.util.Date;
 import java.util.Iterator;
 import java.util.List;
 
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
+
 import org.bouncycastle.bcpg.S2K;
 import org.bouncycastle.openpgp.PGPKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKey;
@@ -36,7 +38,6 @@ import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPUserId;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.PGPainless;
 import org.pgpainless.bouncycastle.extensions.PGPSignatureExtensionsKt;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
 
 /**
@@ -233,14 +234,15 @@ public final class OpenPgpKeyUtil {
 
     /**
      * Get the keys that can be used to sign. These are the ones which are neither expired nor revoked, and whose secret
-     * part is available.
+     * part is available. Only version 4 keys are supported.
      *
      * @param key the key.
      * @return the primary key or subkeys that can be used to sign.
      */
     public static List<PGPSecretKey> getUsableSigningKeys(PGPSecretKeyRing key) {
         List<PGPSecretKey> usableKeys = new ArrayList<>();
-        if (isFromFuture(toCertificate(key))) {
+        // Our contacts could not use the signature, see XEP-0373 § 4.1.
+        if (key.getPublicKey().getVersion() != 4 || isFromFuture(toCertificate(key))) {
             return usableKeys;
         }
         key = withoutInvalidUserIds(key);
@@ -251,7 +253,8 @@ public final class OpenPgpKeyUtil {
         }
         for (OpenPGPComponentKey signingKey : info.getSigningSubkeys()) {
             PGPSecretKey secretKey = key.getSecretKey(signingKey.getKeyIdentifier());
-            if (hasSecretPart(secretKey) && !isExpired(info, signingKey.getPGPPublicKey())) {
+            if (signingKey.getPGPPublicKey().getVersion() == 4 && hasSecretPart(secretKey)
+                            && !isExpired(info, signingKey.getPGPPublicKey())) {
                 usableKeys.add(secretKey);
             }
         }
@@ -259,8 +262,19 @@ public final class OpenPgpKeyUtil {
     }
 
     private static boolean isExpired(KeyRingInfo info, PGPPublicKey key) {
-        Date expiration = info.getSubkeyExpirationDate(new OpenPgpV4Fingerprint(key));
+        Date expiration = info.getSubkeyExpirationDate(key.getKeyIdentifier());
         return expiration != null && !expiration.after(new Date());
+    }
+
+    /**
+     * Get the fingerprint of a key.
+     *
+     * @param key the key.
+     * @return the fingerprint of the primary key.
+     * @throws IllegalArgumentException if this is not a version 4 key.
+     */
+    public static OpenPgpV4Fingerprint getFingerprint(PGPKeyRing key) {
+        return OpenPgpV4Fingerprint.fromBytes(key.getPublicKey().getFingerprint());
     }
 
     /**

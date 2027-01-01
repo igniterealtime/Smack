@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -50,6 +51,8 @@ import org.jivesoftware.smack.util.stringencoder.Base64;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.PubkeyElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 import org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil;
@@ -67,7 +70,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.util.XmppDateTime;
 import org.pgpainless.PGPainless;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 
@@ -102,7 +104,7 @@ public class OwnKeyTest extends SmackTestSuite {
         manager.setOpenPgpProvider(new PainlessOpenPgpProvider(store));
         ownJid = manager.getJidOrThrow();
         key = store.generateKeyRing(ownJid);
-        fingerprint = new OpenPgpV4Fingerprint(key);
+        fingerprint = OpenPgpKeyUtil.getFingerprint(key);
     }
 
     @Test
@@ -334,7 +336,7 @@ public class OwnKeyTest extends SmackTestSuite {
 
         OpenPgpV4Fingerprint firstFingerprint = manager.getOurFingerprint();
         PGPSecretKeyRing firstKey = firstFingerprint.equals(fingerprint) ? key : otherKey;
-        OpenPgpV4Fingerprint secondFingerprint = new OpenPgpV4Fingerprint(firstKey.equals(key) ? otherKey : key);
+        OpenPgpV4Fingerprint secondFingerprint = OpenPgpKeyUtil.getFingerprint(firstKey.equals(key) ? otherKey : key);
         connection.nodes.put(getKeyNode(firstFingerprint), toItem(
                         PGPainless.modifyKeyRing(firstKey).revoke(UNPROTECTED).done().getPGPSecretKeyRing().toCertificate().getEncoded()));
         takePublishRequests();
@@ -383,7 +385,7 @@ public class OwnKeyTest extends SmackTestSuite {
         store.importSecretKey(ownJid, key);
         manager.announceSupportAndPublish();
 
-        OpenPgpV4Fingerprint otherFingerprint = new OpenPgpV4Fingerprint("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
+        OpenPgpV4Fingerprint otherFingerprint = OpenPgpV4Fingerprint.from("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
         connection.nodes.put(PUBLIC_KEYS, "<item id='1'><public-keys-list xmlns='urn:xmpp:openpgp:0'><pubkey-metadata "
                         + "v4-fingerprint='" + otherFingerprint + "' date='" + OLD_DATE + "'/></public-keys-list></item>");
         takePublishRequests();
@@ -637,6 +639,39 @@ public class OwnKeyTest extends SmackTestSuite {
         assertEquals(Collections.emptyList(), takePublishRequests());
     }
 
+    @Test
+    public void mergeOwnKeyTest() throws OpenPgpException, IOException, PGPException, NoSuchAlgorithmException,
+                    NoSuchProviderException, InvalidAlgorithmParameterException {
+        PainlessOpenPgpProvider provider = new PainlessOpenPgpProvider(store);
+        byte[] ownKey = key.toCertificate().getEncoded();
+        byte[] changedKey = PGPainless.modifyKeyRing(key).addUserId("Alice", UNPROTECTED).done().getPGPSecretKeyRing()
+                        .toCertificate().getEncoded();
+        byte[] revokedKey = PGPainless.modifyKeyRing(key).revoke(UNPROTECTED).done().getPGPSecretKeyRing()
+                        .toCertificate().getEncoded();
+        byte[] otherKey = store.generateKeyRing(ownJid).toCertificate().getEncoded();
+
+        byte[] publishedKey = ownKey.clone();
+        assertSame(publishedKey, provider.mergeOwnKey(fingerprint, ownKey, publishedKey));
+        // There is nothing to add to the published version.
+        assertSame(revokedKey, provider.mergeOwnKey(fingerprint, ownKey, revokedKey));
+        // The published version contains nothing else.
+        assertSame(revokedKey, provider.mergeOwnKey(fingerprint, revokedKey, ownKey));
+
+        byte[] mergedKey = provider.mergeOwnKey(fingerprint, changedKey, revokedKey);
+        KeyRingInfo info = new KeyRingInfo(new PGPPublicKeyRing(mergedKey, new BcKeyFingerprintCalculator()));
+        assertRevoked(info);
+        assertTrue(info.getUserIds().contains("Alice"));
+        // The order of the signatures may be another one now.
+        assertSame(mergedKey, provider.mergeOwnKey(fingerprint, provider.mergeOwnKey(fingerprint, revokedKey, changedKey),
+                        mergedKey));
+
+        for (byte[] unusable : new byte[][] { otherKey, { 1, 2, 3 }, {} }) {
+            assertSame(ownKey, provider.mergeOwnKey(fingerprint, ownKey, unusable));
+            // Nobody would be able to use it.
+            assertThrows(OpenPgpException.class, () -> provider.mergeOwnKey(fingerprint, unusable, ownKey));
+        }
+    }
+
     private static List<String> announceAndCopyNodes(OpenPgpManager manager, PepTestConnection connection,
                     PepTestConnection otherConnection) throws SmackException, XMPPException, InterruptedException,
                     IOException, PGPException, NoSuchAlgorithmException, NoSuchProviderException,
@@ -708,7 +743,11 @@ public class OwnKeyTest extends SmackTestSuite {
 
     private PGPPublicKeyRing getPublishedKey() throws SmackException, XMPPException, InterruptedException, IOException {
         PubkeyElement element = OpenPgpPubSubUtil.fetchPubkey(connection, null, fingerprint);
-        return new PGPPublicKeyRing(element.getDataElement().getPubKeyBytes(), new BcKeyFingerprintCalculator());
+        try {
+            return new PGPPublicKeyRing(element.getDataElement().getPubKeyBytes(), new BcKeyFingerprintCalculator());
+        } catch (OpenPgpException e) {
+            throw new IOException(e);
+        }
     }
 
     private Date getAnnouncedDate(OpenPgpV4Fingerprint fingerprint) throws SmackException, XMPPException,

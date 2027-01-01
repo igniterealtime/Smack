@@ -40,7 +40,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Tests the contact that {@link OpenPgpDecryptionRequest#getSenderContact(OpenPgpStore)} returns.
@@ -81,7 +80,7 @@ public class OpenPgpMessageSenderTest extends SmackTestSuite {
     @Test
     public void contactOfStoreIsUsedTest() {
         Map<OpenPgpV4Fingerprint, Throwable> expectedKeys = Collections.singletonMap(
-                        new OpenPgpV4Fingerprint("0123456789ABCDEF0123456789ABCDEF01234567"), new IllegalStateException());
+                        OpenPgpV4Fingerprint.from("0123456789ABCDEF0123456789ABCDEF01234567"), new IllegalStateException());
         OpenPgpStore store = new FileBasedOpenPgpStore(directory.toFile()) {
             @Override
             public synchronized OpenPgpContact getOpenPgpContact(BareJid jid) {
@@ -94,7 +93,7 @@ public class OpenPgpMessageSenderTest extends SmackTestSuite {
             }
         };
         OpenPgpDecryptionRequest request = new OpenPgpDecryptionRequest(null, null, new OpenPgpElement("AAAA"),
-                        JidTestUtil.BARE_JID_1, JidTestUtil.BARE_JID_2);
+                        JidTestUtil.BARE_JID_1, JidTestUtil.BARE_JID_2, null);
 
         OpenPgpContact sender = request.getSenderContact(store);
         assertEquals(JidTestUtil.BARE_JID_1, sender.getJid());

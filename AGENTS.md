@@ -2,7 +2,7 @@
 
 Smack is a modular XMPP client library for Java and Android.
 This file is for coding agents, and [DEVELOPING.md](DEVELOPING.md) is for everybody.
-Read the latter before you make a change: it describes how to choose the branch, the style of the commit messages, the changelog, the layering, how to add a XEP and the rules for AI-assisted contributions.
+Read the latter before you make a change: it describes how to choose the branch, the style of the commit messages, the changelog, the layering, when to use a type instead of a string, how to add a XEP and the rules for AI-assisted contributions.
 
 ## Commands
 
@@ -43,6 +43,7 @@ The path of the directory with the trace is logged at the end of the run. By def
 - Compiler warnings are errors, and so are some checks of Error Prone. Fix the cause instead of suppressing the warning.
 - Everything that is public and not in an `internal` package is API used by applications. Do not break it on the stable branch. Only the API of `smack-experimental` may change at any time.
 - Keep the layers separated, see "Modularity and Layering" in DEVELOPING.md. If a change makes a lower layer mention a feature of a higher one, for example compression in the internal connection interface, then look for a generic mechanism instead.
+- Do not use `String` for data with a defined syntax, like a JID, a DNS name or a fingerprint. Use or add a type for it, see "Types Instead of Strings" in DEVELOPING.md.
 - Read the XEP or RFC before you change how something is parsed or sent, and follow it.
 - Declare the specific exceptions that a method throws, never `throws Exception`. This also applies to tests.
 - Add a unit test for every bug fix and every new feature.

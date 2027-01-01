@@ -39,6 +39,7 @@ import org.jivesoftware.smackx.ox.element.CryptElement;
 import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 
@@ -62,7 +63,6 @@ import org.pgpainless.decryption_verification.SignatureVerification;
 import org.pgpainless.encryption_signing.EncryptionOptions;
 import org.pgpainless.encryption_signing.EncryptionStream;
 import org.pgpainless.encryption_signing.ProducerOptions;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
 import org.pgpainless.policy.Policy;
 
@@ -128,7 +128,7 @@ public class Rfc4880Test extends SmackTestSuite {
         Policy policy = api.getAlgorithmPolicy().copy().withKeyGenerationAlgorithmSuite(algorithmSuite).build();
         PGPSecretKeyRing key = new PGPainless(policy).generateKey().modernKeyRing("xmpp:" + ALICE).getPGPSecretKeyRing();
         assertEquals(HashAlgorithm.SHA3_512, new KeyRingInfo(key).getPreferredHashAlgorithms().iterator().next());
-        aliceStore.deleteSecretKeyRing(ALICE, new OpenPgpV4Fingerprint(aliceStore.getSecretKeysOf(ALICE).iterator().next()));
+        aliceStore.deleteSecretKeyRing(ALICE, OpenPgpKeyUtil.getFingerprint(aliceStore.getSecretKeysOf(ALICE).iterator().next()));
         aliceStore.importSecretKey(ALICE, key);
         importCertificate(bobStore, ALICE, key.toCertificate());
 
@@ -192,7 +192,7 @@ public class Rfc4880Test extends SmackTestSuite {
     @SuppressWarnings("JavaUtilDate")
     private static void importCertificate(OpenPgpStore store, BareJid owner, PGPPublicKeyRing certificate)
             throws Exception {
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(certificate);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(certificate);
         store.importPublicKey(owner, certificate);
         store.setAnnouncedFingerprintsOf(owner, Collections.singletonMap(fingerprint, new Date()));
         store.getOpenPgpContact(owner).trust(fingerprint);

@@ -26,6 +26,7 @@ import org.jivesoftware.smack.util.StringUtils;
 import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.ox.OpenPgpSecretKeyBackupPassphrase;
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.element.SecretkeyElement;
 import org.jivesoftware.smackx.ox.exception.InvalidBackupCodeException;
 import org.jivesoftware.smackx.ox.exception.MissingOpenPgpKeyException;
@@ -47,7 +48,6 @@ import org.pgpainless.encryption_signing.ProducerOptions;
 import org.pgpainless.exception.MissingDecryptionMethodException;
 import org.pgpainless.exception.ModificationDetectionException;
 import org.pgpainless.exception.UnacceptableAlgorithmException;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.parsing.KeyRingReader;
 import org.pgpainless.util.Passphrase;
 

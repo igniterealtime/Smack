@@ -20,6 +20,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -40,6 +41,8 @@ import org.jivesoftware.smack.util.stringencoder.Base64;
 
 import org.jivesoftware.smackx.ox.OpenPgpContact;
 import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
+import org.jivesoftware.smackx.ox.OpenPgpEncryptionRequest;
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.OpenPgpSelf;
 import org.jivesoftware.smackx.ox.element.CryptElement;
@@ -47,6 +50,7 @@ import org.jivesoftware.smackx.ox.element.OpenPgpElement;
 import org.jivesoftware.smackx.ox.element.SignElement;
 import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+import org.jivesoftware.smackx.ox.internal.KeyRingMerger;
 import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.pubsub.PubSubException.NotALeafNodeException;
@@ -65,6 +69,7 @@ import org.bouncycastle.openpgp.api.OpenPGPCertificate;
 import org.bouncycastle.openpgp.api.OpenPGPCertificate.OpenPGPComponentKey;
 import org.bouncycastle.openpgp.api.OpenPGPKey;
 import org.bouncycastle.openpgp.api.OpenPGPKeyMaterialProvider.OpenPGPCertificateProvider;
+import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.bouncycastle.util.io.Streams;
 import org.jxmpp.jid.BareJid;
 import org.pgpainless.PGPainless;
@@ -83,7 +88,6 @@ import org.pgpainless.encryption_signing.EncryptionResult;
 import org.pgpainless.encryption_signing.EncryptionStream;
 import org.pgpainless.encryption_signing.ProducerOptions;
 import org.pgpainless.encryption_signing.SigningOptions;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.info.KeyRingInfo;
 import org.pgpainless.policy.Policy;
 
@@ -121,16 +125,17 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
      * </p>
      */
     @Override
-    public OpenPgpElement signAndEncrypt(byte[] signcryptContent, BareJid ownJid, Collection<? extends BareJid> recipients)
-            throws OpenPgpException {
+    public byte[] signAndEncrypt(OpenPgpEncryptionRequest request) throws OpenPgpException {
         try {
             OpenPgpStore store = getStore();
-            List<OpenPgpContact> contacts = new ArrayList<>(recipients.size());
-            for (BareJid recipient : recipients) {
+            List<OpenPgpContact> contacts = new ArrayList<>(request.getRecipients().size());
+            for (BareJid recipient : request.getRecipients()) {
                 contacts.add(store.getOpenPgpContact(recipient));
             }
-            return signAndEncryptInternal(new ByteArrayInputStream(signcryptContent), new OpenPgpSelf(ownJid, store), contacts)
-                    .getElement();
+            ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
+            signAndEncryptInternal(new ByteArrayInputStream(request.getContent()), cipherText,
+                    new OpenPgpSelf(request.getOwnJid(), store), contacts);
+            return cipherText.toByteArray();
         } catch (PGPException e) {
             // Tells, for example, which recipient has no trusted key.
             throw new OpenPgpException(e.getMessage(), e);
@@ -138,6 +143,26 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
             // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
             throw new OpenPgpException("Could not create the OpenPGP message", e);
         }
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The merged version only contains what is signed by the key itself, hence it lacks certifications made by others.
+     * </p>
+     */
+    @Override
+    public byte[] mergeOwnKey(OpenPgpFingerprint fingerprint, byte[] ownKey, byte[] publishedKey) throws OpenPgpException {
+        // Do not publish something that no contact would accept.
+        try {
+            PGPPublicKeyRing ownKeys = new PGPPublicKeyRing(ownKey, new BcKeyFingerprintCalculator());
+            if (!fingerprint.equals(OpenPgpKeyUtil.getFingerprint(ownKeys))) {
+                throw new OpenPgpException("Our key does not have the fingerprint " + fingerprint);
+            }
+        } catch (IOException | RuntimeException e) {
+            throw new OpenPgpException("Our key " + fingerprint + " is malformed", e);
+        }
+        return KeyRingMerger.mergeOwnKey(fingerprint, ownKey, publishedKey);
     }
 
     /**
@@ -156,17 +181,18 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     public OpenPgpElementAndMetadata signAndEncrypt(SigncryptElement element, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
             throws IOException, PGPException {
         try {
-            return signAndEncryptInternal(element.toInputStream(), self, recipients);
+            ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
+            EncryptionResult result = signAndEncryptInternal(element.toInputStream(), cipherText, self, recipients);
+            return new OpenPgpElementAndMetadata(new OpenPgpElement(cipherText.toByteArray()), result);
         } catch (RuntimeException e) {
             // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported keys.
             throw new PGPException("Could not create OpenPGP message", e);
         }
     }
 
-    private OpenPgpElementAndMetadata signAndEncryptInternal(InputStream plainText, OpenPgpSelf self, Collection<OpenPgpContact> recipients)
-            throws IOException, PGPException {
+    private EncryptionResult signAndEncryptInternal(InputStream plainText, OutputStream cipherText, OpenPgpSelf self,
+            Collection<OpenPgpContact> recipients) throws IOException, PGPException {
         PGPainless api = PGPainless.getInstance();
-        ByteArrayOutputStream cipherText = new ByteArrayOutputStream();
 
         // Do this first, so that a missing own key is reported as such.
         SigningOptions signOpts = createSigningOptions(api, self);
@@ -186,10 +212,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
         cipherStream.close();
         cipherText.close();
 
-        String base64 = Base64.encodeToString(cipherText.toByteArray());
-        OpenPgpElement openPgpElement = new OpenPgpElement(base64);
-
-        return new OpenPgpElementAndMetadata(openPgpElement, cipherStream.getResult());
+        return cipherStream.getResult();
     }
 
     /**
@@ -325,17 +348,18 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
      */
     public PainlessOpenPgpMessage decryptAndOrVerify(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         try {
-            return decryptAndOrVerifyInternal(connection, element, self, sender);
+            return decryptAndOrVerifyInternal(connection, element.toInputStream(), self, sender);
+        } catch (OpenPgpException e) {
+            throw new PGPException(e.getMessage(), e);
         } catch (RuntimeException e) {
             // PGPainless and Bouncy Castle use unchecked exceptions to report malformed or unsupported messages and keys.
             throw new PGPException("Could not process OpenPGP message", e);
         }
     }
 
-    private PainlessOpenPgpMessage decryptAndOrVerifyInternal(XMPPConnection connection, OpenPgpElement element, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
+    private PainlessOpenPgpMessage decryptAndOrVerifyInternal(XMPPConnection connection, InputStream cipherText, final OpenPgpSelf self, final OpenPgpContact sender) throws IOException, PGPException {
         PGPainless api = createDecryptionApi();
         ByteArrayOutputStream plainText = new ByteArrayOutputStream();
-        InputStream cipherText = element.toInputStream();
         throwIfNotBinary(cipherText);
 
         PGPPublicKeyRingCollection announcedPublicKeys = sender.getAnnouncedPublicKeys();
@@ -540,7 +564,8 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
     private static PGPPublicKeyRing find(PGPPublicKeyRingCollection keys, KeyIdentifier keyIdentifier) {
         if (keys != null) {
             for (PGPPublicKeyRing key : keys) {
-                if (key.getPublicKey(keyIdentifier) != null) {
+                // Other versions are not supported by XEP-0373, hence their signatures count as made by an unknown key.
+                if (key.getPublicKey().getVersion() == 4 && key.getPublicKey(keyIdentifier) != null) {
                     return key;
                 }
             }
@@ -675,7 +700,7 @@ public class PainlessOpenPgpProvider implements OpenPgpProvider {
                     exception = e;
                 }
                 if (!isUsable) {
-                    LOGGER.log(Level.WARNING, "Not encrypting to the key " + new OpenPgpV4Fingerprint(key) + " of "
+                    LOGGER.log(Level.WARNING, "Not encrypting to the key " + OpenPgpKeyUtil.getFingerprint(key) + " of "
                             + contact.getJid() + ", as it can not be used to encrypt", exception);
                 }
             }

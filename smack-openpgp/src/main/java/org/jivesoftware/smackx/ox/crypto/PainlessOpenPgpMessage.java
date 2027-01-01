@@ -21,6 +21,7 @@ import java.util.List;
 
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
 import org.jivesoftware.smackx.ox.OpenPgpSignatureInfo;
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 
 import org.pgpainless.decryption_verification.MessageMetadata;
 import org.pgpainless.decryption_verification.SignatureVerification;
@@ -45,11 +46,15 @@ public final class PainlessOpenPgpMessage extends OpenPgpMessage {
         List<OpenPgpSignatureInfo> signatures = new ArrayList<>();
         for (SignatureVerification verification : metadata.getVerifiedSignatures()) {
             SubkeyIdentifier signingKey = verification.getSigningKey();
-            signatures.add(new OpenPgpSignatureInfo(signingKey.getCertificateFingerprint().toString(),
-                            signingKey.getComponentKeyFingerprint().toString(),
+            signatures.add(new OpenPgpSignatureInfo(OpenPgpV4Fingerprint.fromBytes(signingKey.getCertificateFingerprint().getBytes()),
+                            toV4FingerprintOrNull(signingKey.getComponentKeyFingerprint()),
                             verification.getSignature().getCreationTime().toInstant()));
         }
         return signatures;
+    }
+
+    private static OpenPgpV4Fingerprint toV4FingerprintOrNull(org.pgpainless.key.OpenPgpFingerprint fingerprint) {
+        return fingerprint.getVersion() == 4 ? OpenPgpV4Fingerprint.fromBytes(fingerprint.getBytes()) : null;
     }
 
     /**

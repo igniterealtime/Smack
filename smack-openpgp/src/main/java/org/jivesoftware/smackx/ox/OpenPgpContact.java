@@ -52,7 +52,6 @@ import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection;
 import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * The OpenPgpContact is sort of a specialized view on the OpenPgpStore, which gives you access to the information
@@ -175,7 +174,7 @@ public class OpenPgpContact {
      * @return <code>true</code> if one of the fingerprints is the one of the primary key.
      */
     private static boolean isOneOf(Set<OpenPgpV4Fingerprint> fingerprints, PGPPublicKeyRing keyRing) {
-        return keyRing.getPublicKey().getVersion() == 4 && fingerprints.contains(new OpenPgpV4Fingerprint(keyRing));
+        return keyRing.getPublicKey().getVersion() == 4 && fingerprints.contains(OpenPgpKeyUtil.getFingerprint(keyRing));
     }
 
     /**
@@ -201,7 +200,7 @@ public class OpenPgpContact {
         Iterator<PGPPublicKeyRing> iterator = keys.iterator();
         while (iterator.hasNext()) {
             PGPPublicKeyRing ring = iterator.next();
-            OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(ring);
+            OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(ring);
             if (store.getTrust(getJid(), fingerprint) != trust) {
                 toRemove.add(ring);
             }
@@ -297,7 +296,7 @@ public class OpenPgpContact {
         }
 
         for (PGPPublicKeyRing ring : keys) {
-            fingerprints.add(new OpenPgpV4Fingerprint(ring));
+            fingerprints.add(OpenPgpKeyUtil.getFingerprint(ring));
         }
 
         return fingerprints;
@@ -305,14 +304,14 @@ public class OpenPgpContact {
 
     /**
      * Determine the {@link OpenPgpTrustStore.Trust} state of the key identified by the {@code fingerprint}. See
-     * {@link #distrust(OpenPgpV4Fingerprint)} on how to use it for received messages.
+     * {@link #distrust(OpenPgpFingerprint)} on how to use it for received messages.
      *
-     * @param fingerprint {@link OpenPgpV4Fingerprint} of the key
+     * @param fingerprint {@link OpenPgpFingerprint} of the key
      * @return trust record
      *
      * @throws IOException IO error
      */
-    public OpenPgpTrustStore.Trust getTrust(OpenPgpV4Fingerprint fingerprint)
+    public OpenPgpTrustStore.Trust getTrust(OpenPgpFingerprint fingerprint)
             throws IOException {
         return store.getTrust(getJid(), fingerprint);
     }
@@ -321,12 +320,12 @@ public class OpenPgpContact {
      * Determine, whether the key identified by the {@code fingerprint} is marked as
      * {@link OpenPgpTrustStore.Trust#trusted} or not.
      *
-     * @param fingerprint {@link OpenPgpV4Fingerprint} of the key
+     * @param fingerprint {@link OpenPgpFingerprint} of the key
      * @return true, if the key is marked as trusted, false otherwise
      *
      * @throws IOException IO error
      */
-    public boolean isTrusted(OpenPgpV4Fingerprint fingerprint)
+    public boolean isTrusted(OpenPgpFingerprint fingerprint)
             throws IOException {
         return getTrust(fingerprint) == OpenPgpTrustStore.Trust.trusted;
     }
@@ -334,11 +333,11 @@ public class OpenPgpContact {
     /**
      * Mark a key as {@link OpenPgpStore.Trust#trusted}.
      *
-     * @param fingerprint {@link OpenPgpV4Fingerprint} of the key to mark as trusted.
+     * @param fingerprint {@link OpenPgpFingerprint} of the key to mark as trusted.
      *
      * @throws IOException IO error
      */
-    public void trust(OpenPgpV4Fingerprint fingerprint)
+    public void trust(OpenPgpFingerprint fingerprint)
             throws IOException {
         store.setTrust(getJid(), fingerprint, OpenPgpTrustStore.Trust.trusted);
     }
@@ -355,18 +354,17 @@ public class OpenPgpContact {
      * {@code
      * OpenPgpContact contact = openPgpManager.getOpenPgpContact(sender);
      * for (OpenPgpSignatureInfo signature : openPgpMessage.getVerifiedSignatures()) {
-     *     String fingerprint = signature.getCertificateFingerprint();
-     *     OpenPgpTrustStore.Trust trust = contact.getTrust(new OpenPgpV4Fingerprint(fingerprint));
+     *     OpenPgpTrustStore.Trust trust = contact.getTrust(signature.getCertificateFingerprint());
      *     ...
      * }
      * }
      * </pre>
      *
-     * @param fingerprint {@link OpenPgpV4Fingerprint} of the key to mark as untrusted.
+     * @param fingerprint {@link OpenPgpFingerprint} of the key to mark as untrusted.
      *
      * @throws IOException IO error
      */
-    public void distrust(OpenPgpV4Fingerprint fingerprint)
+    public void distrust(OpenPgpFingerprint fingerprint)
             throws IOException {
         store.setTrust(getJid(), fingerprint, OpenPgpTrustStore.Trust.untrusted);
     }
@@ -559,7 +557,7 @@ public class OpenPgpContact {
         if (keys != null) {
             for (PGPPublicKeyRing key : keys) {
                 if (key.getPublicKey().getVersion() == 4) {
-                    fingerprints.add(new OpenPgpV4Fingerprint(key));
+                    fingerprints.add(OpenPgpKeyUtil.getFingerprint(key));
                 }
             }
         }

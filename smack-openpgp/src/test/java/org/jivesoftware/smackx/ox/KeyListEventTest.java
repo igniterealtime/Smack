@@ -54,6 +54,7 @@ import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
 import org.jivesoftware.smackx.ox.crypto.PainlessOpenPgpProvider;
 import org.jivesoftware.smackx.ox.element.PublicKeysListElement;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 import org.jivesoftware.smackx.pep.PepEventListener;
@@ -72,7 +73,6 @@ import org.jxmpp.JxmppContext;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.impl.JidCreate;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Tests from whom events of the node with the list of public keys are processed. Every server is able to send such events.
@@ -138,7 +138,7 @@ public class KeyListEventTest extends SmackTestSuite {
     }
 
     private void setKey(PGPSecretKeyRing key) throws IOException {
-        fingerprint = new OpenPgpV4Fingerprint(key);
+        fingerprint = OpenPgpKeyUtil.getFingerprint(key);
         certificate = key.toCertificate().getEncoded();
         connection.nodes.put(PUBLIC_KEYS, "<item id='1'>" + getList() + "</item>");
         connection.nodes.put(PUBLIC_KEYS + ":" + fingerprint, "<item id='1'><pubkey xmlns='urn:xmpp:openpgp:0'><data>"

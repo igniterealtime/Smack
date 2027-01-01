@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.internal.KeyRingMerger;
 import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
@@ -48,7 +49,6 @@ import org.pgpainless.PGPainless;
 import org.pgpainless.algorithm.AEADCipherMode;
 import org.pgpainless.algorithm.AlgorithmSuite;
 import org.pgpainless.algorithm.Feature;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.policy.Policy;
 
 /**
@@ -189,7 +189,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
             if (storedKeys != null) {
                 secretKeys = KeyRingMerger.merge(storedKeys, secretKeys);
             } else if (!OpenPgpKeyUtil.hasUserIdOf(secretKeys, owner)) {
-                throw new MissingUserIdOnKeyException(owner, new OpenPgpV4Fingerprint(secretKeys));
+                throw new MissingUserIdOnKeyException(owner, OpenPgpKeyUtil.getFingerprint(secretKeys));
             }
             putSecretKey(owner, secretKeys);
         }
@@ -205,7 +205,7 @@ public abstract class AbstractOpenPgpKeyStore implements OpenPgpKeyStore {
             PGPPublicKeyRing storedKeys = find(getPublicKeysOf(owner), publicKeys);
             publicKeys = KeyRingMerger.merge(storedKeys, publicKeys);
             if (storedKeys == null && !OpenPgpKeyUtil.hasUserIdOf(publicKeys, owner)) {
-                throw new MissingUserIdOnKeyException(owner, new OpenPgpV4Fingerprint(publicKeys));
+                throw new MissingUserIdOnKeyException(owner, OpenPgpKeyUtil.getFingerprint(publicKeys));
             }
             putPublicKey(owner, publicKeys);
 

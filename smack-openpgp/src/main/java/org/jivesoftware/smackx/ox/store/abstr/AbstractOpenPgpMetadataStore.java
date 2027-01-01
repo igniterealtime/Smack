@@ -21,10 +21,10 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpMetadataStore;
 
 import org.jxmpp.jid.BareJid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Abstract {@link OpenPgpMetadataStore}, which caches the metadata. This class is thread-safe.

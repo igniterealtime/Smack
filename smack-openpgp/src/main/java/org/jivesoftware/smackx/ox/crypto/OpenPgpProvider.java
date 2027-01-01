@@ -16,32 +16,36 @@
  */
 package org.jivesoftware.smackx.ox.crypto;
 
-import java.util.Collection;
-
 import org.jivesoftware.smackx.ox.OpenPgpDecryptionRequest;
-import org.jivesoftware.smackx.ox.OpenPgpManager;
+import org.jivesoftware.smackx.ox.OpenPgpEncryptionRequest;
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
 import org.jivesoftware.smackx.ox.OpenPgpMessage;
-import org.jivesoftware.smackx.ox.element.OpenPgpElement;
-import org.jivesoftware.smackx.ox.element.SigncryptElement;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
-import org.jivesoftware.smackx.ox.listener.OpenPgpMessageFailedListener;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 
-import org.jxmpp.jid.BareJid;
-
 /**
- * Decrypts, verifies, signs and encrypts the messages of {@link OpenPgpManager}.
+ * Does everything that is OpenPGP: decrypts, verifies, signs and encrypts messages, and merges our public key. It is used by
+ * {@link org.jivesoftware.smackx.ox.OpenPgpContentProcessor} and {@link org.jivesoftware.smackx.ox.OpenPgpKeyNodes}, and hence
+ * also by <code>OpenPgpManager</code>, which is built on them.
  * <p>
- * The provider decides which keys are used. It may keep them in an {@link OpenPgpStore}, like {@link PainlessOpenPgpProvider}, or
- * elsewhere, for example in another process.
+ * The provider decides which keys are used. It may keep them in an {@link OpenPgpStore}, like
+ * <code>PainlessOpenPgpProvider</code>, or elsewhere, for example in another process.
  * </p>
  * <p>
- * The methods may block. They are invoked by multiple threads at the same time. {@link OpenPgpManager} passes the received
+ * The context of a request is passed on from the caller, for example to tell the provider to which question a message is the
+ * answer. It is <code>null</code> for all requests of <code>OpenPgpManager</code>.
+ * </p>
+ * <p>
+ * The methods may block. They are invoked by multiple threads at the same time. <code>OpenPgpManager</code> passes the received
  * messages of a sender to the provider one after the other, in the order in which they were received. This does not apply to the
  * messages that are decrypted or sent by the application.
  * </p>
  * <p>
- * A provider that was replaced, see {@link OpenPgpManager#setOpenPgpProvider(OpenPgpProvider)}, is still used for the messages
+ * If the thread is interrupted while a method waits, and it can not do its task without waiting, then it has to set the interrupt
+ * flag again and throw an {@link OpenPgpException}. Smack does not clear the flag.
+ * </p>
+ * <p>
+ * A provider that was replaced, see <code>OpenPgpManager.setOpenPgpProvider()</code>, is still used for the messages
  * that were received before.
  * </p>
  */
@@ -50,7 +54,7 @@ public interface OpenPgpProvider {
     /**
      * Return the {@link OpenPgpStore} in which this provider keeps the OpenPGP keys.
      * <p>
-     * Without a store, the methods of {@link OpenPgpManager} that manage keys throw an {@link IllegalStateException}, and
+     * Without a store, the methods of <code>OpenPgpManager</code> that manage keys throw an {@link IllegalStateException}, and
      * changes of the keys of contacts are ignored. Hence a provider that wraps another one has to return its store.
      * </p>
      *
@@ -65,7 +69,7 @@ public interface OpenPgpProvider {
      * <p>
      * The {@link OpenPgpMessage#getState() state} of the returned message tells how it was protected. It is
      * {@link OpenPgpMessage.State#signcrypt} if the message is encrypted and there is a signature <em>inside</em> of the
-     * encryption, no matter if this signature is valid. {@link OpenPgpManager} can not check this, hence implementations have
+     * encryption, no matter if this signature is valid. Smack can not check this, hence implementations have
      * to refuse messages with a signature outside of the encryption, and messages that are encrypted more than once. Otherwise
      * everybody would be able to sign a message that someone else encrypted.
      * </p>
@@ -78,9 +82,9 @@ public interface OpenPgpProvider {
      * <p>
      * Nobody has checked the {@link OpenPgpDecryptionRequest#getElement() element} before. In particular, it may not be valid
      * Base64. Only binary OpenPGP messages are valid, but not ones with an ASCII armor. Everything that can be caused by a sender
-     * has to result in an {@link OpenPgpException}, or in a message without a verified signature. {@link OpenPgpManager} treats
+     * has to result in an {@link OpenPgpException}, or in a message without a verified signature. Smack treats
      * an unchecked exception, and <code>null</code>, as a defect of the provider, see
-     * {@link OpenPgpMessageFailedListener.Reason#PROVIDER_ERROR}. Likewise, do not log what is caused by a sender, except with a
+     * {@link org.jivesoftware.smackx.ox.OpenPgpMessageRejectedException.Reason#PROVIDER_ERROR}. Likewise, do not log what is caused by a sender, except with a
      * low level.
      * </p>
      *
@@ -100,18 +104,43 @@ public interface OpenPgpProvider {
      * </p>
      * <p>
      * The provider chooses the keys of the recipients. Our own JID may be one of the recipients. It is up to the provider if a
-     * message is also encrypted for our other keys if this is not the case. {@link PainlessOpenPgpProvider} always encrypts a
+     * message is also encrypted for our other keys if this is not the case. <code>PainlessOpenPgpProvider</code> always encrypts a
      * message for our signing key, too.
      * </p>
      *
-     * @param signcryptContent the UTF-8 encoded XML representation of a {@link SigncryptElement}. It must be signed as it is.
-     * @param ownJid the JID of our account.
-     * @param recipients the JIDs of the recipients.
-     * @return the element with the OpenPGP message, never <code>null</code>.
+     * @param request the content, which must be signed as it is, and the JIDs of the recipients.
+     * @return the binary OpenPGP message, without an ASCII armor, never <code>null</code>.
      *
      * @throws OpenPgpException if there is no key that can be used, or if the message can not be created. Its message should
      * tell the user what to do.
      */
-    OpenPgpElement signAndEncrypt(byte[] signcryptContent, BareJid ownJid, Collection<? extends BareJid> recipients)
-                    throws OpenPgpException;
+    byte[] signAndEncrypt(OpenPgpEncryptionRequest request) throws OpenPgpException;
+
+    /**
+     * Combine our version of our own key with the published one, which another client of our account may have changed, for example
+     * by revoking it.
+     * <p>
+     * Nobody has checked the published version. It was chosen by whoever is able to write to the PubSub nodes of our account,
+     * which includes our server. If it is malformed, or if it is another key, then return <code>ownKey</code>.
+     * </p>
+     * <p>
+     * If the published version already contains everything of ours, then return <code>publishedKey</code> as it is, and nothing is
+     * published. Do not compare the bytes for this, because the order of the signatures may differ between two clients, which
+     * would then replace the version of each other forever.
+     * </p>
+     * <p>
+     * This default implementation returns <code>ownKey</code>. That is only right if nobody else changes the key. In particular, a
+     * provider that wraps another one has to delegate this method.
+     * </p>
+     *
+     * @param fingerprint the fingerprint of the key.
+     * @param ownKey our version of the public key.
+     * @param publishedKey the published version of the public key.
+     * @return the version that has to be published, never <code>null</code>.
+     *
+     * @throws OpenPgpException if nothing should be published.
+     */
+    default byte[] mergeOwnKey(OpenPgpFingerprint fingerprint, byte[] ownKey, byte[] publishedKey) throws OpenPgpException {
+        return ownKey;
+    }
 }

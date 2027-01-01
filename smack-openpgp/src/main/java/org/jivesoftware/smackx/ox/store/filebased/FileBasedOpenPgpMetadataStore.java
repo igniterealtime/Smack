@@ -34,13 +34,13 @@ import org.jivesoftware.smack.internal.AtomicFileWriter;
 import org.jivesoftware.smack.util.CloseableUtil;
 import org.jivesoftware.smack.util.FileUtils;
 
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.store.abstr.AbstractOpenPgpMetadataStore;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpMetadataStore;
 import org.jivesoftware.smackx.ox.util.Util;
 
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.util.XmppDateTime;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 /**
  * Implementation of the {@link OpenPgpMetadataStore}, which stores metadata information in a file structure.
@@ -103,7 +103,7 @@ public class FileBasedOpenPgpMetadataStore extends AbstractOpenPgpMetadataStore 
                 }
 
                 try {
-                    OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(split[0]);
+                    OpenPgpV4Fingerprint fingerprint = OpenPgpV4Fingerprint.from(split[0]);
                     Date date = XmppDateTime.parseXEP0082Date(split[1]);
                     fingerprintDateMap.put(fingerprint, date);
                 } catch (IllegalArgumentException | ParseException e) {

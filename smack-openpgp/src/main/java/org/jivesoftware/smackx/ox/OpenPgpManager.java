@@ -17,14 +17,12 @@
 package org.jivesoftware.smackx.ox;
 
 import static org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil.PEP_NODE_PUBLIC_KEYS;
-import static org.jivesoftware.smackx.ox.util.OpenPgpPubSubUtil.publishPublicKey;
 
 import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -48,7 +46,6 @@ import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smack.roster.Roster;
 import org.jivesoftware.smack.util.stringencoder.Base64;
-import org.jivesoftware.smack.xml.XmlPullParserException;
 
 import org.jivesoftware.smackx.caps.EntityCapsManager;
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
@@ -68,6 +65,7 @@ import org.jivesoftware.smackx.ox.exception.MissingOpenPgpKeyException;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
 import org.jivesoftware.smackx.ox.exception.NoBackupFoundException;
 import org.jivesoftware.smackx.ox.exception.OpenPgpException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.listener.CryptElementReceivedListener;
 import org.jivesoftware.smackx.ox.listener.OpenPgpMessageFailedListener;
 import org.jivesoftware.smackx.ox.listener.OpenPgpMessageFailedListener.Reason;
@@ -93,7 +91,6 @@ import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.EntityBareJid;
 import org.jxmpp.jid.EntityFullJid;
 import org.jxmpp.jid.Jid;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.SecretKeyRingProtector;
 
 /**
@@ -164,7 +161,7 @@ import org.pgpainless.key.protection.SecretKeyRingProtector;
  *
  * Messages of the type normal or chat which contain an {@link OpenPgpElement} are decrypted and verified automatically. A
  * signed message is ignored, unless it is signed by a key of the sender and we are one of its signed recipients. The trust
- * state of the key does not matter, see {@link OpenPgpContact#distrust(OpenPgpV4Fingerprint)}. Everything else, for example
+ * state of the key does not matter, see {@link OpenPgpContact#distrust(OpenPgpFingerprint)}. Everything else, for example
  * messages of a group chat, carbon copies, and messages of an archive, is not processed. Use
  * {@link #decryptOpenPgpElement(OpenPgpElement, BareJid)} in this case, or
  * {@link OXInstantMessagingManager#decryptAndVerify(OpenPgpElement, BareJid)}, which also checks the signature and
@@ -302,16 +299,17 @@ public final class OpenPgpManager extends Manager {
      * @throws IOException IO is dangerous.
      * @throws InvalidAlgorithmParameterException if illegal algorithm parameters are used for key generation.
      * @throws SmackException.NotLoggedInException if we are not logged in.
-     * @throws PGPException if something goes wrong during key loading/generating
+     * @throws PGPException if something goes wrong during key loading/generating, or if the PubSub node for the list of our keys
+     *         contains something else, which is not replaced.
      */
-    @SuppressWarnings("JavaUtilDate")
     public void announceSupportAndPublish()
             throws NoSuchAlgorithmException, NoSuchProviderException, InterruptedException,
             PubSubException.NotALeafNodeException, XMPPException.XMPPErrorException,
             SmackException.NotConnectedException, SmackException.NoResponseException, IOException,
             InvalidAlgorithmParameterException, SmackException.NotLoggedInException, PGPException {
         // The application may replace the provider in the meantime. Do not use the keys of two different stores.
-        final OpenPgpStore store = getStoreOrThrow();
+        final OpenPgpProvider provider = this.provider;
+        final OpenPgpStore store = getStoreOrThrow(provider);
         final BareJid ourJid = getJidOrThrow();
         final OpenPgpSelf self = new OpenPgpSelf(ourJid, store);
 
@@ -321,8 +319,7 @@ public final class OpenPgpManager extends Manager {
             primaryFingerprint = generateAndImportKeyPair(store, ourJid);
         }
 
-        // Create <pubkey/> element
-        PubkeyElement pubkeyElement;
+        byte[] publicKey;
         try {
             OpenPgpV4Fingerprint mergedFingerprint;
             do {
@@ -338,13 +335,20 @@ public final class OpenPgpManager extends Manager {
                 LOGGER.warning("The OpenPGP key " + primaryFingerprint + " can not be used to sign");
             }
 
-            pubkeyElement = createPubkeyElement(store, ourJid, primaryFingerprint, new Date());
+            PGPPublicKeyRing publicKeys = store.getPublicKeyRing(ourJid, primaryFingerprint);
+            if (publicKeys == null) {
+                throw new MissingOpenPgpKeyException(ourJid, primaryFingerprint);
+            }
+            publicKey = publicKeys.getEncoded(true);
         } catch (MissingOpenPgpKeyException | MissingUserIdOnKeyException e) {
             throw new PGPException("Cannot publish our public key", e);
         }
 
-        // publish it
-        publishPublicKey(pepManager, pubkeyElement, primaryFingerprint);
+        try {
+            new OpenPgpKeyNodes(connection()).announce(provider, primaryFingerprint, publicKey);
+        } catch (OpenPgpException e) {
+            throw new PGPException("Cannot publish our public key", e);
+        }
 
         // Subscribe to public key changes. This also announces the required feature.
         pepManager.addPepEventListener(PEP_NODE_PUBLIC_KEYS, PublicKeysListElement.class, pepPublicKeyListElementListener);
@@ -381,7 +385,7 @@ public final class OpenPgpManager extends Manager {
         PGPSecretKeyRing keys = store.generateKeyRing(ourJid);
         importKeyRing(store, ourJid, keys);
 
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(keys);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(keys);
 
         store.setTrust(ourJid, fingerprint, OpenPgpTrustStore.Trust.trusted);
 
@@ -477,7 +481,7 @@ public final class OpenPgpManager extends Manager {
         try {
             publicKeys = new PGPPublicKeyRing(Base64.decode(publishedKey.getDataElement().getB64Data()),
                     new BcKeyFingerprintCalculator());
-            if (!fingerprint.equals(new OpenPgpV4Fingerprint(publicKeys))) {
+            if (!fingerprint.equals(OpenPgpKeyUtil.getFingerprint(publicKeys))) {
                 LOGGER.log(Level.FINE, "The node of our key " + fingerprint + " contains another key");
                 return;
             }
@@ -628,7 +632,7 @@ public final class OpenPgpManager extends Manager {
 
         Set<OpenPgpV4Fingerprint> availableKeyPairs = new HashSet<>();
         for (PGPSecretKeyRing ring : secretKeyRings) {
-            availableKeyPairs.add(new OpenPgpV4Fingerprint(ring));
+            availableKeyPairs.add(OpenPgpKeyUtil.getFingerprint(ring));
         }
 
         Set<OpenPgpV4Fingerprint> selectedKeyPairs = selectKeyCallback.selectKeysToBackup(availableKeyPairs);
@@ -709,7 +713,7 @@ public final class OpenPgpManager extends Manager {
             }
 
             // Only create the fingerprint once the key was imported, as the import checks the version of the key.
-            OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
+            OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(secretKeys);
             store.setTrust(ownJid, fingerprint, OpenPgpTrustStore.Trust.trusted);
             restoredKeys.add(fingerprint);
         }
@@ -833,7 +837,7 @@ public final class OpenPgpManager extends Manager {
             throw new IllegalStateException("No OpenPgpProvider set!");
         }
         OpenPgpMessage decrypted = provider.decryptAndOrVerify(
-                        new OpenPgpDecryptionRequest(connection, null, element, sender, getJidOrThrow()));
+                        new OpenPgpDecryptionRequest(connection, null, element, sender, getJidOrThrow(), null));
         if (decrypted == null) {
             throw new OpenPgpException("The OpenPgpProvider returned null");
         }
@@ -868,52 +872,23 @@ public final class OpenPgpManager extends Manager {
         }
         // The request also records when the message was received.
         final OpenPgpDecryptionRequest request = new OpenPgpDecryptionRequest(connection, message, element, from,
-                        ourJid.asBareJid());
+                        ourJid.asBareJid(), null);
         asyncButOrdered.performAsyncButOrdered(from, () -> processOpenPgpElement(provider, from, request));
     }
 
     private void processOpenPgpElement(OpenPgpProvider provider, EntityBareJid from, OpenPgpDecryptionRequest request) {
         final Message message = request.getMessage();
 
-        final OpenPgpMessage decrypted;
+        final OpenedContent<OpenPgpContentElement> content;
         try {
-            decrypted = provider.decryptAndOrVerify(request);
-        } catch (OpenPgpException e) {
-            reportFailure(from, message, Reason.DECRYPTION_FAILED, null, e);
-            return;
-        } catch (RuntimeException e) {
-            reportFailure(from, message, Reason.PROVIDER_ERROR, null, e);
+            content = new OpenPgpContentProcessor(provider).open(request);
+        } catch (OpenPgpMessageRejectedException e) {
+            // The cause is null or one of the exceptions which the constructor accepts.
+            reportFailure(from, message, toFailedReason(e.getReason()), e.getOpenPgpMessage(), (Exception) e.getCause());
             return;
         }
-        if (decrypted == null) {
-            reportFailure(from, message, Reason.PROVIDER_ERROR, null, null);
-            return;
-        }
-
-        // The provider only returns the signatures that were made by a key of the sender. Note that the state is also
-        // signcrypt or sign if the message was signed by someone else. Check this first, so that the content is only parsed if
-        // it is from the sender.
-        final boolean isSigned = decrypted.getState() != OpenPgpMessage.State.crypt;
-        if (isSigned && !decrypted.isVerified()) {
-            reportFailure(from, message, Reason.NOT_SIGNED_BY_SENDER, decrypted, null);
-            return;
-        }
-
-        final OpenPgpContentElement contentElement;
-        try {
-            contentElement = decrypted.getOpenPgpContentElement();
-        } catch (OpenPgpMessage.ContentMismatchException e) {
-            reportFailure(from, message, Reason.CONTENT_DOES_NOT_MATCH_STATE, decrypted, e);
-            return;
-        } catch (XmlPullParserException | IOException e) {
-            reportFailure(from, message, Reason.INVALID_CONTENT, decrypted, e);
-            return;
-        }
-
-        if (isSigned && !isAddressedToUs(message, request.getOwnJid(), contentElement)) {
-            reportFailure(from, message, Reason.NOT_ADDRESSED_TO_US, decrypted, null);
-            return;
-        }
+        final OpenPgpContentElement contentElement = content.getElement();
+        final OpenPgpMessage decrypted = content.getOpenPgpMessage();
 
         boolean hasListener = false;
         if (contentElement instanceof SigncryptElement) {
@@ -943,23 +918,25 @@ public final class OpenPgpManager extends Manager {
         }
     }
 
-    /**
-     * Check the recipients of a signed message as required by XEP-0373 § 3.2. Otherwise the recipient of a message could forward
-     * it to someone else, who would believe to be the intended recipient (Surreptitious Forwarding).
-     * <p>
-     * The recipient of the stanza is not sufficient, as it is not protected. Hence our own JID also has to be among the signed
-     * recipients.
-     * </p>
-     *
-     * @param message the message which contained the OpenPGP element.
-     * @param ownJid our JID at the time the message was received.
-     * @param contentElement the signed content element.
-     * @return <code>true</code> if the message can be accepted.
-     */
-    private static boolean isAddressedToUs(Message message, BareJid ownJid, OpenPgpContentElement contentElement) {
-        // A stanza without 'to' is addressed to our account, see RFC 6120 § 8.1.1.1.
-        Jid outerTo = message.getTo();
-        return contentElement.isAddressedTo(ownJid) && (outerTo == null || contentElement.isAddressedTo(outerTo));
+    private static Reason toFailedReason(OpenPgpMessageRejectedException.Reason reason) {
+        switch (reason) {
+        case DECRYPTION_FAILED:
+            return Reason.DECRYPTION_FAILED;
+        case PROVIDER_ERROR:
+            return Reason.PROVIDER_ERROR;
+        case NOT_SIGNED_BY_SENDER:
+            return Reason.NOT_SIGNED_BY_SENDER;
+        case INVALID_CONTENT:
+            return Reason.INVALID_CONTENT;
+        case CONTENT_DOES_NOT_MATCH_STATE:
+            return Reason.CONTENT_DOES_NOT_MATCH_STATE;
+        case NOT_ADDRESSED_TO_US:
+            return Reason.NOT_ADDRESSED_TO_US;
+        case NOT_SIGNCRYPT:
+            // Messages of every kind are opened.
+            break;
+        }
+        throw new AssertionError("Unexpected reason: " + reason);
     }
 
     private void reportFailure(EntityBareJid sender, Message message, Reason reason, OpenPgpMessage openPgpMessage,
@@ -981,43 +958,6 @@ public final class OpenPgpManager extends Manager {
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "A listener for OpenPGP messages threw an exception", e);
         }
-    }
-
-    /**
-     * Create a {@link PubkeyElement} which contains the OpenPGP public key of {@code owner} which belongs to
-     * the {@link OpenPgpV4Fingerprint} {@code fingerprint}.
-     *
-     * @param store the store with the public key
-     * @param owner owner of the public key
-     * @param fingerprint fingerprint of the key
-     * @param date date of creation of the element
-     * @return {@link PubkeyElement} containing the key
-     *
-     * @throws MissingOpenPgpKeyException if the public key notated by the fingerprint cannot be found
-     */
-    private static PubkeyElement createPubkeyElement(OpenPgpStore store,
-                                                     BareJid owner,
-                                                     OpenPgpV4Fingerprint fingerprint,
-                                                     Date date)
-            throws MissingOpenPgpKeyException, IOException, PGPException {
-        PGPPublicKeyRing ring = store.getPublicKeyRing(owner, fingerprint);
-        if (ring != null) {
-            byte[] keyBytes = ring.getEncoded(true);
-            return createPubkeyElement(keyBytes, date);
-        }
-        throw new MissingOpenPgpKeyException(owner, fingerprint);
-    }
-
-    /**
-     * Create a {@link PubkeyElement} which contains the given {@code date} base64 encoded.
-     *
-     * @param bytes byte representation of an OpenPGP public key
-     * @param date date of creation of the element
-     * @return {@link PubkeyElement} containing the key
-     */
-    private static PubkeyElement createPubkeyElement(byte[] bytes, Date date) {
-        String base64EncodedOpenPgpPubKey = Base64.encodeToString(bytes);
-        return new PubkeyElement(new PubkeyElement.PubkeyDataElement(base64EncodedOpenPgpPubKey), date);
     }
 
     /**
@@ -1130,7 +1070,10 @@ public final class OpenPgpManager extends Manager {
      * @throws IllegalStateException if no {@link OpenPgpProvider} is set, or if it has no store.
      */
     private OpenPgpStore getStoreOrThrow() {
-        OpenPgpProvider provider = this.provider;
+        return getStoreOrThrow(provider);
+    }
+
+    private static OpenPgpStore getStoreOrThrow(OpenPgpProvider provider) {
         if (provider == null) {
             throw new IllegalStateException("No OpenPgpProvider set!");
         }

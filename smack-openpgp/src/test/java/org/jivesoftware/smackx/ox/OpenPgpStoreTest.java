@@ -42,6 +42,7 @@ import org.jivesoftware.smack.test.util.SmackTestSuite;
 import org.jivesoftware.smack.util.StringUtils;
 
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpStore;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
@@ -58,7 +59,6 @@ import org.junit.runners.MethodSorters;
 import org.junit.runners.Parameterized;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.UnprotectedKeysProtector;
 
 @RunWith(Parameterized.class)
@@ -70,9 +70,9 @@ public class OpenPgpStoreTest extends SmackTestSuite {
     private static final BareJid alice = JidTestUtil.BARE_JID_1;
     private static final BareJid bob = JidTestUtil.BARE_JID_2;
 
-    private static final OpenPgpV4Fingerprint finger1 = new OpenPgpV4Fingerprint("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
-    private static final OpenPgpV4Fingerprint finger2 = new OpenPgpV4Fingerprint("C0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEE1234");
-    private static final OpenPgpV4Fingerprint finger3 = new OpenPgpV4Fingerprint("0123012301230123012301230123012301230123");
+    private static final OpenPgpV4Fingerprint finger1 = OpenPgpV4Fingerprint.from("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
+    private static final OpenPgpV4Fingerprint finger2 = OpenPgpV4Fingerprint.from("C0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEE1234");
+    private static final OpenPgpV4Fingerprint finger3 = OpenPgpV4Fingerprint.from("0123012301230123012301230123012301230123");
 
     private final OpenPgpStore openPgpStoreInstance1;
     private final OpenPgpStore openPgpStoreInstance2;
@@ -124,7 +124,7 @@ public class OpenPgpStoreTest extends SmackTestSuite {
         assertNull(openPgpStoreInstance1.getPublicKeysOf(alice));
 
         PGPSecretKeyRing keys = openPgpStoreInstance1.generateKeyRing(alice);
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(keys);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(keys);
         openPgpStoreInstance1.importSecretKey(alice, keys);
         openPgpStoreInstance1.importPublicKey(alice, keys.toCertificate());
 
@@ -155,12 +155,12 @@ public class OpenPgpStoreTest extends SmackTestSuite {
         assertNotNull(secretKeys);
         assertNotNull(publicKeys);
 
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(secretKeys);
 
         OpenPgpContact cAlice = openPgpStoreInstance1.getOpenPgpContact(alice);
         assertNull(cAlice.getAnyPublicKeys());
 
-        assertEquals(fingerprint, new OpenPgpV4Fingerprint(secretKeys));
+        assertEquals(fingerprint, OpenPgpKeyUtil.getFingerprint(secretKeys));
 
         assertNull(openPgpStoreInstance1.getPublicKeysOf(alice));
         assertNull(openPgpStoreInstance1.getSecretKeysOf(alice));
@@ -212,7 +212,7 @@ public class OpenPgpStoreTest extends SmackTestSuite {
     @Test
     public void t06_key_keyReloadTest() throws PGPException, NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException, IOException, MissingUserIdOnKeyException {
         PGPSecretKeyRing secretKeys = openPgpStoreInstance1.generateKeyRing(alice);
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(secretKeys);
         PGPPublicKeyRing publicKeys = secretKeys.toCertificate();
 
         openPgpStoreInstance1.importSecretKey(alice, secretKeys);
@@ -233,8 +233,8 @@ public class OpenPgpStoreTest extends SmackTestSuite {
         PGPSecretKeyRing one = openPgpStoreInstance1.generateKeyRing(alice);
         PGPSecretKeyRing two = openPgpStoreInstance1.generateKeyRing(alice);
 
-        OpenPgpV4Fingerprint fingerprint1 = new OpenPgpV4Fingerprint(one);
-        OpenPgpV4Fingerprint fingerprint2 = new OpenPgpV4Fingerprint(two);
+        OpenPgpV4Fingerprint fingerprint1 = OpenPgpKeyUtil.getFingerprint(one);
+        OpenPgpV4Fingerprint fingerprint2 = OpenPgpKeyUtil.getFingerprint(two);
 
         openPgpStoreInstance1.importSecretKey(alice, one);
         openPgpStoreInstance1.importSecretKey(alice, two);
@@ -264,7 +264,7 @@ public class OpenPgpStoreTest extends SmackTestSuite {
     public void t07_key_keysAreNotSharedTest() throws Exception {
         PGPSecretKeyRing secretKeys = openPgpStoreInstance1.generateKeyRing(alice);
         PGPPublicKeyRing publicKeys = secretKeys.toCertificate();
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(secretKeys);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(secretKeys);
         openPgpStoreInstance1.importSecretKey(alice, secretKeys);
         openPgpStoreInstance1.importPublicKey(alice, publicKeys);
 

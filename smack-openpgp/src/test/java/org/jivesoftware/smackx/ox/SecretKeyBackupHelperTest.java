@@ -34,6 +34,7 @@ import org.jivesoftware.smackx.ox.element.SecretkeyElement;
 import org.jivesoftware.smackx.ox.exception.InvalidBackupCodeException;
 import org.jivesoftware.smackx.ox.exception.MissingOpenPgpKeyException;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.filebased.FileBasedOpenPgpStore;
 import org.jivesoftware.smackx.ox.util.SecretKeyBackupHelper;
 
@@ -49,7 +50,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.impl.JidCreate;
 import org.pgpainless.PGPainless;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 public class SecretKeyBackupHelperTest extends SmackTestSuite {
 
@@ -92,7 +92,7 @@ public class SecretKeyBackupHelperTest extends SmackTestSuite {
         // Create encrypted backup
         OpenPgpSecretKeyBackupPassphrase backupCode = SecretKeyBackupHelper.generateBackupPassword();
         SecretkeyElement element = SecretKeyBackupHelper.createSecretkeyElement(store, jid,
-                Collections.singleton(new OpenPgpV4Fingerprint(secretKeys)), backupCode);
+                Collections.singleton(OpenPgpKeyUtil.getFingerprint(secretKeys)), backupCode);
 
         // Decrypt backup and compare
         PGPSecretKeyRing secretKeyRing = SecretKeyBackupHelper.restoreSecretKeyBackups(element, backupCode)

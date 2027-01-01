@@ -55,7 +55,6 @@ import org.igniterealtime.smack.inttest.annotations.SpecificationReference;
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPSecretKeyRing;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 import org.pgpainless.key.protection.UnprotectedKeysProtector;
 
 @SpecificationReference(document = "XEP-0374", version = "0.2.0")

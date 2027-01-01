@@ -44,7 +44,10 @@ import java.util.stream.Stream;
 
 import org.jivesoftware.smack.test.util.SmackTestSuite;
 
+import org.jivesoftware.smackx.ox.OpenPgpFingerprint;
+import org.jivesoftware.smackx.ox.OpenPgpV4Fingerprint;
 import org.jivesoftware.smackx.ox.exception.MissingUserIdOnKeyException;
+import org.jivesoftware.smackx.ox.internal.OpenPgpKeyUtil;
 import org.jivesoftware.smackx.ox.store.definition.OpenPgpTrustStore.Trust;
 
 import org.bouncycastle.openpgp.PGPException;
@@ -57,14 +60,13 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.jxmpp.jid.BareJid;
 import org.jxmpp.jid.JidTestUtil;
-import org.pgpainless.key.OpenPgpV4Fingerprint;
 
 @SuppressWarnings("JavaUtilDate")
 public class FileBasedOpenPgpStoreTest extends SmackTestSuite {
 
     private static final BareJid ALICE = JidTestUtil.BARE_JID_1;
 
-    private static final OpenPgpV4Fingerprint FINGERPRINT = new OpenPgpV4Fingerprint("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
+    private static final OpenPgpV4Fingerprint FINGERPRINT = OpenPgpV4Fingerprint.from("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF");
 
     @TempDir
     private Path directory;
@@ -83,7 +85,7 @@ public class FileBasedOpenPgpStoreTest extends SmackTestSuite {
                     InvalidAlgorithmParameterException, IOException, MissingUserIdOnKeyException {
         FailingKeyStore store = new FailingKeyStore(directory.toFile());
         PGPSecretKeyRing key = store.generateKeyRing(ALICE);
-        OpenPgpV4Fingerprint fingerprint = new OpenPgpV4Fingerprint(key);
+        OpenPgpV4Fingerprint fingerprint = OpenPgpKeyUtil.getFingerprint(key);
         Map<OpenPgpV4Fingerprint, Date> dates = Collections.singletonMap(fingerprint, new Date(0));
 
         assertThrows(IOException.class, () -> store.importPublicKey(ALICE, key.toCertificate()));
@@ -114,7 +116,7 @@ public class FileBasedOpenPgpStoreTest extends SmackTestSuite {
         boolean[] isFailing = { true };
         FileBasedOpenPgpTrustStore store = new FileBasedOpenPgpTrustStore(directory.toFile()) {
             @Override
-            protected void writeTrust(BareJid owner, OpenPgpV4Fingerprint fingerprint, Trust trust) throws IOException {
+            protected void writeTrust(BareJid owner, OpenPgpFingerprint fingerprint, Trust trust) throws IOException {
                 if (isFailing[0]) {
                     throw new IOException("No space left on device");
                 }

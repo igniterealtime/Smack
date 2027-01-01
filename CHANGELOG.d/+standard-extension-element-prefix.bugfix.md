@@ -1,0 +1,1 @@
+`StandardExtensionElement`s that are parsed from an element whose attributes use a namespace prefix of a parent element now declare this prefix. Previously, sending such an element again resulted in malformed XML.

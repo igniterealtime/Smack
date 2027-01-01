@@ -1,0 +1,1 @@
+`OXInstantMessagingManager` now also throws an `OpenPgpException` if the `OpenPgpProvider` throws an unchecked exception when it should create a message. It has no cause, as this could quote the content of the message.
