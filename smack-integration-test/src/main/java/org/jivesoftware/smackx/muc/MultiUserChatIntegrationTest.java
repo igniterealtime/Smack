@@ -33,6 +33,7 @@ import org.jivesoftware.smack.XMPPException.XMPPErrorException;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.StanzaError;
 
+import org.jivesoftware.smackx.muc.MucConfigFormManager.WhoisAllowedBy;
 import org.jivesoftware.smackx.muc.MultiUserChatException.MissingMucCreationAcknowledgeException;
 import org.jivesoftware.smackx.muc.MultiUserChatException.MucAlreadyJoinedException;
 import org.jivesoftware.smackx.muc.MultiUserChatException.MucConfigurationNotSupportedException;
@@ -264,6 +265,74 @@ public class MultiUserChatIntegrationTest extends AbstractMultiUserChatIntegrati
             mucAsSeenByOne.getConfigFormManager().setRoomName(newRoomName).submitConfigurationForm();
             roomInfo = mucManagerOne.getRoomInfo(mucAddress);
             assertEquals(newRoomName, roomInfo.getName());
+        } catch (MucConfigurationNotSupportedException e) {
+            throw new TestNotPossibleException(e);
+        } finally {
+            tryDestroy(mucAsSeenByOne);
+        }
+    }
+
+
+    @SmackIntegrationTest
+    public void mucTestChangeRoomConfig() throws XmppStringprepException, MucAlreadyJoinedException,
+            MissingMucCreationAcknowledgeException, NotAMucServiceException, NoResponseException,
+            XMPPErrorException, NotConnectedException, InterruptedException, TestNotPossibleException {
+        final EntityBareJid mucAddress = getRandomRoom("change-room-name");
+        final MultiUserChat mucAsSeenByOne = mucManagerOne.getMultiUserChat(mucAddress);
+
+        createMuc(mucAsSeenByOne, nicknameOne);
+        try {
+            String initialRoomName = "Initial Room Name";
+            String initialRoomDescription = "Initial Room Description";
+            mucAsSeenByOne.getConfigFormManager()
+                    .setRoomName(initialRoomName)
+                    .setRoomDescription(initialRoomDescription)
+                    .setChangeSubjectByOccupant(true)
+                    .setPersistent(true)
+                    .setModerated(true)
+                    .setPublic(true)
+                    .setWhoisAllowedBy(WhoisAllowedBy.anyone)
+                    .setMembersOnly(true)
+                    .setAndEnablePassword("password")
+                    .submitConfigurationForm();
+            RoomInfo roomInfo = mucManagerOne.getRoomInfo(mucAddress);
+            assertEquals(initialRoomName, roomInfo.getName());
+            // The server may accept the description but omits it in discovery
+            if (roomInfo.getDescription() != null && !roomInfo.getDescription().isEmpty()) {
+                assertEquals(initialRoomDescription, roomInfo.getDescription());
+            }
+            assertEquals(true, roomInfo.isPersistent());
+            assertEquals(true, roomInfo.isModerated());
+            assertEquals(true, roomInfo.isPublic());
+            assertEquals(true, roomInfo.isNonanonymous());
+            assertEquals(true, roomInfo.isMembersOnly());
+            assertEquals(true, roomInfo.isPasswordProtected());
+
+            String newRoomName = "New Room Name";
+            String newRoomDescription = "New Room Description";
+            mucAsSeenByOne.getConfigFormManager()
+                    .setRoomName(newRoomName)
+                    .setRoomDescription(newRoomDescription)
+                    .setChangeSubjectByOccupant(false)
+                    .setPersistent(false)
+                    .setModerated(false)
+                    .setPublic(false)
+                    .setWhoisAllowedBy(WhoisAllowedBy.moderators)
+                    .setMembersOnly(false)
+                    .setIsPasswordProtected(false)
+                    .submitConfigurationForm();
+            roomInfo = mucManagerOne.getRoomInfo(mucAddress);
+            assertEquals(newRoomName, roomInfo.getName());
+            // The server may accept the description but omits it in discovery
+            if (roomInfo.getDescription() != null && !roomInfo.getDescription().isEmpty()) {
+                assertEquals(newRoomDescription, roomInfo.getDescription());
+            }
+            assertEquals(false, roomInfo.isPersistent());
+            assertEquals(false, roomInfo.isModerated());
+            assertEquals(false, roomInfo.isPublic());
+            assertEquals(false, roomInfo.isNonanonymous());
+            assertEquals(false, roomInfo.isMembersOnly());
+            assertEquals(false, roomInfo.isPasswordProtected());
         } catch (MucConfigurationNotSupportedException e) {
             throw new TestNotPossibleException(e);
         } finally {

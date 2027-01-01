@@ -48,6 +48,7 @@ public class RoomInfo {
      * JID of the room. The localpart of the JID is commonly used as the ID of the room or name.
      */
     private final EntityBareJid room;
+
     /**
      * Description of the room.
      */
@@ -62,30 +63,41 @@ public class RoomInfo {
      * Last known subject of the room.
      */
     private final String subject;
+
     /**
      * Current number of occupants in the room.
      */
     private final int occupantsCount;
+
     /**
      * A room is considered members-only if an invitation is required in order to enter the room.
      * Any user that is not a member of the room won't be able to join the room unless the user
      * decides to register with the room (thus becoming a member).
      */
     private final boolean membersOnly;
+
     /**
      * Moderated rooms enable only participants to speak. Users that join the room and aren't
      * participants can't speak (they are just visitors).
      */
     private final boolean moderated;
+
     /**
      * Every presence stanza can include the JID of every occupant unless the owner deactivates this
      * configuration.
      */
     private final boolean nonanonymous;
+
     /**
      * Indicates if users must supply a password to join the room.
      */
     private final boolean passwordProtected;
+
+    /**
+     * Indicates if the room is publicly searchable.
+     */
+    private final boolean publicRoom;
+
     /**
      * Persistent rooms are saved to the database to make sure that rooms configurations can be
      * restored in case the server goes down.
@@ -145,6 +157,7 @@ public class RoomInfo {
         this.moderated = info.containsFeature("muc_moderated");
         this.nonanonymous = info.containsFeature("muc_nonanonymous");
         this.passwordProtected = info.containsFeature("muc_passwordprotected");
+        this.publicRoom = info.containsFeature("muc_public");
         this.persistent = info.containsFeature("muc_persistent");
 
         List<DiscoverInfo.Identity> identities = info.getIdentities();
@@ -331,6 +344,16 @@ public class RoomInfo {
      */
     public boolean isPasswordProtected() {
         return passwordProtected;
+    }
+
+    /**
+     * Returns true if the room is publicly searchable.
+     * Public rooms are visible via discovery requests to the MUC service.
+     *
+     * @return true if the room is publicly searchable.
+     */
+    public boolean isPublic() {
+        return publicRoom;
     }
 
     /**
