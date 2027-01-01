@@ -192,8 +192,7 @@ public abstract class StanzaBuilder<B extends StanzaBuilder<B>> implements Stanz
 
     public final B removeExtension(ExtensionElement extension) {
         QName key = extension.getQName();
-        List<XmlElement> list = extensionElements.getAll(key);
-        list.remove(extension);
+        extensionElements.removeOne(key, extension);
         return getThis();
     }
 

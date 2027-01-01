@@ -106,6 +106,16 @@ public final class MessageBuilder extends MessageOrPresenceBuilder<Message, Mess
     }
 
     /**
+     * Remove all existing subjects of the message.
+     *
+     * @return a reference to this builder.
+     */
+    public MessageBuilder clearSubjects() {
+        removeExtension(Subject.ELEMENT, Subject.NAMESPACE);
+        return this;
+    }
+
+    /**
      * Sets the body of the message.
      *
      * @param body the body of the message.
@@ -145,6 +155,17 @@ public final class MessageBuilder extends MessageOrPresenceBuilder<Message, Mess
         Body messageBody = new Body(language, body);
         addExtension(messageBody);
 
+        return this;
+    }
+
+
+    /**
+     * Remove all existing bodies of the message.
+     *
+     * @return a reference to this builder.
+     */
+    public MessageBuilder clearBodies() {
+        removeExtension(Body.ELEMENT, Body.NAMESPACE);
         return this;
     }
 
