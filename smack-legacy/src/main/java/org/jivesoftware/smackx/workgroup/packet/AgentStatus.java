@@ -247,7 +247,7 @@ public class AgentStatus implements ExtensionElement {
                         throws XmlPullParserException, IOException, ParseException {
             AgentStatus agentStatus = new AgentStatus();
 
-            agentStatus.workgroupJID = ParserUtils.getBareJidAttribute(parser, jxmppContext);
+            agentStatus.workgroupJID = ParserUtils.getEntityBareJidAttribute(parser, jxmppContext);
 
             boolean done = false;
             while (!done) {
