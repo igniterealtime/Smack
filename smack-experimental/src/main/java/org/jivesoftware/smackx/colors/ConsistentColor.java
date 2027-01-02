@@ -16,6 +16,8 @@
  */
 package org.jivesoftware.smackx.colors;
 
+import static java.lang.Byte.toUnsignedInt;
+
 import org.jivesoftware.smack.util.Objects;
 import org.jivesoftware.smack.util.SHA1;
 
@@ -68,7 +70,7 @@ public class ConsistentColor {
      */
     private static double createAngle(CharSequence input) {
         byte[] h = SHA1.bytes(input.toString());
-        double v = u(h[0]) + (256 * u(h[1]));
+        double v = toUnsignedInt(h[0]) + (256 * toUnsignedInt(h[1]));
         double d = v / 65536;
         return d * 360;
     }
@@ -107,7 +109,7 @@ public class ConsistentColor {
      *
      * @see <a href="https://xmpp.org/extensions/xep-0392.html#algorithm-rgb">XEP-0392 §5.4: RGB generation</a>
      */
-    private static double[] hsluvToRgb(double hue) {
+    private static float[] hsluvToRgb(double hue) {
         return hsluvToRgb(hue, 100, 50);
     }
 
@@ -121,32 +123,23 @@ public class ConsistentColor {
      *
      * @see <a href="https://www.rapidtables.com/convert/color/hsl-to-rgb.html">HSL to RGB conversion</a>
      */
-    private static double[] hsluvToRgb(double hue, double saturation, double lightness) {
+    private static float[] hsluvToRgb(double hue, double saturation, double lightness) {
         org.hsluv.HsluvColorConverter converter = new org.hsluv.HsluvColorConverter();
         converter.hsluv_h = hue;
         converter.hsluv_s = saturation;
         converter.hsluv_l = lightness;
         converter.hsluvToRgb();
-        return new double[] {converter.rgb_r, converter.rgb_g, converter.rgb_b};
+        // avoid negative values
+        converter.rgb_r = Math.max(0, converter.rgb_r);
+        converter.rgb_g = Math.max(0, converter.rgb_g);
+        converter.rgb_b = Math.max(0, converter.rgb_b);
+        return new float[] {(float) converter.rgb_r, (float) converter.rgb_g, (float) converter.rgb_b};
     }
 
-    private static double[] mixWithBackground(double[] rgbi, float[] rgbb) {
-        return new double[] {
-                0.2 * (1 - rgbb[0]) + 0.8 * rgbi[0],
-                0.2 * (1 - rgbb[1]) + 0.8 * rgbi[1],
-                0.2 * (1 - rgbb[2]) + 0.8 * rgbi[2]
-        };
-    }
-
-    /**
-     * Treat a signed java byte as unsigned to get its numerical value.
-     *
-     * @param b signed java byte
-     * @return integer value of its unsigned representation
-     */
-    private static int u(byte b) {
-        // Get unsigned value of signed byte as an integer.
-        return b & 0xFF;
+    private static void mixWithBackground(float[] rgbi, float[] rgbb) {
+        rgbi[0] = 0.2f * (1 - rgbb[0]) + 0.8f * rgbi[0];
+        rgbi[1] = 0.2f * (1 - rgbb[1]) + 0.8f * rgbi[1];
+        rgbi[2] = 0.2f * (1 - rgbb[2]) + 0.8f * rgbi[2];
     }
 
     /**
@@ -172,12 +165,12 @@ public class ConsistentColor {
     public static float[] RGBFrom(CharSequence input, ConsistentColorSettings settings) {
         double angle = createAngle(input);
         double correctedAngle = applyColorDeficiencyCorrection(angle, settings.getDeficiency());
-        double[] rgb = hsluvToRgb(correctedAngle);
+        float[] rgb = hsluvToRgb(correctedAngle);
         if (settings.backgroundRGB != null) {
-            rgb = mixWithBackground(rgb, settings.backgroundRGB);
+            mixWithBackground(rgb, settings.backgroundRGB);
         }
 
-        return new float[] {(float) rgb[0], (float) rgb[1], (float) rgb[2]};
+        return rgb;
     }
 
     public static int[] floatRgbToInts(float[] floats) {
